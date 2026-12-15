@@ -1361,6 +1361,7 @@ class TIRunContext(BaseModel):
     ] = False
     provider_operator: TIProviderOperator | None = None
     task_assets: TaskAssets | None = None
+    callback_defs: Annotated[dict[str, list[dict[str, Any]]] | None, Field(title="Callback Defs")] = None
     multi_team: Annotated[bool | None, Field(title="Multi Team")] = False
 
 

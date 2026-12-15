@@ -50,6 +50,7 @@ def get_bundle() -> VersionBundle:
     from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
         AddBundleConfigToDagFileParseRequest,
         AddCallbackContextToDagFileParseRequest,
+        AddCallbackDefsToSupervisorTIRunContext,
         AddDescriptionToAssetResult,
         AddExecutionTimeoutToSupervisorTIRunContext,
         AddExternalClearTargetToSucceedTask,
@@ -80,6 +81,7 @@ def get_bundle() -> VersionBundle:
             AddReturnsDagResultToSupervisorTIRunContext,
             AddProviderOperatorToSupervisorTIRunContext,
             AddTaskAssetsToSupervisorTIRunContext,
+            AddCallbackDefsToSupervisorTIRunContext,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(
