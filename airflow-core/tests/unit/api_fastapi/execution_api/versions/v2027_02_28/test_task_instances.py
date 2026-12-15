@@ -31,6 +31,7 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
 from airflow.models import TaskInstance
 from airflow.models.log import Log
 from airflow.sdk import Param, result, task, task_group
+from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.utils.state import State
 
 from tests_common.test_utils.db import clear_db_runs
@@ -250,6 +251,24 @@ class TestMappedStubArgBindingsBackwardCompat:
 
             consume(group.expand(n=[1, 2]))
 
+    @staticmethod
+    def _make_loop_reader_stub(dag_maker):
+        @task.stub
+        def evaluate(): ...
+
+        @task.stub
+        def report(evaluated: list): ...
+
+        captured = {}
+
+        @task_group
+        def refine():
+            captured["evaluate"] = evaluate()
+
+        with dag_maker("test_loop_reader_compat_dag", serialized=True):
+            create_loop(refine, max_iterations=2)
+            report(captured["evaluate"])
+
     @pytest.mark.parametrize("version", OLD_VERSIONS)
     @pytest.mark.parametrize(
         ("max_tries", "expected_state", "expected_try_number"),
@@ -264,6 +283,7 @@ class TestMappedStubArgBindingsBackwardCompat:
             pytest.param(_make_mapped_stub, "transform", 0, id="mapped-stub"),
             pytest.param(_make_mapped_upstream_stub, "consume", None, id="reduce-over-a-mapped-upstream"),
             pytest.param(_make_group_reduce_stub, "consume", None, id="reduce-over-a-mapped-task-group"),
+            pytest.param(_make_loop_reader_stub, "report", None, id="read-of-a-loop-task-from-outside"),
         ],
     )
     def test_old_version_fails_a_stub_that_needs_a_newer_client(

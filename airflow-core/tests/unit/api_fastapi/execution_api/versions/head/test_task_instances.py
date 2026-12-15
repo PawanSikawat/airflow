@@ -3064,6 +3064,35 @@ class TestTIRunState:
         assert response.status_code == 200
         assert response.json()["returns_dag_result"] is True
 
+    def test_ti_run_returns_the_sequence_binding_of_a_loop_task_read_from_outside(self, client, dag_maker):
+        @task.stub
+        def evaluate(): ...
+
+        @task.stub
+        def report(evaluated: list): ...
+
+        captured = {}
+
+        @task_group
+        def refine():
+            captured["evaluate"] = evaluate()
+
+        with dag_maker("test_loop_sequence_stub_bindings", serialized=True):
+            create_loop(refine, max_iterations=3)
+            report(captured["evaluate"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "report")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        assert response.json()["arg_bindings"] == [
+            {"name": "evaluated", "kind": "sequence", "task_id": "refine.evaluate", "value_schema": mock.ANY}
+        ]
+
 
 class TestTIUpdateState:
     def test_loop_continues_while_earlier_body_branch_is_running(self, client, session, dag_maker):

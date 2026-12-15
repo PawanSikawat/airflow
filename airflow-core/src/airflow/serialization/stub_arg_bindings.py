@@ -67,6 +67,7 @@ from airflow._shared.dagnode.mapping.rules import (
 )
 from airflow.sdk import XComArg
 from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput, MappedArgument
+from airflow.sdk.definitions._internal.loop import is_loop_task_read_from_outside  # noqa: SDK001
 from airflow.sdk.definitions._internal.types import is_arg_set  # noqa: SDK001
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.xcom_arg import ConcatXComArg, MapXComArg, PlainXComArg, ZipXComArg
@@ -90,7 +91,7 @@ class XComBindingEntry(_BindingEntryBase):
 
 
 class SequenceBindingEntry(_BindingEntryBase):
-    """The output of every map index of a mapped upstream task, as one list."""
+    """The output of every map index of a mapped upstream, or every iteration of a loop task, as a list."""
 
     kind: Literal["sequence"]
     task_id: str
@@ -322,10 +323,13 @@ def _label(op: AbstractOperator) -> str:
     return f"Task {op.task_id!r}"
 
 
-def _build_xcom_binding(value: PlainXComArg, name: str) -> XComBindingEntry | SequenceBindingEntry:
-    if value.operator.get_needs_expansion():
-        return {"name": name, "kind": "sequence", "task_id": value.operator.task_id}
-    return {"name": name, "kind": "xcom", "task_id": value.operator.task_id}
+def _build_xcom_binding(
+    value: PlainXComArg, name: str, consumer: AbstractOperator
+) -> XComBindingEntry | SequenceBindingEntry:
+    producer = value.operator
+    if producer.get_needs_expansion() or is_loop_task_read_from_outside(producer, consumer):
+        return {"name": name, "kind": "sequence", "task_id": producer.task_id}
+    return {"name": name, "kind": "xcom", "task_id": producer.task_id}
 
 
 def _build_group_arg_binding(value: MappedArgument, op: DecoratedOperator, name: str) -> ParamBindingEntry:
@@ -363,7 +367,7 @@ def _build_call_binding(
     if isinstance(value, MappedArgument):
         return _build_group_arg_binding(value, op, name)
     if isinstance(value, PlainXComArg):
-        return _build_xcom_binding(value, name)
+        return _build_xcom_binding(value, name, op)
     entry: LiteralBindingEntry = {"name": name, "kind": "literal", "value": value}
     if from_default:
         entry["from_default"] = True
@@ -398,9 +402,10 @@ def build_arg_bindings(op: DecoratedOperator) -> list[NamedArgBindingEntry] | No
     a non-mapped ``DecoratedOperator`` flagged ``is_stub``, and nothing here re-checks it.
 
     Each entry is ``xcom`` for an unmapped upstream's output, ``sequence`` for a mapped upstream's
-    whole output, ``param`` for an expand argument of an enclosing mapped task group, and ``literal``
-    for everything else. ``name`` is always the stub function's parameter name, so a foreign runtime
-    can bind by name in addition to the positional order.
+    whole output or for a task of a loop that the stub reads from outside that loop, ``param`` for an
+    expand argument of an enclosing mapped task group, and ``literal`` for everything else. ``name`` is
+    always the stub function's parameter name, so a foreign runtime can bind by name in addition to the
+    positional order.
 
     Returns ``None`` for argless calls: the binding contract (including the signature checks
     below) applies only once a TaskFlow call actually passes arguments, so pre-TaskFlow stub
