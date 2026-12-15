@@ -117,6 +117,20 @@ class AddProviderOperatorToTIRunContext(VersionChangeWithSideEffects):
         response.body.pop("provider_operator", None)
 
 
+class AddTaskAssetsToTIRunContext(VersionChangeWithSideEffects):
+    """Add ``task_assets`` so a language SDK task gets the inlets, outlets and schedule assets of its Dag."""
+
+    description = __doc__
+
+    # A side-effect change so ti_run skips reading the assets for a client that never receives them.
+    instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("task_assets").didnt_exist,)
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def remove_task_assets_field(response: ResponseInfo) -> None:  # type: ignore[misc]
+        """Strip ``task_assets`` from the run context for older clients."""
+        response.body.pop("task_assets", None)
+
+
 class AddParamsToTIRunContext(VersionChangeWithSideEffects):
     """
     Add ``params`` so a language SDK task gets the params of its serialized Dag.
@@ -260,3 +274,13 @@ def get_mapped_task_need_newer_client_message() -> str:
 
     version = next(v.value for v in bundle.versions if AddMappedStubArgBindings in v.changes)
     return f"The task's arguments need a client at Execution API version {version} or later"
+
+
+@functools.cache
+def get_task_assets_need_newer_client_message() -> str:
+    """Return why ``ti_run`` fails a stub task with outlets for a client without ``AddTaskAssetsToTIRunContext``."""
+    # Imported here: the versions package imports this module.
+    from airflow.api_fastapi.execution_api.versions import bundle
+
+    version = next(v.value for v in bundle.versions if AddTaskAssetsToTIRunContext in v.changes)
+    return f"The task's outlets need a client at Execution API version {version} or later"

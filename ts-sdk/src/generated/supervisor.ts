@@ -322,6 +322,9 @@ export type TaskParamSource = "dag" | "task";
 export type ReturnsDagResult = boolean;
 export type Classpath = string;
 export type Kwargs = TaskArgBinding[];
+export type Inlets = AssetProfile[];
+export type Outlets = AssetProfile[];
+export type ScheduleAssets = AssetProfile[];
 export type MultiTeam = boolean;
 export type Type17 = "TaskCallbackRequest";
 export type Filepath2 = string;
@@ -1255,6 +1258,7 @@ export interface TIRunContext {
   params?: TaskParams;
   returns_dag_result?: ReturnsDagResult;
   provider_operator?: TIProviderOperator | null;
+  task_assets?: TaskAssets | null;
   multi_team?: MultiTeam;
 }
 /**
@@ -1372,6 +1376,17 @@ export interface TIProviderOperator {
 }
 export interface DownstreamTaskIds {
   [k: string]: string[];
+}
+/**
+ * The assets a task of a Lang SDK Dag declares, and the assets its Dag is scheduled on.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "TaskAssets".
+ */
+export interface TaskAssets {
+  inlets?: Inlets;
+  outlets?: Outlets;
+  schedule_assets?: ScheduleAssets;
 }
 /**
  * Email notification request for task failures/retries.

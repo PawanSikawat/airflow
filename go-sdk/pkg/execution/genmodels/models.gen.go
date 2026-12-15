@@ -2079,6 +2079,9 @@ type TIRunContext struct {
 	// StartDate corresponds to the JSON schema field "start_date".
 	StartDate *Time `msgpack:"start_date,omitempty"`
 
+	// TaskAssets corresponds to the JSON schema field "task_assets".
+	TaskAssets *TaskAssets `msgpack:"task_assets,omitempty"`
+
 	// TaskRescheduleCount corresponds to the JSON schema field
 	// "task_reschedule_count".
 	TaskRescheduleCount int `msgpack:"task_reschedule_count,omitempty"`
@@ -2091,6 +2094,19 @@ type TIRunContext struct {
 }
 
 type TaskArgBinding interface{}
+
+// The assets a task of a Lang SDK Dag declares, and the assets its Dag is
+// scheduled on.
+type TaskAssets struct {
+	// Inlets corresponds to the JSON schema field "inlets".
+	Inlets []AssetProfile `msgpack:"inlets,omitempty"`
+
+	// Outlets corresponds to the JSON schema field "outlets".
+	Outlets []AssetProfile `msgpack:"outlets,omitempty"`
+
+	// ScheduleAssets corresponds to the JSON schema field "schedule_assets".
+	ScheduleAssets []AssetProfile `msgpack:"schedule_assets,omitempty"`
+}
 
 type TaskBreadcrumbsResult struct {
 	// Breadcrumbs corresponds to the JSON schema field "breadcrumbs".
@@ -2137,8 +2153,6 @@ type TaskCallbackRequest struct {
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
 }
 
-type TaskIds []string
-
 // Schema for TaskInstance model with minimal required fields needed for Runtime.
 type TaskInstance struct {
 	// ContextCarrier corresponds to the JSON schema field "context_carrier".
@@ -2180,37 +2194,36 @@ type TaskInstance struct {
 
 type TaskInstanceState string
 
-const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
-const TaskInstanceStateDeferred TaskInstanceState = "deferred"
-const TaskInstanceStateFailed TaskInstanceState = "failed"
-const TaskInstanceStateQueued TaskInstanceState = "queued"
 const TaskInstanceStateRemoved TaskInstanceState = "removed"
+const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
+const TaskInstanceStateQueued TaskInstanceState = "queued"
+const TaskInstanceStateRunning TaskInstanceState = "running"
+const TaskInstanceStateSuccess TaskInstanceState = "success"
+const TaskInstanceStateRestarting TaskInstanceState = "restarting"
+
+const TaskInstanceStateFailed TaskInstanceState = "failed"
+const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
+const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
+const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
+const TaskInstanceStateSkipped TaskInstanceState = "skipped"
+const TaskInstanceStateDeferred TaskInstanceState = "deferred"
+
+const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
+
+type TaskIds []string
+
+type Warnings []interface{}
 
 type TriggerKwargs map[string]interface{}
 
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
+type TaskParamSource string
 
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
+type VersionData map[string]interface{}
 
-const TaskInstanceStateSkipped TaskInstanceState = "skipped"
-const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
-const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
-const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
+const TaskParamSourceDag TaskParamSource = "dag"
+const TaskParamSourceTask TaskParamSource = "task"
 
-type TaskParams map[string]TaskParam
-
-const TaskInstanceStateRestarting TaskInstanceState = "restarting"
-const TaskInstanceStateSuccess TaskInstanceState = "success"
-const TaskInstanceStateRunning TaskInstanceState = "running"
-
-type Values map[string]JsonValue
-
-const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
+type TaskOutlets []AssetProfile
 
 // One param of a stub task, as its serialized Dag stores it.
 type TaskParam struct {
@@ -2230,17 +2243,18 @@ type TaskParam struct {
 	Value JsonValue `msgpack:"value,omitempty"`
 }
 
-const TaskParamSourceTask TaskParamSource = "task"
+type TaskParams map[string]TaskParam
 
-type TaskOutlets []AssetProfile
+type Values map[string]JsonValue
 
-type VersionData map[string]interface{}
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
 
-const TaskParamSourceDag TaskParamSource = "dag"
-
-type TaskParamSource string
-
-type Warnings []interface{}
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
 
 // Response containing the first reschedule date for a task instance.
 type TaskRescheduleStartDate struct {
