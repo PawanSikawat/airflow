@@ -66,6 +66,7 @@ from airflow.sdk.api.datamodels._generated import (
     TaskInstance,
     TaskParam,
     TaskParamSource,
+    TIProviderOperator,
     TIRunContext,
 )
 from airflow.sdk.definitions.retry_policy import RetryAction
@@ -816,6 +817,21 @@ class TestRealBundleArgBindingsDowngrade:
             assert context["execution_timeout"] == 90.0
         else:
             assert "execution_timeout" not in context
+
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_provider_operator_follows_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.provider_operator = TIProviderOperator(
+            classpath="airflow.providers.amazon.aws.operators.s3.S3ListOperator",
+            kwargs=[TaskArgBinding.model_validate({"name": "bucket", "kind": "literal", "value": "reports"})],
+            downstream_task_ids={"list": []},
+        )
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["provider_operator"]["classpath"].endswith("S3ListOperator")
+            assert context["provider_operator"]["kwargs"][0]["value"] == "reports"
+        else:
+            assert "provider_operator" not in context
 
     @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
     def test_needs_mapped_length_follows_supervisor_version(self, real_migrator, startup_details, version):
