@@ -633,12 +633,14 @@ export type Key15 = string;
 export type Value1 = string;
 export type Description3 = string | null;
 export type Type67 = "PutVariable";
+export type Type68 = "RenderTemplateFields";
+export type Type69 = "RenderedTemplateFieldsResult";
 export type State5 = "up_for_reschedule";
 export type RescheduleDate = string;
 export type EndDate5 = string;
-export type Type68 = "RescheduleTask";
-export type Type69 = "ResendLoggingFD";
-export type Type70 = "ResolveArgBindings";
+export type Type70 = "RescheduleTask";
+export type Type71 = "ResendLoggingFD";
+export type Type72 = "ResolveArgBindings";
 /**
  * What should happen after a failure.
  *
@@ -646,7 +648,7 @@ export type Type70 = "ResolveArgBindings";
  * via the `definition` "RetryAction".
  */
 export type RetryAction = "retry" | "fail" | "default" | "reschedule";
-export type Type71 = "RetryDecisionResult";
+export type Type73 = "RetryDecisionResult";
 export type RetryDelaySeconds = number | null;
 export type Reason1 = string | null;
 export type MaxReschedules = number | null;
@@ -656,24 +658,24 @@ export type EndDate6 = string;
 export type RenderedMapIndex2 = string | null;
 export type RetryDelaySeconds1 = number | null;
 export type RetryReason = string | null;
-export type Type72 = "RetryTask";
-export type Type73 = "SentFDs";
+export type Type74 = "RetryTask";
+export type Type75 = "SentFDs";
 export type Fds = number[];
 export type Name18 = string;
 export type Key16 = string;
-export type Type74 = "SetAssetStateStoreByName";
+export type Type76 = "SetAssetStateStoreByName";
 export type Uri9 = string;
 export type Key17 = string;
-export type Type75 = "SetAssetStateStoreByUri";
+export type Type77 = "SetAssetStateStoreByUri";
 export type TimeoutSeconds = number;
-export type Type76 = "SetExecutionTimeout";
-export type Type77 = "SetRenderedFields";
+export type Type78 = "SetExecutionTimeout";
+export type Type79 = "SetRenderedFields";
 export type RenderedMapIndex3 = string;
-export type Type78 = "SetRenderedMapIndex";
+export type Type80 = "SetRenderedMapIndex";
 export type TiId8 = string;
 export type Key18 = string;
 export type ExpiresAt = string | null;
-export type Type79 = "SetTaskStateStore";
+export type Type81 = "SetTaskStateStore";
 export type Key19 = string;
 export type DagId22 = string;
 export type RunId14 = string;
@@ -681,13 +683,13 @@ export type TaskId11 = string;
 export type MapIndex7 = number | null;
 export type DagResult1 = boolean;
 export type MappedLength = number | null;
-export type Type80 = "SetXCom";
+export type Type82 = "SetXCom";
 export type Tasks = (string | [unknown, unknown])[];
-export type Type81 = "SkipDownstreamTasks";
+export type Type83 = "SkipDownstreamTasks";
 export type DagRelPath = string;
 export type StartDate6 = string;
 export type SentryIntegration = string;
-export type Type82 = "StartupDetails";
+export type Type84 = "StartupDetails";
 export type State7 = "success";
 export type EndDate7 = string;
 export type TaskOutlets = AssetProfile[] | null;
@@ -697,22 +699,22 @@ export type OutletEvents =
     }[]
   | null;
 export type RenderedMapIndex4 = string | null;
-export type Type83 = "SucceedTask";
+export type Type85 = "SucceedTask";
 export type Count1 = number;
-export type Type84 = "TICount";
+export type Type86 = "TICount";
 export type Breadcrumbs = {
   [k: string]: unknown;
 }[];
-export type Type85 = "TaskBreadcrumbsResult";
+export type Type87 = "TaskBreadcrumbsResult";
 export type StartDate7 = string | null;
-export type Type86 = "TaskRescheduleStartDate";
+export type Type88 = "TaskRescheduleStartDate";
 export type State8 = "failed" | "skipped" | "removed";
 export type EndDate8 = string | null;
-export type Type87 = "TaskState";
+export type Type89 = "TaskState";
 export type RenderedMapIndex5 = string | null;
 export type RetryReason1 = string | null;
-export type Type88 = "TaskStateStoreResult";
-export type Type89 = "TaskStatesResult";
+export type Type90 = "TaskStateStoreResult";
+export type Type91 = "TaskStatesResult";
 export type LogicalDate7 = string | null;
 export type RunAfter2 = string | null;
 export type Conf2 = {
@@ -723,10 +725,10 @@ export type PartitionKey7 = string | null;
 export type Note2 = string | null;
 export type DagId23 = string;
 export type DagRunId = string;
-export type Type90 = "TriggerDagRun";
+export type Type92 = "TriggerDagRun";
 export type TiId9 = string;
 export type Note3 = string | null;
-export type Type91 = "UpdateDagRunNote";
+export type Type93 = "UpdateDagRunNote";
 export type TiId10 = string;
 /**
  * @minItems 1
@@ -735,22 +737,22 @@ export type ChosenOptions1 = [string, ...string[]];
 export type ParamsInput1 = {
   [k: string]: unknown;
 } | null;
-export type Type92 = "UpdateHITLDetail";
+export type Type94 = "UpdateHITLDetail";
 export type TiId11 = string;
-export type Type93 = "ValidateInletsAndOutlets";
+export type Type95 = "ValidateInletsAndOutlets";
 export type Keys = string[];
 export type TotalEntries = number;
-export type Type94 = "VariableKeysResult";
+export type Type96 = "VariableKeysResult";
 export type Key20 = string;
 export type Value2 = string;
-export type Type95 = "VariableResult";
+export type Type97 = "VariableResult";
 export type Len = number;
-export type Type96 = "XComCountResponse";
+export type Type98 = "XComCountResponse";
 export type Key21 = string;
-export type Type97 = "XComResult";
-export type Type98 = "XComSequenceIndexResult";
+export type Type99 = "XComResult";
+export type Type100 = "XComSequenceIndexResult";
 export type Root = JsonValue[];
-export type Type99 = "XComSequenceSliceResult";
+export type Type101 = "XComSequenceSliceResult";
 
 export interface SupervisorWireSchema {}
 /**
@@ -2012,6 +2014,35 @@ export interface PutVariable {
   type?: Type67;
 }
 /**
+ * Render template fields of the running task with the Jinja context of a Python task.
+ *
+ * Send the literal values of the fields. A value with no template in it comes back as it is. The rendered
+ * fields show in the UI, and each request adds to the fields of the earlier ones.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "RenderTemplateFields".
+ */
+export interface RenderTemplateFields {
+  type?: Type68;
+  values: Values;
+}
+export interface Values {
+  [k: string]: JsonValue;
+}
+/**
+ * The supervisor's reply to ``RenderTemplateFields``.
+ *
+ * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
+ * via the `definition` "RenderedTemplateFieldsResult".
+ */
+export interface RenderedTemplateFieldsResult {
+  type?: Type69;
+  values: Values1;
+}
+export interface Values1 {
+  [k: string]: JsonValue;
+}
+/**
  * Update a task instance state to reschedule/up_for_reschedule.
  *
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2021,14 +2052,14 @@ export interface RescheduleTask {
   state?: State5;
   reschedule_date: RescheduleDate;
   end_date: EndDate5;
-  type?: Type68;
+  type?: Type70;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
  * via the `definition` "ResendLoggingFD".
  */
 export interface ResendLoggingFD {
-  type?: Type69;
+  type?: Type71;
 }
 /**
  * Have the Python sidecar resolve a Dag definition's task arguments at this map index.
@@ -2037,7 +2068,7 @@ export interface ResendLoggingFD {
  * via the `definition` "ResolveArgBindings".
  */
 export interface ResolveArgBindings {
-  type?: Type70;
+  type?: Type72;
   dag: Dag;
 }
 export interface Dag {
@@ -2053,7 +2084,7 @@ export interface Dag {
  * via the `definition` "RetryDecisionResult".
  */
 export interface RetryDecisionResult {
-  type?: Type71;
+  type?: Type73;
   action: RetryAction;
   retry_delay_seconds?: RetryDelaySeconds;
   reason?: Reason1;
@@ -2072,14 +2103,14 @@ export interface RetryTask {
   rendered_map_index?: RenderedMapIndex2;
   retry_delay_seconds?: RetryDelaySeconds1;
   retry_reason?: RetryReason;
-  type?: Type72;
+  type?: Type74;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
  * via the `definition` "SentFDs".
  */
 export interface SentFDs {
-  type?: Type73;
+  type?: Type75;
   fds: Fds;
 }
 /**
@@ -2090,7 +2121,7 @@ export interface SetAssetStateStoreByName {
   name: Name18;
   key: Key16;
   value: JsonValue;
-  type?: Type74;
+  type?: Type76;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2100,7 +2131,7 @@ export interface SetAssetStateStoreByUri {
   uri: Uri9;
   key: Key17;
   value: JsonValue;
-  type?: Type75;
+  type?: Type77;
 }
 /**
  * Tell the supervisor the task's ``execution_timeout`` so it can enforce it from outside the task process.
@@ -2110,7 +2141,7 @@ export interface SetAssetStateStoreByUri {
  */
 export interface SetExecutionTimeout {
   timeout_seconds: TimeoutSeconds;
-  type?: Type76;
+  type?: Type78;
 }
 /**
  * Payload for setting RTIF for a task instance.
@@ -2120,7 +2151,7 @@ export interface SetExecutionTimeout {
  */
 export interface SetRenderedFields {
   rendered_fields: RenderedFields;
-  type?: Type77;
+  type?: Type79;
 }
 export interface RenderedFields {
   [k: string]: JsonValue;
@@ -2133,7 +2164,7 @@ export interface RenderedFields {
  */
 export interface SetRenderedMapIndex {
   rendered_map_index: RenderedMapIndex3;
-  type?: Type78;
+  type?: Type80;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2144,7 +2175,7 @@ export interface SetTaskStateStore {
   key: Key18;
   value: JsonValue;
   expires_at: ExpiresAt;
-  type?: Type79;
+  type?: Type81;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2159,7 +2190,7 @@ export interface SetXCom {
   map_index?: MapIndex7;
   dag_result?: DagResult1;
   mapped_length?: MappedLength;
-  type?: Type80;
+  type?: Type82;
 }
 /**
  * Update state of downstream tasks within a task instance to 'skipped', while updating current task to success state.
@@ -2169,7 +2200,7 @@ export interface SetXCom {
  */
 export interface SkipDownstreamTasks {
   tasks: Tasks;
-  type?: Type81;
+  type?: Type83;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2182,7 +2213,7 @@ export interface StartupDetails {
   start_date: StartDate6;
   ti_context: TIRunContext;
   sentry_integration: SentryIntegration;
-  type?: Type82;
+  type?: Type84;
 }
 /**
  * Update a task's state to success. Includes task_outlets and outlet_events for registering asset events.
@@ -2198,7 +2229,7 @@ export interface SucceedTask {
   rendered_map_index?: RenderedMapIndex4;
   loop_decision?: LoopDecisionPayload | null;
   external_clear_target?: ExternalClearTargetPayload | null;
-  type?: Type83;
+  type?: Type85;
 }
 /**
  * Response containing count of Task Instances matching certain filters.
@@ -2208,7 +2239,7 @@ export interface SucceedTask {
  */
 export interface TICount {
   count: Count1;
-  type?: Type84;
+  type?: Type86;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2216,7 +2247,7 @@ export interface TICount {
  */
 export interface TaskBreadcrumbsResult {
   breadcrumbs: Breadcrumbs;
-  type?: Type85;
+  type?: Type87;
 }
 /**
  * Response containing the first reschedule date for a task instance.
@@ -2226,7 +2257,7 @@ export interface TaskBreadcrumbsResult {
  */
 export interface TaskRescheduleStartDate {
   start_date: StartDate7;
-  type?: Type86;
+  type?: Type88;
 }
 /**
  * Update a task's state.
@@ -2241,7 +2272,7 @@ export interface TaskRescheduleStartDate {
 export interface TaskState {
   state: State8;
   end_date?: EndDate8;
-  type?: Type87;
+  type?: Type89;
   rendered_map_index?: RenderedMapIndex5;
   retry_reason?: RetryReason1;
   loop_decision?: LoopDecisionPayload | null;
@@ -2254,7 +2285,7 @@ export interface TaskState {
  */
 export interface TaskStateStoreResult {
   value: JsonValue | null;
-  type?: Type88;
+  type?: Type90;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2262,7 +2293,7 @@ export interface TaskStateStoreResult {
  */
 export interface TaskStatesResult {
   task_states: TaskStates;
-  type?: Type89;
+  type?: Type91;
 }
 export interface TaskStates {
   [k: string]: unknown;
@@ -2280,7 +2311,7 @@ export interface TriggerDagRun {
   note?: Note2;
   dag_id: DagId23;
   run_id: DagRunId;
-  type?: Type90;
+  type?: Type92;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2289,7 +2320,7 @@ export interface TriggerDagRun {
 export interface UpdateDagRunNote {
   ti_id: TiId9;
   note: Note3;
-  type?: Type91;
+  type?: Type93;
 }
 /**
  * Update the response content part of an existing Human-in-the-loop response.
@@ -2301,7 +2332,7 @@ export interface UpdateHITLDetail {
   ti_id: TiId10;
   chosen_options: ChosenOptions1;
   params_input?: ParamsInput1;
-  type?: Type92;
+  type?: Type94;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2309,7 +2340,7 @@ export interface UpdateHITLDetail {
  */
 export interface ValidateInletsAndOutlets {
   ti_id: TiId11;
-  type?: Type93;
+  type?: Type95;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2318,7 +2349,7 @@ export interface ValidateInletsAndOutlets {
 export interface VariableKeysResult {
   keys: Keys;
   total_entries: TotalEntries;
-  type?: Type94;
+  type?: Type96;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2327,7 +2358,7 @@ export interface VariableKeysResult {
 export interface VariableResult {
   key: Key20;
   value: Value2;
-  type?: Type95;
+  type?: Type97;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2335,7 +2366,7 @@ export interface VariableResult {
  */
 export interface XComCountResponse {
   len: Len;
-  type?: Type96;
+  type?: Type98;
 }
 /**
  * Response to ReadXCom request.
@@ -2346,7 +2377,7 @@ export interface XComCountResponse {
 export interface XComResult {
   key: Key21;
   value: JsonValue | null;
-  type?: Type97;
+  type?: Type99;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2354,7 +2385,7 @@ export interface XComResult {
  */
 export interface XComSequenceIndexResult {
   root: JsonValue;
-  type?: Type98;
+  type?: Type100;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema
@@ -2362,7 +2393,7 @@ export interface XComSequenceIndexResult {
  */
 export interface XComSequenceSliceResult {
   root: Root;
-  type?: Type99;
+  type?: Type101;
 }
 
 /** Cadwyn schema version this SDK was generated against.

@@ -2815,12 +2815,15 @@ class TestDagProcessingMessageTypes:
             "ResolveArgBindings",
             # A language SDK runtime asks its supervisor's Python sidecar to evaluate a retry policy.
             "EvaluateRetryPolicy",
+            # A language SDK runtime asks its supervisor's Python sidecar to render template fields.
+            "RenderTemplateFields",
         }
 
         in_task_runner_but_not_in_dag_processing_process = {
             "ArgBindingsFailed",
             "ArgBindingsResult",
             "RetryDecisionResult",
+            "RenderedTemplateFieldsResult",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",

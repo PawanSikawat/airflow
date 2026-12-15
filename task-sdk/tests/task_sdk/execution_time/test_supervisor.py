@@ -142,6 +142,7 @@ from airflow.sdk.execution_time.comms import (
     PreviousTIResult,
     PrevSuccessfulDagRunResult,
     PutVariable,
+    RenderTemplateFields,
     RescheduleTask,
     ResendLoggingFD,
     ResolveArgBindings,
@@ -4894,11 +4895,12 @@ class TestHandleRequest:
 
     def test_registered_message_types(self):
         # Only a Dag definition's runtime sends its Dag, to a language SDK's supervisor, and only a
-        # language SDK runtime asks its supervisor for EvaluateRetryPolicy.
+        # language SDK runtime asks its supervisor for EvaluateRetryPolicy and RenderTemplateFields.
         expected = set(get_args(get_args(ToSupervisor)[0])) - {
             UpdateHITLDetail,
             ResolveArgBindings,
             EvaluateRetryPolicy,
+            RenderTemplateFields,
         }
         assert set(ActivitySubprocess._request_handlers) == expected
         assert {type(case.message) for case in REQUEST_TEST_CASES} == expected

@@ -71,6 +71,7 @@ from airflow.sdk.coordinators._params import (
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs, should_resolve_mapped_bindings
+from airflow.sdk.coordinators._sidecar.jobs.render import RenderedValues, RenderTemplateFieldsCall
 from airflow.sdk.coordinators._sidecar.jobs.xcom import (
     LoadManyXCom,
     LoadXCom,
@@ -95,8 +96,11 @@ from airflow.sdk.execution_time.comms import (
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    RenderedTemplateFieldsResult,
+    RenderTemplateFields,
     ResolveArgBindings,
     RetryTask,
+    SetRenderedFields,
     SetXCom,
     StartupDetails,
     SucceedTask,
@@ -671,6 +675,8 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     # Set once _prepare_ti_context lets the task start, so a Dag definition's ResolveArgBindings is
     # resolved against the bindings the API server sent. None until then.
     _stored_ti_context: TIRunContext | None = attrs.field(default=None, init=False, repr=False)
+    _render_start_date: datetime | None = attrs.field(default=None, init=False, repr=False)
+    _rendered_fields: dict[str, JsonValue] = attrs.field(factory=dict, init=False, repr=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -775,6 +781,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             self._fail_before_start(prepared, reason, retry=False)
             return None
         self._stored_ti_context = ti_context
+        self._render_start_date = ti_context.start_date or datetime.now(tz=UTC)
         return prepared
 
     def _serialize_response(self, msg: BaseModel | ErrorResponse, **dump_opts) -> dict[str, Any]:
@@ -1107,6 +1114,45 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             req_id,
         )
 
+    def _handle_render_template_fields(
+        self, msg: RenderTemplateFields, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult | ResponseSent:
+        """
+        Have the Python sidecar render the runtime's template fields, and store them as rendered fields.
+
+        The fields of every request are kept, since each store replaces the rows of the task instance.
+        """
+        ti_context = self._stored_ti_context
+        start_date = self._render_start_date
+        if ti_context is None or start_date is None:
+            error = ErrorResponse(
+                error=ErrorType.GENERIC_ERROR,
+                detail={
+                    "status_code": None,
+                    "message": "The task has not started, so its template fields cannot render",
+                },
+            )
+            self.send_msg(None, request_id=req_id, error=error)
+            return ResponseSent.ALREADY_SENT
+
+        def store(reply: RenderedValues) -> RequestResult:
+            self._rendered_fields.update(reply.rendered_fields)
+            self._handle_set_rendered_fields(
+                SetRenderedFields(rendered_fields=self._rendered_fields), self.process_log, req_id
+            )
+            return RenderedTemplateFieldsResult(values=reply.values), {}
+
+        return self._call_sidecar(
+            RenderTemplateFieldsCall(
+                ti=cast("TaskInstance", self.ti),
+                ti_context=ti_context,
+                start_date=start_date,
+                values=msg.values,
+            ),
+            store,
+            req_id,
+        )
+
     def _handle_get_xcom(
         self, msg: GetXCom, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
@@ -1198,6 +1244,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 register_request_method(ResolveArgBindings, _handle_resolve_arg_bindings),
                 register_request_method(GetXComSequenceItem, _handle_get_xcom_sequence_item),
                 register_request_method(GetXComSequenceSlice, _handle_get_xcom_sequence_slice),
+                register_request_method(RenderTemplateFields, _handle_render_template_fields),
                 register_request_method(SetXCom, _handle_set_xcom),
                 register_request_method(SucceedTask, _handle_finished_task),
             ]

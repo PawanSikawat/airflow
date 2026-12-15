@@ -34,6 +34,8 @@ New bodies in this version:
 - ``EvaluateRetryPolicy``: a runtime sends the error of a failed task and a Python retry policy reference to
   have the policy evaluated.
 - ``RetryDecisionResult``: the supervisor's reply to ``EvaluateRetryPolicy``, with what to do with the task.
+- ``RenderTemplateFields``: a runtime sends the literal values of its template fields to have them rendered.
+- ``RenderedTemplateFieldsResult``: the supervisor's reply to ``RenderTemplateFields``, with the rendered values.
 """
 
 from __future__ import annotations

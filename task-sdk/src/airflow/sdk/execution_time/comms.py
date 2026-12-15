@@ -756,6 +756,14 @@ class RetryDecisionResult(BaseModel):
         return self
 
 
+class RenderedTemplateFieldsResult(BaseModel):
+    """The supervisor's reply to ``RenderTemplateFields``."""
+
+    type: Literal["RenderedTemplateFieldsResult"] = "RenderedTemplateFieldsResult"
+    values: dict[str, JsonValue]
+    """The rendered values, under the names of the request."""
+
+
 class XComCountResponse(BaseModel):
     len: int
     type: Literal["XComCountResponse"] = "XComCountResponse"
@@ -1056,6 +1064,7 @@ ToTask = Annotated[
     | PrevSuccessfulDagRunResult
     | PreviousTIResult
     | RetryDecisionResult
+    | RenderedTemplateFieldsResult
     | SentFDs
     | StartupDetails
     | TaskRescheduleStartDate
@@ -1190,6 +1199,20 @@ class EvaluateRetryPolicy(BaseModel):
     type: Literal["EvaluateRetryPolicy"] = "EvaluateRetryPolicy"
     error: LangSdkError
     ref: PythonRetryPolicyRef
+
+
+class RenderTemplateFields(BaseModel):
+    """
+    Render template fields of the running task with the Jinja context of a Python task.
+
+    Send the literal values of the fields. A value with no template in it comes back as it is. The rendered
+    fields show in the UI, and each request adds to the fields of the earlier ones.
+    """
+
+    type: Literal["RenderTemplateFields"] = "RenderTemplateFields"
+
+    values: dict[str, JsonValue]
+    """The values to render, by the name of the field in Python."""
 
 
 class GetXComCount(BaseModel):
@@ -1584,6 +1607,7 @@ ToSupervisor = Annotated[
     | GetXComSequenceItem
     | GetXComSequenceSlice
     | PutVariable
+    | RenderTemplateFields
     | RescheduleTask
     | RetryTask
     | SetAssetStateStoreByName
