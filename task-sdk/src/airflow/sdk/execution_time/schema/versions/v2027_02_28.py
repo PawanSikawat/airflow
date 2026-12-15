@@ -219,3 +219,18 @@ class AddMappedStubArgBindingsToSupervisorTIRunContext(VersionChange):
 def is_mapped_arg_binding(binding: dict[str, Any]) -> bool:
     """Whether *binding* is of a kind this version added."""
     return binding["kind"] in ("sequence", "param", "kwargs")
+
+
+class AddReturnsDagResultToSupervisorTIRunContext(VersionChange):
+    """
+    Add the ``returns_dag_result`` flag a runtime uses to mark the XComs of a Dag result task.
+
+    The supervisor-schema mirror of the execution API's ``AddReturnsDagResultToTIRunContext``,
+    named apart so the two migrations are not confused.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIRunContext).field("returns_dag_result").didnt_exist,
+    )

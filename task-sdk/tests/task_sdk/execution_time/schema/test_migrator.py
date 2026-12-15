@@ -843,6 +843,16 @@ class TestRealBundleArgBindingsDowngrade:
         assert defaulted.from_default is True
         assert defaulted.value_schema.root == {"type": "integer", "format": "int64"}
 
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_returns_dag_result_follows_supervisor_version(self, real_migrator, startup_details, version):
+        startup_details.ti_context.returns_dag_result = True
+        context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
+
+        if version == "2027-02-28":
+            assert context["returns_dag_result"] is True
+        else:
+            assert "returns_dag_result" not in context
+
 
 class TestRealBundleRetryReason:
     """
