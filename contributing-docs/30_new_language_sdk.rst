@@ -664,6 +664,18 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
 ``dag-result`` (MAY)
     A task can be the Dag run's result, so the ``/wait`` API of the Dag run returns its value. Core sends ``TIRunContext.returns_dag_result`` only for a stub task marked as a Dag result, and only to clients on Execution API / supervisor schema 2027-02-28 or later. A runtime treats an absent flag as false, and sets ``SetXCom.dag_result`` on the XComs it pushes for a task that returns the Dag result. In a Dag definition the SDK also emits ``returns_dag_result`` on the task, which must not be a loop member and must push an XCom. The Dag processor rejects a result task that is empty, has ``do_xcom_push`` off, or is inside a loop.
 
+``sensors`` (MAY)
+    A task can wait for a condition by polling. The SDK offers a sensor with the settings of a Python
+    sensor (``poke_interval``, ``timeout``, ``mode``, ``exponential_backoff``, ``max_wait``,
+    ``soft_fail``, ``never_fail`` and ``silent_fail``), with the same defaults and meaning. In
+    ``reschedule`` mode, a poke that is not done ends the run with ``RescheduleTask``, and the scheduler
+    starts the task again after the reschedule date. ``timeout`` counts from the first run, which the SDK
+    reads from ``TIRunContext.first_task_reschedule_start_date`` or ``GetTaskRescheduleStartDate``.
+    A sensor without a ``timeout`` uses ``[sensors] default_timeout``, which the coordinator passes to
+    the runtime as ``AIRFLOW__SENSORS__DEFAULT_TIMEOUT``. In a Dag definition the SDK also writes
+    ``_is_sensor`` and ``reschedule`` on the task. A stub task needs neither, because the scheduler holds
+    every task in ``up_for_reschedule`` until its reschedule date.
+
 Compatibility matrix
 ~~~~~~~~~~~~~~~~~~~~
 
