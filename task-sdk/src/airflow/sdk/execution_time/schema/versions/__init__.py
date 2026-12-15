@@ -52,6 +52,7 @@ def get_bundle() -> VersionBundle:
         AddCallbackContextToDagFileParseRequest,
         AddCallbackDefsToSupervisorTIRunContext,
         AddDescriptionToAssetResult,
+        AddErrorToTaskStateAndRetryTask,
         AddExecutionTimeoutToSupervisorTIRunContext,
         AddExternalClearTargetToSucceedTask,
         AddMappedStubArgBindingsToSupervisorTIRunContext,
@@ -82,6 +83,7 @@ def get_bundle() -> VersionBundle:
             AddProviderOperatorToSupervisorTIRunContext,
             AddTaskAssetsToSupervisorTIRunContext,
             AddCallbackDefsToSupervisorTIRunContext,
+            AddErrorToTaskStateAndRetryTask,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(

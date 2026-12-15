@@ -38,6 +38,9 @@ New bodies in this version:
 - ``RenderedTemplateFieldsResult``: the supervisor's reply to ``RenderTemplateFields``, with the rendered values.
 - ``NormalizeAssetUris``: a runtime sends the asset URIs it builds at run time to have them normalized.
 - ``NormalizedAssetUris``: the supervisor's reply to ``NormalizeAssetUris``, with the normalized URIs.
+- ``TaskCallbackStartupDetails``, ``DagCallbackStartupDetails`` and ``DeadlineCallbackStartupDetails``: what the
+  supervisor sends a runtime to run a callback outside a task's own run.
+- ``TaskStarted``: a runtime tells the supervisor what its task is, before anything else.
 """
 
 from __future__ import annotations
@@ -65,7 +68,7 @@ from airflow.sdk.api.datamodels._generated import (
     XComArgBinding,
 )
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
+from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable, RetryTask, TaskState
 
 
 class AddCallbackContextToDagFileParseRequest(VersionChange):
@@ -161,6 +164,17 @@ class AddCallbackDefsToSupervisorTIRunContext(VersionChange):
     description = __doc__
 
     instructions_to_migrate_to_previous_version = (schema(TIRunContext).field("callback_defs").didnt_exist,)
+
+
+class AddErrorToTaskStateAndRetryTask(VersionChange):
+    """Add the ``error`` a runtime reports with a failed or retried task, for the callbacks of the task."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TaskState).field("error").didnt_exist,
+        schema(RetryTask).field("error").didnt_exist,
+    )
 
 
 class AddExternalClearTargetToSucceedTask(VersionChange):

@@ -132,6 +132,7 @@ from airflow.sdk.execution_time.comms import (
     GetXComSequenceSlice,
     LangSdkError,
     NormalizeAssetUris,
+    PlaceholderDag,
     PythonRetryPolicyRef,
     RenderTemplateFields,
     ResolveArgBindings,
@@ -142,6 +143,7 @@ from airflow.sdk.execution_time.comms import (
     SetTaskStateStore,
     SetXCom,
     SucceedTask,
+    TaskStarted,
     TaskState,
 )
 from airflow.sdk.execution_time.coordinator import BaseCoordinator, TaskLaunchError
@@ -3870,6 +3872,40 @@ class TestPopenActivitySubprocessNormalizeAssetUris:
     def test_only_a_language_sdk_supervisor_takes_the_request(self):
         assert NormalizeAssetUris in _PopenActivitySubprocess._request_handlers
         assert NormalizeAssetUris not in ActivitySubprocess._request_handlers
+
+
+class TestPopenActivitySubprocessTaskStarted:
+    """The supervisor accepts the first message of a Lang SDK task run."""
+
+    @pytest.fixture
+    def proc(self):
+        ti = _make_ti()
+        process = MagicMock(spec=ProcessTracker)
+        process.pid = 12345
+        proc = _PopenActivitySubprocess(
+            id=ti.id,
+            pid=12345,
+            process=process,
+            process_log=structlog.get_logger(logger_name="task"),
+            stdin=MagicMock(spec=socket.socket),
+            client=MagicMock(spec=Client),
+            comm_server=MagicMock(spec=socket.socket),
+            logs_server=MagicMock(spec=socket.socket),
+            is_dag_definition=True,
+        )
+        proc.ti = ti  # type: ignore[assignment]
+        proc._open_sockets[proc.stdin] = "requests"
+        yield proc
+        proc.selector.close()
+
+    def test_answers_ok(self, proc):
+        proc._handle_request(TaskStarted(task_type="Task", dag=PlaceholderDag(timetable={})), log, 7)
+
+        assert _sent_body(proc) == {"type": "OKResponse", "ok": True}
+
+    def test_only_a_language_sdk_supervisor_takes_the_request(self):
+        assert TaskStarted in _PopenActivitySubprocess._request_handlers
+        assert TaskStarted not in ActivitySubprocess._request_handlers
 
 
 def slow_down_policy() -> RetryPolicy:

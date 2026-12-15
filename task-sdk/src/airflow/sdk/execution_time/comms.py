@@ -81,12 +81,14 @@ from airflow.sdk.api.datamodels._generated import (
     AssetEventDagRunReference,
     AssetEventResponse,
     AssetEventsResponse,
+    AssetProfile,
     AssetResponse,
     AssetStateStoreResponse,
     BundleInfo,
     ConnectionResponse,
     DagResponse,
     DagRun,
+    DagRunState,
     DagRunStateResponse,
     HITLDetailRequest,
     HITLDetailResponse,
@@ -492,6 +494,55 @@ class StartupDetails(BaseModel):
     ti_context: TIRunContext
     sentry_integration: str
     type: Literal["StartupDetails"] = "StartupDetails"
+
+
+class BaseCallbackStartupDetails(BaseModel):
+    """What a Lang SDK runtime gets to run a callback outside a task's own run."""
+
+    dag_rel_path: str
+    bundle_info: BundleInfo
+    start_date: datetime
+    dag_id: str
+    run_id: str
+    sentry_integration: str
+
+
+class TaskCallbackStartupDetails(BaseCallbackStartupDetails):
+    """Run the callbacks of a task that ended without its own runtime, such as one that lost its heartbeat."""
+
+    type: Literal["TaskCallbackStartupDetails"] = "TaskCallbackStartupDetails"
+    ti: TaskInstance
+    ti_context: TIRunContext | None = None
+    """None when the request has no run context, as for a task that ended in the triggerer."""
+    state: Literal[TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY]
+    """The callback type of the request. A request with no type counts as failed."""
+    error: str | None = None
+
+
+class DagCallbackStartupDetails(BaseCallbackStartupDetails):
+    """Run the success or failure callbacks of a Dag run."""
+
+    type: Literal["DagCallbackStartupDetails"] = "DagCallbackStartupDetails"
+    dag_run: DagRun | None = None
+    state: Literal[DagRunState.SUCCESS, DagRunState.FAILED]
+    reason: str | None = None
+
+
+class DeadlineInfo(BaseModel):
+    """The deadline that was missed."""
+
+    id: UUID
+    deadline_time: datetime
+
+
+class DeadlineCallbackStartupDetails(BaseCallbackStartupDetails):
+    """Run the SDK function of a missed deadline alert."""
+
+    type: Literal["DeadlineCallbackStartupDetails"] = "DeadlineCallbackStartupDetails"
+    dag_run: DagRun
+    path: str
+    """The qualified name of the SDK function."""
+    deadline: DeadlineInfo
 
 
 class AssetResult(AssetResponse):
@@ -1064,8 +1115,10 @@ ToTask = Annotated[
     | AssetEventsResult
     | AssetStateStoreResult
     | ConnectionResult
+    | DagCallbackStartupDetails
     | DagRunResult
     | DagRunStateResult
+    | DeadlineCallbackStartupDetails
     | DRCount
     | DagResult
     | ErrorResponse
@@ -1076,6 +1129,7 @@ ToTask = Annotated[
     | RenderedTemplateFieldsResult
     | SentFDs
     | StartupDetails
+    | TaskCallbackStartupDetails
     | TaskRescheduleStartDate
     | TaskStateStoreResult
     | TICount
@@ -1116,6 +1170,8 @@ class TaskState(BaseModel):
     rendered_map_index: str | None = None
     retry_reason: str | None = None
     loop_decision: LoopDecisionPayload | None = None
+    error: str | None = None
+    """The error of a Lang SDK task, for its failure callbacks. The supervisor does not send it to the API."""
 
 
 class SucceedTask(TISuccessStatePayload):
@@ -1140,6 +1196,8 @@ class RetryTask(TIRetryStatePayload):
     """Update a task instance state to up_for_retry."""
 
     type: Literal["RetryTask"] = "RetryTask"
+    error: str | None = None
+    """The error of a Lang SDK task, for its retry callbacks. The supervisor does not send it to the API."""
 
 
 class RescheduleTask(TIRescheduleStatePayload):
@@ -1236,6 +1294,32 @@ class NormalizeAssetUris(BaseModel):
 
     uris: list[str]
     """The URIs as the runtime built them."""
+
+
+class PlaceholderDag(BaseModel):
+    """What a listener reads of the Dag of a Lang SDK task."""
+
+    owner: str | None = None
+    tags: list[str] = []
+    timetable: dict[str, JsonValue]
+    """The serialized timetable the SDK writes."""
+
+
+class TaskStarted(BaseModel):
+    """
+    Tell the supervisor what a Lang SDK task is. It is the first message of a task run.
+
+    The supervisor builds a placeholder task from it, which listeners read.
+    """
+
+    type: Literal["TaskStarted"] = "TaskStarted"
+    task_type: str
+    owner: str | None = None
+    map_index_template: str | None = None
+    inlets: list[AssetProfile] = []
+    """The assets the task declares, with the URIs as the runtime built them."""
+    outlets: list[AssetProfile] = []
+    dag: PlaceholderDag
 
 
 class GetXComCount(BaseModel):
@@ -1644,6 +1728,7 @@ ToSupervisor = Annotated[
     | SetExecutionTimeout
     | SucceedTask
     | ValidateInletsAndOutlets
+    | TaskStarted
     | TaskState
     | TriggerDagRun
     | UpdateDagRunNote

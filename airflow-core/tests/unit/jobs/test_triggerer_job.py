@@ -6615,6 +6615,8 @@ class TestTriggererMessageTypes:
             "RenderTemplateFields",
             # A language SDK runtime asks its supervisor's Python sidecar to normalize asset URIs.
             "NormalizeAssetUris",
+            # A language SDK runtime tells its supervisor what its task is.
+            "TaskStarted",
         }
 
         in_task_but_not_in_trigger_runner = {
@@ -6623,6 +6625,10 @@ class TestTriggererMessageTypes:
             "RetryDecisionResult",
             "RenderedTemplateFieldsResult",
             "NormalizedAssetUris",
+            # A language SDK runtime gets one of these to run a callback outside a task's own run.
+            "TaskCallbackStartupDetails",
+            "DagCallbackStartupDetails",
+            "DeadlineCallbackStartupDetails",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",
