@@ -155,10 +155,13 @@ capabilities:
     sdk_version: "1.0.0"
     note: "DagRef.TaskGroup"
   task-loops:
-    supported: true
-    since: "3.5.0"
-    sdk_version: "1.1.0"
-    note: "TaskGroupRef.Loop"
+    dag-definition:
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "TaskGroupRef.Loop"
+    stub-task-handler:
+      supported: false
   setup-teardown:
     supported: true
     since: "3.5.0"
