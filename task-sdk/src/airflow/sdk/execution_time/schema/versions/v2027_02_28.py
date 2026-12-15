@@ -36,6 +36,8 @@ New bodies in this version:
 - ``RetryDecisionResult``: the supervisor's reply to ``EvaluateRetryPolicy``, with what to do with the task.
 - ``RenderTemplateFields``: a runtime sends the literal values of its template fields to have them rendered.
 - ``RenderedTemplateFieldsResult``: the supervisor's reply to ``RenderTemplateFields``, with the rendered values.
+- ``NormalizeAssetUris``: a runtime sends the asset URIs it builds at run time to have them normalized.
+- ``NormalizedAssetUris``: the supervisor's reply to ``NormalizeAssetUris``, with the normalized URIs.
 """
 
 from __future__ import annotations

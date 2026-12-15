@@ -1554,6 +1554,29 @@ type MaskSecret struct {
 
 type NextKwargs map[string]interface{}
 
+// Normalize asset URIs that the runtime builds, as a Python “Asset“ does.
+//
+// Send a URI that is not in “task_assets“, such as the destination of an alias,
+// or the declared assets of
+// the task when “task_assets“ is None. A URI that is not valid fails the request
+// with an error.
+type NormalizeAssetUris struct {
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+
+	// Uris corresponds to the JSON schema field "uris".
+	Uris []string `msgpack:"uris"`
+}
+
+// The supervisor's reply to “NormalizeAssetUris“.
+type NormalizedAssetUris struct {
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+
+	// Uris corresponds to the JSON schema field "uris".
+	Uris Uris `msgpack:"uris"`
+}
+
 type OKResponse struct {
 	// Ok corresponds to the JSON schema field "ok".
 	Ok bool `msgpack:"ok"`
@@ -2153,6 +2176,8 @@ type TaskCallbackRequest struct {
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
 }
 
+type TaskIds []string
+
 // Schema for TaskInstance model with minimal required fields needed for Runtime.
 type TaskInstance struct {
 	// ContextCarrier corresponds to the JSON schema field "context_carrier".
@@ -2194,36 +2219,31 @@ type TaskInstance struct {
 
 type TaskInstanceState string
 
-const TaskInstanceStateRemoved TaskInstanceState = "removed"
-const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
-const TaskInstanceStateQueued TaskInstanceState = "queued"
-const TaskInstanceStateRunning TaskInstanceState = "running"
-const TaskInstanceStateSuccess TaskInstanceState = "success"
-const TaskInstanceStateRestarting TaskInstanceState = "restarting"
-
-const TaskInstanceStateFailed TaskInstanceState = "failed"
-const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
-const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
-const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
-const TaskInstanceStateSkipped TaskInstanceState = "skipped"
-const TaskInstanceStateDeferred TaskInstanceState = "deferred"
-
 const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
+const TaskInstanceStateDeferred TaskInstanceState = "deferred"
+const TaskInstanceStateFailed TaskInstanceState = "failed"
+const TaskInstanceStateQueued TaskInstanceState = "queued"
+const TaskInstanceStateRemoved TaskInstanceState = "removed"
+const TaskInstanceStateRestarting TaskInstanceState = "restarting"
+const TaskInstanceStateRunning TaskInstanceState = "running"
 
-type TaskIds []string
+type Values map[string]JsonValue
 
-type Warnings []interface{}
+type Uris map[string]string
 
-type TriggerKwargs map[string]interface{}
+const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
+
+const TaskInstanceStateSuccess TaskInstanceState = "success"
+
+const TaskInstanceStateSkipped TaskInstanceState = "skipped"
+const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
+const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
+const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
 
 type TaskParamSource string
 
-type VersionData map[string]interface{}
-
 const TaskParamSourceDag TaskParamSource = "dag"
 const TaskParamSourceTask TaskParamSource = "task"
-
-type TaskOutlets []AssetProfile
 
 // One param of a stub task, as its serialized Dag stores it.
 type TaskParam struct {
@@ -2245,7 +2265,11 @@ type TaskParam struct {
 
 type TaskParams map[string]TaskParam
 
-type Values map[string]JsonValue
+type VersionData map[string]interface{}
+
+type TaskOutlets []AssetProfile
+
+type TriggerKwargs map[string]interface{}
 
 // Variable schema for responses with fields that are needed for Runtime.
 type VariableResponse struct {
@@ -2255,6 +2279,8 @@ type VariableResponse struct {
 	// Value corresponds to the JSON schema field "value".
 	Value string `msgpack:"value"`
 }
+
+type Warnings []interface{}
 
 // Response containing the first reschedule date for a task instance.
 type TaskRescheduleStartDate struct {
@@ -2268,7 +2294,6 @@ type TaskRescheduleStartDate struct {
 type TaskStateState string
 
 const TaskStateStateFailed TaskStateState = "failed"
-const TaskStateStateSkipped TaskStateState = "skipped"
 const TaskStateStateRemoved TaskStateState = "removed"
 
 // Update a task's state.
@@ -2296,6 +2321,8 @@ type TaskState struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
+
+const TaskStateStateSkipped TaskStateState = "skipped"
 
 // Response to GetTaskStateStore; wraps the generated API response for supervisor
 // to worker comms.

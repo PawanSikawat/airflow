@@ -764,6 +764,14 @@ class RenderedTemplateFieldsResult(BaseModel):
     """The rendered values, under the names of the request."""
 
 
+class NormalizedAssetUris(BaseModel):
+    """The supervisor's reply to ``NormalizeAssetUris``."""
+
+    type: Literal["NormalizedAssetUris"] = "NormalizedAssetUris"
+    uris: dict[str, str]
+    """The normalized URI, by the URI as it was sent."""
+
+
 class XComCountResponse(BaseModel):
     len: int
     type: Literal["XComCountResponse"] = "XComCountResponse"
@@ -1061,6 +1069,7 @@ ToTask = Annotated[
     | DRCount
     | DagResult
     | ErrorResponse
+    | NormalizedAssetUris
     | PrevSuccessfulDagRunResult
     | PreviousTIResult
     | RetryDecisionResult
@@ -1213,6 +1222,20 @@ class RenderTemplateFields(BaseModel):
 
     values: dict[str, JsonValue]
     """The values to render, by the name of the field in Python."""
+
+
+class NormalizeAssetUris(BaseModel):
+    """
+    Normalize asset URIs that the runtime builds, as a Python ``Asset`` does.
+
+    Send a URI that is not in ``task_assets``, such as the destination of an alias, or the declared assets of
+    the task when ``task_assets`` is None. A URI that is not valid fails the request with an error.
+    """
+
+    type: Literal["NormalizeAssetUris"] = "NormalizeAssetUris"
+
+    uris: list[str]
+    """The URIs as the runtime built them."""
 
 
 class GetXComCount(BaseModel):
@@ -1606,6 +1629,7 @@ ToSupervisor = Annotated[
     | GetXComCount
     | GetXComSequenceItem
     | GetXComSequenceSlice
+    | NormalizeAssetUris
     | PutVariable
     | RenderTemplateFields
     | RescheduleTask

@@ -2817,6 +2817,8 @@ class TestDagProcessingMessageTypes:
             "EvaluateRetryPolicy",
             # A language SDK runtime asks its supervisor's Python sidecar to render template fields.
             "RenderTemplateFields",
+            # A language SDK runtime asks its supervisor's Python sidecar to normalize asset URIs.
+            "NormalizeAssetUris",
         }
 
         in_task_runner_but_not_in_dag_processing_process = {
@@ -2824,6 +2826,7 @@ class TestDagProcessingMessageTypes:
             "ArgBindingsResult",
             "RetryDecisionResult",
             "RenderedTemplateFieldsResult",
+            "NormalizedAssetUris",
             "AssetResult",
             "AssetsByAliasResult",
             "AssetEventsResult",
