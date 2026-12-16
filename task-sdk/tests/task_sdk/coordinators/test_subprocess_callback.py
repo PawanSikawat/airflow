@@ -577,7 +577,7 @@ def test_the_first_callback_schema_version_is_the_one_that_adds_the_error_of_a_t
     versions_with_error = [
         version
         for version in get_bundle().version_values
-        if migrator.has_change(version, AddErrorToTaskStateAndRetryTask)
+        if migrator.handles(version, AddErrorToTaskStateAndRetryTask)
     ]
 
     assert min(versions_with_error) == _CALLBACK_SCHEMA_VERSION
