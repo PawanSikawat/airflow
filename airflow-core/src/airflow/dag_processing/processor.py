@@ -42,6 +42,8 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleParseContext, BundleVersionLock
 from airflow.dag_processing.dagbag import BundleDagBag, DagBag, LangSDKSerializedDAG
+from airflow.dag_processing.importer_routing import get_claiming_importer
+from airflow.dag_processing.lang_sdk_callback_runner import execute_dag_callbacks, execute_task_callbacks
 from airflow.sdk.exceptions import TaskNotFound
 from airflow.sdk.execution_time import supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
@@ -102,6 +104,7 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.definitions.mappedoperator import MappedOperator
     from airflow.sdk.execution_time.supervisor import RequestHandler, RequestResult
+    from airflow.serialization.serialized_objects import SerializedOperator
     from airflow.typing_compat import Self
 
 
@@ -323,6 +326,9 @@ def _load_dag_bag(
         load_op_links=False,
         importer_registry=importer_registry,
         team_name=team_name,
+        # Callback requests for a file that a runtime parses need the Dag the runtime serialized.
+        parse_lang_sdk_files=bool(msg.callback_requests)
+        and get_claiming_importer(msg.file, msg.bundle_name, registry=importer_registry) is not None,
     )
 
 
@@ -406,7 +412,7 @@ class _CallbackTargetNotFound(ValueError):
 
 def _get_dag_with_task(
     dagbag: DagBag, dag_id: str, task_id: str | None = None
-) -> tuple[DAG, BaseOperator | MappedOperator | None]:
+) -> tuple[DAG | LangSDKSerializedDAG, BaseOperator | MappedOperator | SerializedOperator | None]:
     """
     Retrieve a DAG and optionally a task from the DagBag.
 
@@ -423,10 +429,6 @@ def _get_dag_with_task(
         )
 
     dag = dagbag.dags[dag_id]
-    if isinstance(dag, LangSDKSerializedDAG):
-        raise _CallbackTargetNotFound(
-            f"DAG '{dag_id}' is a native Lang-SDK Dag, whose callbacks do not run in Python."
-        )
 
     if task_id is not None:
         try:
@@ -514,6 +516,9 @@ def _execute_dag_callbacks(
     from airflow.sdk.definitions.context import CallbackMeta, CallbackSource  # noqa: SDK001
 
     dag, _ = _get_dag_with_task(dagbag, request.dag_id)
+    if isinstance(dag, LangSDKSerializedDAG):
+        execute_dag_callbacks(dag, request, log, team_name=team_name, before_execute=before_execute)
+        return
     callbacks = dag.on_failure_callback if request.is_failure_callback else dag.on_success_callback
     if not callbacks:
         log.warning("Callback requested, but dag didn't have any", dag_id=request.dag_id)
@@ -592,8 +597,14 @@ def _execute_task_callbacks(
 
     dag, task = _get_dag_with_task(dagbag, request.ti.dag_id, request.ti.task_id)
 
+    if isinstance(dag, LangSDKSerializedDAG):
+        execute_task_callbacks(
+            dag, cast("SerializedOperator", task), request, log, before_execute=before_execute
+        )
+        return
+
     if TYPE_CHECKING:
-        assert task is not None
+        assert isinstance(task, (BaseOperator, MappedOperator))
 
     if request.task_callback_type is TaskInstanceState.UP_FOR_RETRY:
         callbacks = task.on_retry_callback
@@ -666,8 +677,17 @@ def _execute_email_callbacks(
     """Execute email notification for task failure/retry."""
     dag, task = _get_dag_with_task(dagbag, request.ti.dag_id, request.ti.task_id)
 
+    if isinstance(dag, LangSDKSerializedDAG):
+        log.warning(
+            "A task of a native Lang-SDK Dag has no email, so its email request is skipped",
+            dag_id=request.ti.dag_id,
+            task_id=request.ti.task_id,
+            run_id=request.ti.run_id,
+        )
+        return
+
     if TYPE_CHECKING:
-        assert task is not None
+        assert isinstance(task, (BaseOperator, MappedOperator))
 
     if not task.email:
         log.warning(
