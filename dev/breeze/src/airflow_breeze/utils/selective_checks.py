@@ -398,6 +398,10 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^providers/common/io/src/airflow/providers/common/io/xcom/.*",
             r"^airflow-e2e-tests/docker/lang-sdk-xcom-object-storage\.yml$",
             r"^airflow-e2e-tests/tests/airflow_e2e_tests/lang_sdk_xcom_object_storage_tests/.*",
+            # The Dags that the mode's tests run, one for each SDK.
+            r"^go-sdk/example/native/.*",
+            r"^airflow-e2e-tests/java-native-bundle/.*",
+            r"^ts-sdk/example/src/native\.ts$",
         ],
         FileGroupForCi.PYTHON_PRODUCTION_FILES: [
             # Production Python source the runtime ships — excludes tests, docs,

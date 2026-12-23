@@ -1712,9 +1712,10 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                 "run-java-sdk-tests": "false",
                 "run-java-sdk-e2e-tests": "true",
                 "run-ts-sdk-e2e-tests": "false",
+                "run-lang-sdk-xcom-e2e-tests": "true",
                 "prod-image-build": "true",
             },
-            id="Run only java e2e tests when the java native-Dag bundle changes",
+            id="Run only java e2e tests and the Lang-SDK XCom ones when the java native-Dag bundle changes",
         ),
         pytest.param(
             ("airflow-core/src/airflow/dag_processing/bundles/base.py",),
@@ -1982,6 +1983,15 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                 "prod-image-build": "true",
             },
             id="Run only the Lang-SDK XCom e2e tests when its suite changes",
+        ),
+        pytest.param(
+            ("go-sdk/example/native/objectstorage.go",),
+            {
+                "run-lang-sdk-xcom-e2e-tests": "true",
+                "run-go-sdk-e2e-tests": "true",
+                "prod-image-build": "true",
+            },
+            id="Run the Lang-SDK XCom e2e tests when the Go native example changes",
         ),
         pytest.param(
             ("providers/common/io/src/airflow/providers/common/io/operators/file_transfer.py",),

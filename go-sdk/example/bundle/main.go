@@ -28,6 +28,7 @@ import (
 	"github.com/apache/airflow/go-sdk/example/bundle/concurrentxcom"
 	"github.com/apache/airflow/go-sdk/example/bundle/loopstub"
 	"github.com/apache/airflow/go-sdk/example/bundle/mappedstub"
+	"github.com/apache/airflow/go-sdk/example/bundle/objectstorage"
 	"github.com/apache/airflow/go-sdk/example/bundle/resumable"
 	"github.com/apache/airflow/go-sdk/example/bundle/sensorstub"
 	"github.com/apache/airflow/go-sdk/example/bundle/taskcontext"
@@ -66,6 +67,15 @@ func main() {
 		airflow.TaskHandler("go_sensors_stub", "wait_for_report", sensorstub.WaitForReport),
 
 		airflow.TaskHandler("go_resumable_stub", "job_reconnect_stub", resumable.Reconnect),
+
+		airflow.TaskHandler("go_object_storage_stub", "go_read_path", objectstorage.ReadPath),
+		airflow.TaskHandler(
+			"go_object_storage_stub",
+			"go_describe_path",
+			objectstorage.DescribePath,
+		),
+		airflow.TaskHandler("go_object_storage_stub", "go_make_path", objectstorage.MakePath),
+		airflow.TaskHandler("go_object_storage_stub", "go_write_back", objectstorage.WriteBack),
 
 		airflow.TaskHandler("taskflow_binding_dag", "make_config", taskflowbinding.MakeConfig),
 		airflow.TaskHandler("taskflow_binding_dag", "make_numbers", taskflowbinding.MakeNumbers),

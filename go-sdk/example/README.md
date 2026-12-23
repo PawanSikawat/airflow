@@ -90,29 +90,31 @@ airflow connections add test_http --conn-type http --conn-host example.com
 
 These Dags are declared entirely in Go:
 
-| Dag                                            | Source                     | Shows                                                                                  |
-| ---------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------- |
-| `go_native_pipeline`                           | `native/main.go`           | Task inputs, literals, a task group, an edge label, `If`, `Switch`, and a trigger rule |
-| `go_native_trigger`                            | `native/main.go`           | `TriggerDagRun`, which starts `go_native_report`                                       |
-| `go_native_report`                             | `native/report.go`         | A Dag declared in its own file, which the Code view shows                              |
-| `go_native_loop`                               | `native/loop.go`           | A task loop that an until function stops, a fixed-count loop, and an `XComSequence`    |
-| `go_native_loop_capped`                        | `native/loop.go`           | A loop that reaches its bound without its gate saying stop, which fails the run        |
-| `go_native_mapped`                             | `native/mapped.go`         | Mapped tasks: `Expand`, `Map`, `Zip`, `Concat`, `Entry`, a struct, a skip, a reduce    |
-| `go_native_mapped_failures`                    | `native/mapped.go`         | A `Map` callable that fails and is retried, and one that skips every instance          |
-| `go_native_mapped_loop`                        | `native/mapped.go`         | A mapped terminal task of a loop body that feeds the gate                              |
-| `go_native_task_context`                       | `native/task_context.go`   | A task that reports its whole context: `TaskInstance` with its nested `DagRun`         |
-| `go_native_task_context_retry`                 | `native/task_context.go`   | `MaxTries`, the try number, and `DagRun.Note` as each try started                      |
-| `go_native_previous_run`                       | `native/task_context.go`   | `GetPreviousSuccessfulDagRun`, which skips a failed run                                |
-| `go_native_dag_run_note`                       | `native/task_context.go`   | `UpdateDagRunNote`: set, remove, and the 1000 character limit                          |
-| `go_native_operators`                          | `native/operators.go`      | An operator with rendered templates, both hooks, and the tasks around it               |
-| `go_native_operators_errors`                   | `native/operators.go`      | A template that does not render, a retried `PreExecute`, a failing `PostExecute`       |
-| `go_native_operators_timeout`                  | `native/operators.go`      | `OnKill` when `execution_timeout` passes                                               |
-| `go_native_operators_stop`                     | `native/operators.go`      | `OnKill` when the task instance is marked failed while it runs                         |
-| `go_sensors`                                   | `native/sensors.go`        | Sensors: both modes, backoff, timeouts, the three failure flags, and a retry           |
-| `go_sensors_default_timeout`                   | `native/sensors.go`        | A sensor with no timeout, which ends at `[sensors] default_timeout`                    |
-| `go_sensors_class`                             | `native/sensors.go`        | `airflow.BaseSensor` operators: one done with a value, one with a nil value            |
-| `go_resumable`                                 | `native/resumable.go`      | `ExecuteResumable`: a retry reconnects to, resumes or replaces a job after a kill      |
-| `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml` | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
+| Dag                                            | Source                        | Shows                                                                                  |
+| ---------------------------------------------- | ----------------------------- | -------------------------------------------------------------------------------------- |
+| `go_native_pipeline`                           | `native/main.go`              | Task inputs, literals, a task group, an edge label, `If`, `Switch`, and a trigger rule |
+| `go_native_trigger`                            | `native/main.go`              | `TriggerDagRun`, which starts `go_native_report`                                       |
+| `go_native_report`                             | `native/report.go`            | A Dag declared in its own file, which the Code view shows                              |
+| `go_native_loop`                               | `native/loop.go`              | A task loop that an until function stops, a fixed-count loop, and an `XComSequence`    |
+| `go_native_loop_capped`                        | `native/loop.go`              | A loop that reaches its bound without its gate saying stop, which fails the run        |
+| `go_native_mapped`                             | `native/mapped.go`            | Mapped tasks: `Expand`, `Map`, `Zip`, `Concat`, `Entry`, a struct, a skip, a reduce    |
+| `go_native_mapped_failures`                    | `native/mapped.go`            | A `Map` callable that fails and is retried, and one that skips every instance          |
+| `go_native_mapped_loop`                        | `native/mapped.go`            | A mapped terminal task of a loop body that feeds the gate                              |
+| `go_native_task_context`                       | `native/task_context.go`      | A task that reports its whole context: `TaskInstance` with its nested `DagRun`         |
+| `go_native_task_context_retry`                 | `native/task_context.go`      | `MaxTries`, the try number, and `DagRun.Note` as each try started                      |
+| `go_native_previous_run`                       | `native/task_context.go`      | `GetPreviousSuccessfulDagRun`, which skips a failed run                                |
+| `go_native_dag_run_note`                       | `native/task_context.go`      | `UpdateDagRunNote`: set, remove, and the 1000 character limit                          |
+| `go_native_operators`                          | `native/operators.go`         | An operator with rendered templates, both hooks, and the tasks around it               |
+| `go_native_operators_errors`                   | `native/operators.go`         | A template that does not render, a retried `PreExecute`, a failing `PostExecute`       |
+| `go_native_operators_timeout`                  | `native/operators.go`         | `OnKill` when `execution_timeout` passes                                               |
+| `go_native_operators_stop`                     | `native/operators.go`         | `OnKill` when the task instance is marked failed while it runs                         |
+| `go_sensors`                                   | `native/sensors.go`           | Sensors: both modes, backoff, timeouts, the three failure flags, and a retry           |
+| `go_sensors_default_timeout`                   | `native/sensors.go`           | A sensor with no timeout, which ends at `[sensors] default_timeout`                    |
+| `go_sensors_class`                             | `native/sensors.go`           | `airflow.BaseSensor` operators: one done with a value, one with a nil value            |
+| `go_resumable`                                 | `native/resumable.go`         | `ExecuteResumable`: a retry reconnects to, resumes or replaces a job after a kill      |
+| `go_object_storage`                            | `native/objectstorage.go`     | `ObjectStoragePath`: paths as XComs and literals, file I/O, copy, move, no backend     |
+| `go_object_storage_stop`                       | `native/objectstorage_e2e.go` | A write that a stopped task interrupts commits nothing                                 |
+| `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml`    | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of
 `Switch`:
@@ -129,18 +131,19 @@ airflow dags trigger go_native_trigger
 
 The Python Dags in `go-sdk/dags/go_examples.py` declare stub tasks, and `bundle/` implements them:
 
-| Dag                    | Shows                                                                          |
-| ---------------------- | ------------------------------------------------------------------------------ |
-| `simple_dag`           | Python and Go tasks in one Dag, TaskFlow arguments, Connections, and a retry   |
-| `taskflow_binding_dag` | Each way a stub task's arguments bind to a Go handler: by position and by name |
-| `concurrent_xcom_dag`  | Reading XComs from goroutines                                                  |
-| `go_loop_stub`         | Stub tasks in a task loop body, reading their iteration with `actx.Loop()`     |
-| `variable_write_dag`   | Writing and deleting Variables                                                 |
-| `task_state_dag`       | The task state store                                                           |
-| `go_mapped_stub`       | Mapped stub tasks: a Python `map`, a dict, a zip, a skip, and a reduce         |
-| `go_task_context_stub` | A stub task that reports its task context                                      |
-| `go_sensors_stub`      | A stub task whose body is a Go sensor in reschedule mode                       |
-| `go_resumable_stub`    | A stub task whose body is a resumable job that a retry reconnects to           |
+| Dag                      | Shows                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------ |
+| `simple_dag`             | Python and Go tasks in one Dag, TaskFlow arguments, Connections, and a retry   |
+| `taskflow_binding_dag`   | Each way a stub task's arguments bind to a Go handler: by position and by name |
+| `concurrent_xcom_dag`    | Reading XComs from goroutines                                                  |
+| `go_loop_stub`           | Stub tasks in a task loop body, reading their iteration with `actx.Loop()`     |
+| `variable_write_dag`     | Writing and deleting Variables                                                 |
+| `task_state_dag`         | The task state store                                                           |
+| `go_mapped_stub`         | Mapped stub tasks: a Python `map`, a dict, a zip, a skip, and a reduce         |
+| `go_task_context_stub`   | A stub task that reports its task context                                      |
+| `go_sensors_stub`        | A stub task whose body is a Go sensor in reschedule mode                       |
+| `go_resumable_stub`      | A stub task whose body is a resumable job that a retry reconnects to           |
+| `go_object_storage_stub` | Stub tasks that read and return `ObjectStoragePath` values, and take a literal |
 
 `go_resumable` and `go_resumable_stub` run their jobs on a mock job server,
 `airflow-e2e-tests/docker/mock-job-server.mjs`, whose address the Dags read from `MOCK_JOB_SERVER_URL`. Each task kills

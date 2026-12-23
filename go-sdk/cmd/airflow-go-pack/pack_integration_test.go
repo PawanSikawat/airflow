@@ -167,6 +167,12 @@ dags:
       - "pair"
       - "length"
       - "total"
+  "go_object_storage_stub":
+    tasks:
+      - "go_read_path"
+      - "go_describe_path"
+      - "go_make_path"
+      - "go_write_back"
   "go_resumable_stub":
     tasks:
       - "job_reconnect_stub"

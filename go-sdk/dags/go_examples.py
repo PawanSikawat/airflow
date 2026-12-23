@@ -17,13 +17,16 @@
 """
 Python stub Dags mirroring the Go SDK example bundle (``go-sdk/example/bundle``).
 
-Five Dags, all backed by the same Go bundle: ``simple_dag`` (extract/transform/
+Several Dags, all backed by the same Go bundle: ``simple_dag`` (extract/transform/
 load, below), ``concurrent_xcom_dag`` (one ``pull_xcoms_concurrently`` task
 timing sequential vs goroutine XCom pulls), ``taskflow_binding_dag`` (one
 task per shape of the TaskFlow argument-binding surface; see its Dag function
 below), ``variable_write_dag`` (one ``write_and_delete_variable`` task that
-writes and deletes Airflow Variables), and ``task_state_dag`` (one
-``roundtrip_task_state`` task that round-trips the task state store).
+writes and deletes Airflow Variables), ``task_state_dag`` (one
+``roundtrip_task_state`` task that round-trips the task state store), and, at the
+end of the file, ``go_object_storage_stub`` (stub tasks that read, return and
+receive ``ObjectStoragePath`` values). The Dags in between are described where they
+are declared.
 
 ``simple_dag`` sandwiches the Go tasks between two native Python tasks so the
 run exercises XCom across the language boundary, the same way
@@ -56,9 +59,10 @@ default Python executor and are independent of the bundle.
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
-from airflow.sdk import dag, task, task_group
+from airflow.sdk import ObjectStoragePath, dag, get_current_context, task, task_group
 
 
 @task()
@@ -361,3 +365,58 @@ def go_resumable_stub():
 
 
 go_resumable_stub()
+
+
+# The Go handlers read and write the files of ObjectStoragePath values that Python tasks return and
+# take, so the run exercises the envelope in both directions. The worker is one container, so the
+# files under /tmp are shared by the Python and the Go tasks.
+@task()
+def python_make_path() -> ObjectStoragePath:
+    run_id = re.sub(r"[^A-Za-z0-9._-]", "_", get_current_context()["run_id"])
+    path = ObjectStoragePath(f"/tmp/go_object_storage_stub/{run_id}/from_python.txt")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("written by a Python task")
+    return path
+
+
+@task.stub(queue="golang")
+def go_read_path(source): ...
+
+
+@task.stub(queue="golang")
+def go_describe_path(literal_path): ...
+
+
+@task.stub(queue="golang")
+def go_make_path(): ...
+
+
+@task.stub(queue="golang")
+def go_write_back(source): ...
+
+
+# The path of a literal that no task returned. Python serializes it into the argument of the stub, and
+# the Go task reads it as a *airflow.ObjectStoragePathRef. Nothing writes the file.
+_LITERAL_PATH = "/tmp/go_object_storage_stub/literal/never_written.txt"
+
+
+@task()
+def python_check_paths(from_go, written_back):
+    """Read the files at the paths that the Go tasks returned, as ObjectStoragePath values."""
+    return {
+        "from_go_type": type(from_go).__name__,
+        "from_go": from_go.read_text(),
+        "written_back_type": type(written_back).__name__,
+        "written_back": written_back.read_text(),
+    }
+
+
+@dag(dag_id="go_object_storage_stub")
+def go_object_storage_stub():
+    from_python = python_make_path()
+    go_read_path(from_python)
+    go_describe_path(ObjectStoragePath(_LITERAL_PATH))
+    python_check_paths(go_make_path(), go_write_back(from_python))
+
+
+go_object_storage_stub()
