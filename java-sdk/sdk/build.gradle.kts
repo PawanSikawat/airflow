@@ -909,6 +909,30 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks a task method as mapped: it runs once for each element of what its call passes to
+            |   * `expand(...)` in the wiring class, as Python's `expand()` does, and the arguments left
+            |   * unexpanded are the same for every instance, as Python's `partial()` makes them. It stands
+            |   * beside [Task] and has no attributes of its own.
+            |   *
+            |   * ```java
+            |   * @Airflow.Mapped
+            |   * @Airflow.Task(id = "measure_file")
+            |   * public long measureFile(String bucket, String path) { ... }
+            |   *
+            |   * @Airflow.Deps
+            |   * static class Wiring implements EtlDeps {
+            |   *   void depends() { measureFile(lit("raw"), expand(listFiles())); }
+            |   * }
+            |   * ```
+            |   *
+            |   * Its wiring-view method returns a `MappedTaskRef`. Passed plainly to a parameter declared
+            |   * `XComSequence`, that handle is the results of every instance.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Mapped
+            |
+            |  /**
             |   * Marks the gate of a [Loop]: the method that runs after each
             |   * iteration and decides whether another follows. It returns a
             |   * `LoopDecision`, or a `boolean` for a decision with no reason, and

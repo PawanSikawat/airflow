@@ -28,9 +28,9 @@ import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.FakeXComTransport
 import org.apache.airflow.sdk.LoopTransport
 import org.apache.airflow.sdk.MapFn
-import org.apache.airflow.sdk.MapSource
 import org.apache.airflow.sdk.MappedInput
 import org.apache.airflow.sdk.MissingXComException
+import org.apache.airflow.sdk.SourceNode
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskInput
@@ -129,9 +129,9 @@ internal class MappedRuntimeTest {
     return Bundle(listOf(dag))
   }
 
-  private val defaultInputs = { files: TaskDef -> listOf(MappedInput.Value("raw"), MappedInput.Expand(MapSource.Of(files))) }
+  private val defaultInputs = { files: TaskDef -> listOf(MappedInput.Value("raw"), MappedInput.Expand(SourceNode.Of(files))) }
 
-  private fun literalsOf(vararg items: Any?) = { _: TaskDef -> items.map { MappedInput.Expand(MapSource.Items(listOf(it))) } }
+  private fun literalsOf(vararg items: Any?) = { _: TaskDef -> items.map { MappedInput.Expand(SourceNode.Items(listOf(it))) } }
 
   private fun details(
     mapIndex: Int = 1,
@@ -300,7 +300,7 @@ internal class MappedRuntimeTest {
         seen = listOf(args.get(0, String::class.java), args.get(1, Any::class.java))
       }
       val inputs = { files: TaskDef ->
-        listOf(MappedInput.Value("raw"), MappedInput.Expand(MapSource.Mapped(MapSource.Of(files), functions)))
+        listOf(MappedInput.Value("raw"), MappedInput.Expand(SourceNode.Mapped(SourceNode.Of(files), functions)))
       }
       val transport = ResolvingTransport { resolved(literal("bucket", "raw"), literal("path", "hello", applyMap = true)) }
 
@@ -319,7 +319,7 @@ internal class MappedRuntimeTest {
     transport: ResolvingTransport = ResolvingTransport { resolved(literal("bucket", "raw"), literal("path", element, applyMap = true)) },
   ): Any {
     val inputs = { files: TaskDef ->
-      listOf(MappedInput.Value("raw"), MappedInput.Expand(MapSource.Mapped(MapSource.Of(files), listOf(function))))
+      listOf(MappedInput.Value("raw"), MappedInput.Expand(SourceNode.Mapped(SourceNode.Of(files), listOf(function))))
     }
     return run(bundleOf(listOf("bucket", "path"), inputs), transport, details(shouldRetry = shouldRetry))
   }

@@ -25,8 +25,8 @@ import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.MapFn
-import org.apache.airflow.sdk.MapSource
 import org.apache.airflow.sdk.MappedInput
+import org.apache.airflow.sdk.SourceNode
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskRef
@@ -95,7 +95,7 @@ internal class MappedSerdeTest {
   @DisplayName("Should write a mapped task as Python's mapped operator, with the expand input and partial kwargs")
   fun shouldWriteMappedTask() {
     val dag =
-      dag { listOf(MappedInput.Value("raw"), MappedInput.Expand(MapSource.Of(it.getValue("files")))) }
+      dag { listOf(MappedInput.Value("raw"), MappedInput.Expand(SourceNode.Of(it.getValue("files")))) }
 
     val task = task(dag)
 
@@ -121,7 +121,7 @@ internal class MappedSerdeTest {
   @Test
   @DisplayName("Should keep every other task unmapped, with its binding spec and no mapping keys")
   fun shouldNotMarkOtherTasksMapped() {
-    val dag = dag { listOf(MappedInput.Value("raw"), MappedInput.Expand(MapSource.Of(it.getValue("files")))) }
+    val dag = dag { listOf(MappedInput.Value("raw"), MappedInput.Expand(SourceNode.Of(it.getValue("files")))) }
 
     val files = task(dag, "files")
 
@@ -138,10 +138,10 @@ internal class MappedSerdeTest {
     val dag =
       dag(listOf("zeta", "alpha", "mid", "beta")) {
         listOf(
-          MappedInput.Expand(MapSource.Of(it.getValue("files"))),
+          MappedInput.Expand(SourceNode.Of(it.getValue("files"))),
           MappedInput.Value("p"),
           MappedInput.Value(1L),
-          MappedInput.Expand(MapSource.Of(it.getValue("names"))),
+          MappedInput.Expand(SourceNode.Of(it.getValue("names"))),
         )
       }
 
@@ -163,7 +163,7 @@ internal class MappedSerdeTest {
   @Test
   @DisplayName("Should write a task output given to every instance as a reference, a mapped one included")
   fun shouldWritePartialReferences() {
-    val dag = dag { listOf(MappedInput.Task(it.getValue("names")), MappedInput.Expand(MapSource.Of(it.getValue("files")))) }
+    val dag = dag { listOf(MappedInput.Task(it.getValue("names")), MappedInput.Expand(SourceNode.Of(it.getValue("files")))) }
 
     assertEquals(dict("bucket" to ref("names")), task(dag).map("partial_kwargs")["op_kwargs"])
     assertEquals(listOf("measure"), task(dag, "names")["downstream_task_ids"])
@@ -175,25 +175,28 @@ internal class MappedSerdeTest {
     val trim = MapFns.methodReference()
     val prefix = MapFns.capturing("p-")
     val cases =
-      mapOf<String, (Map<String, TaskDef>) -> MapSource>(
-        "map" to { MapSource.Mapped(MapSource.Of(it.getValue("files")), listOf(trim)) },
-        "chained map" to { MapSource.Mapped(MapSource.Of(it.getValue("files")), listOf(trim, prefix)) },
-        "zip one" to { MapSource.Zipped(listOf(MapSource.Of(it.getValue("files")))) },
-        "zip two" to { MapSource.Zipped(listOf(MapSource.Of(it.getValue("files")), MapSource.Of(it.getValue("names")))) },
-        "concat" to { MapSource.Concatenated(listOf(MapSource.Of(it.getValue("files")), MapSource.Of(it.getValue("names")))) },
+      mapOf<String, (Map<String, TaskDef>) -> SourceNode>(
+        "map" to { SourceNode.Mapped(SourceNode.Of(it.getValue("files")), listOf(trim)) },
+        "chained map" to { SourceNode.Mapped(SourceNode.Of(it.getValue("files")), listOf(trim, prefix)) },
+        "zip one" to { SourceNode.Zipped(listOf(SourceNode.Of(it.getValue("files")))) },
+        "zip two" to { SourceNode.Zipped(listOf(SourceNode.Of(it.getValue("files")), SourceNode.Of(it.getValue("names")))) },
+        "concat" to { SourceNode.Concatenated(listOf(SourceNode.Of(it.getValue("files")), SourceNode.Of(it.getValue("names")))) },
         "zip of concat" to {
-          MapSource.Zipped(
+          SourceNode.Zipped(
             listOf(
-              MapSource.Concatenated(listOf(MapSource.Of(it.getValue("files")), MapSource.Of(it.getValue("names")))),
-              MapSource.Of(it.getValue("names")),
+              SourceNode.Concatenated(listOf(SourceNode.Of(it.getValue("files")), SourceNode.Of(it.getValue("names")))),
+              SourceNode.Of(it.getValue("names")),
             ),
           )
         },
         "map of zip" to {
-          MapSource.Mapped(MapSource.Zipped(listOf(MapSource.Of(it.getValue("files")), MapSource.Of(it.getValue("names")))), listOf(trim))
+          SourceNode.Mapped(
+            SourceNode.Zipped(listOf(SourceNode.Of(it.getValue("files")), SourceNode.Of(it.getValue("names")))),
+            listOf(trim),
+          )
         },
-        "list" to { MapSource.Items(listOf("a", 1L, null, listOf(true))) },
-        "entries" to { MapSource.Items(mapOf("b" to 2L, "a" to mapOf("z" to 1L, "y" to listOf(1L)))) },
+        "list" to { SourceNode.Items(listOf("a", 1L, null, listOf(true))) },
+        "entries" to { SourceNode.Items(mapOf("b" to 2L, "a" to mapOf("z" to 1L, "y" to listOf(1L)))) },
       )
     val trimName = "java.lang.String::strip"
     val prefixName = "org.apache.airflow.sdk.execution.MapFns::lambda\$capturing\$"
@@ -254,9 +257,9 @@ internal class MappedSerdeTest {
   @Test
   @DisplayName("Should write the fill value of a zip bare and exactly when it was set, null included")
   fun shouldWriteFillValueBare() {
-    val files = { p: Map<String, TaskDef> -> MapSource.Of(p.getValue("files")) }
+    val files = { p: Map<String, TaskDef> -> SourceNode.Of(p.getValue("files")) }
 
-    fun zipWith(fill: MapSource.() -> MapSource): Map<*, *> {
+    fun zipWith(fill: SourceNode.() -> SourceNode): Map<*, *> {
       val task =
         task(
           dag {
@@ -264,7 +267,7 @@ internal class MappedSerdeTest {
               MappedInput.Value("raw"),
               MappedInput.Expand(
                 files(it).let { f ->
-                  MapSource.Zipped(listOf(f)).fill()
+                  SourceNode.Zipped(listOf(f)).fill()
                 },
               ),
             )
@@ -275,7 +278,7 @@ internal class MappedSerdeTest {
 
     assertFalse("fillvalue" in zipWith { this })
     for (fill in listOf(null, 0L, "", false, emptyList<Any?>(), listOf(1L, "a"), listOf(listOf(2L)))) {
-      val zipped = zipWith { MapSource.Zipped((this as MapSource.Zipped).parts, hasFill = true, fill = fill) }
+      val zipped = zipWith { SourceNode.Zipped((this as SourceNode.Zipped).parts, hasFill = true, fill = fill) }
       assertTrue("fillvalue" in zipped, "$fill")
       assertEquals(fill, zipped["fillvalue"], "$fill")
     }
@@ -293,7 +296,7 @@ internal class MappedSerdeTest {
           it.config("start_date", OffsetDateTime.parse("2026-01-01T00:00:00Z"))
           it.config("end_date", OffsetDateTime.parse("2026-02-01T00:00:00Z"))
         },
-      ) { listOf(MappedInput.Value("raw"), MappedInput.Expand(MapSource.Of(it.getValue("files")))) }
+      ) { listOf(MappedInput.Value("raw"), MappedInput.Expand(SourceNode.Of(it.getValue("files")))) }
 
     val task = task(dag)
 
@@ -315,7 +318,7 @@ internal class MappedSerdeTest {
   @Test
   @DisplayName("Should write the Dag's queue into the partial kwargs of a mapped task that sets none")
   fun shouldWriteDagQueueInPartialKwargs() {
-    val dag = dag { listOf(MappedInput.Value("raw"), MappedInput.Expand(MapSource.Of(it.getValue("files")))) }
+    val dag = dag { listOf(MappedInput.Value("raw"), MappedInput.Expand(SourceNode.Of(it.getValue("files")))) }
     dag.config("queue", "java-queue")
 
     assertEquals("java-queue", task(dag).map("partial_kwargs")["queue"])
@@ -328,7 +331,7 @@ internal class MappedSerdeTest {
     Refs.record(dag, listOf("files", "measure", "summarize", "report"), emptyList()) {
       val files = Refs.node<Any>("", TaskDef("files", MappedNoopTask::class.java))
       val measure = TaskDef("measure", MappedNoopTask::class.java)
-      Refs.callMapped<Any>("", measure, listOf("path"), listOf(MappedInput.Expand(MapSource.Of(files.def))))
+      Refs.callMapped<Any>("", measure, listOf("path"), listOf(MappedInput.Expand(SourceNode.Of(files.def))))
       val measureRef = TaskRef<Any>(measure)
       val summarize = Refs.call<Any>("", TaskDef("summarize", MappedNoopTask::class.java), listOf("sizes", "files"), measureRef, files)
       Refs.call<Any>("", TaskDef("report", MappedNoopTask::class.java), listOf("total"), summarize)
@@ -355,9 +358,9 @@ internal class MappedSerdeTest {
       dag(listOf("path")) {
         listOf(
           MappedInput.Expand(
-            MapSource.Mapped(
-              MapSource.Zipped(
-                listOf(MapSource.Of(it.getValue("files")), MapSource.Concatenated(listOf(MapSource.Of(it.getValue("names"))))),
+            SourceNode.Mapped(
+              SourceNode.Zipped(
+                listOf(SourceNode.Of(it.getValue("files")), SourceNode.Concatenated(listOf(SourceNode.Of(it.getValue("names"))))),
               ),
               listOf(MapFns.lambda()),
             ),
@@ -390,7 +393,7 @@ internal class MappedSerdeTest {
             dag {
               listOf(
                 MappedInput.Value(literals()[n % 5] + ("nested" to literals()[(n + 1) % 5])),
-                MappedInput.Expand(MapSource.Items(literals()[(n + 2) % 5])),
+                MappedInput.Expand(SourceNode.Items(literals()[(n + 2) % 5])),
               )
             },
           )
@@ -432,7 +435,7 @@ internal class MappedSerdeTest {
       dag {
         listOf(
           MappedInput.Value(mapOf("n" to 1L, "f" to 1.5, "i" to 2, "s" to "x", "b" to true, "z" to null, "l" to listOf(mapOf("k" to 1L)))),
-          MappedInput.Expand(MapSource.Items(listOf(mapOf("k" to listOf(1L, 2L))))),
+          MappedInput.Expand(SourceNode.Items(listOf(mapOf("k" to listOf(1L, 2L))))),
         )
       }
 
@@ -462,11 +465,11 @@ internal class MappedSerdeTest {
     }
     val partial =
       assertThrows(IllegalArgumentException::class.java) {
-        task(dag { listOf(MappedInput.Value(java.util.Date(0)), MappedInput.Expand(MapSource.Of(it.getValue("files")))) })
+        task(dag { listOf(MappedInput.Value(java.util.Date(0)), MappedInput.Expand(SourceNode.Of(it.getValue("files")))) })
       }
     val expanded =
       assertThrows(IllegalArgumentException::class.java) {
-        task(dag { listOf(MappedInput.Value("raw"), MappedInput.Expand(MapSource.Items(listOf(java.math.BigDecimal.ONE)))) })
+        task(dag { listOf(MappedInput.Value("raw"), MappedInput.Expand(SourceNode.Items(listOf(java.math.BigDecimal.ONE)))) })
       }
     val fill =
       assertThrows(IllegalArgumentException::class.java) {
@@ -474,7 +477,7 @@ internal class MappedSerdeTest {
           dag {
             listOf(
               MappedInput.Value("raw"),
-              MappedInput.Expand(MapSource.Zipped(listOf(MapSource.Of(it.getValue("files"))), hasFill = true, fill = Double.NaN)),
+              MappedInput.Expand(SourceNode.Zipped(listOf(SourceNode.Of(it.getValue("files"))), hasFill = true, fill = Double.NaN)),
             )
           },
         )
@@ -533,9 +536,9 @@ internal class MappedSerdeTest {
             }
           }
         },
-        "a partial argument" to { set -> dag { listOf(MappedInput.Value(set), MappedInput.Expand(MapSource.Of(it.getValue("files")))) } },
-        "an item of an expanded list" to { set -> dag(listOf("p")) { listOf(MappedInput.Expand(MapSource.Items(listOf(set)))) } },
-        "an expanded list of sets" to { set -> dag(listOf("p")) { listOf(MappedInput.Expand(MapSource.Items(listOf(1L, set)))) } },
+        "a partial argument" to { set -> dag { listOf(MappedInput.Value(set), MappedInput.Expand(SourceNode.Of(it.getValue("files")))) } },
+        "an item of an expanded list" to { set -> dag(listOf("p")) { listOf(MappedInput.Expand(SourceNode.Items(listOf(set)))) } },
+        "an expanded list of sets" to { set -> dag(listOf("p")) { listOf(MappedInput.Expand(SourceNode.Items(listOf(1L, set)))) } },
       )
     for ((position, build) in positions) {
       val bytes = sets.map { jsonOf(build(it)) }.toSet()
@@ -548,7 +551,7 @@ internal class MappedSerdeTest {
   @DisplayName("Should order the numbers and booleans of a Set as Python does, and a string by code point")
   fun shouldOrderSetElements() {
     fun sorted(set: Set<Any?>): Any? {
-      val dag = dag(listOf("p")) { listOf(MappedInput.Expand(MapSource.Items(listOf(set)))) }
+      val dag = dag(listOf("p")) { listOf(MappedInput.Expand(SourceNode.Items(listOf(set)))) }
       return (expandInput(task(dag))["p"] as List<*>).single()
     }
 
@@ -574,7 +577,7 @@ internal class MappedSerdeTest {
       val error =
         assertThrows(
           IllegalArgumentException::class.java,
-        ) { task(dag(listOf("p")) { listOf(MappedInput.Expand(MapSource.Items(listOf(set)))) }) }
+        ) { task(dag(listOf("p")) { listOf(MappedInput.Expand(SourceNode.Items(listOf(set)))) }) }
 
       assertEquals(
         "Argument 'p' of task 'measure' is a set whose elements have no fixed order (a mix of types, null with others, a list or a map), " +
@@ -602,14 +605,14 @@ internal class MappedSerdeTest {
       val value =
         task(
           dag(listOf("p")) {
-            listOf(MappedInput.Expand(MapSource.Items(listOf(array))))
+            listOf(MappedInput.Expand(SourceNode.Items(listOf(array))))
           },
         ).let { (expandInput(it)["p"] as List<*>).single() }
 
       assertEquals(expected, (value as List<*>).map { it.toString() }, array.javaClass.simpleName)
     }
     assertThrows(IllegalArgumentException::class.java) {
-      task(dag(listOf("p")) { listOf(MappedInput.Expand(MapSource.Items(listOf(doubleArrayOf(Double.NaN))))) })
+      task(dag(listOf("p")) { listOf(MappedInput.Expand(SourceNode.Items(listOf(doubleArrayOf(Double.NaN))))) })
     }
   }
 }

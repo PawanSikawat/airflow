@@ -626,6 +626,58 @@ The gate is a task like any other, except that registration refuses a gate that 
 ``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
 every iteration.
 
+Mapping a task
+~~~~~~~~~~~~~~
+
+A mapped task runs once for each element of a list, as Python's ``expand()`` does. Mark the method ``@Airflow.Mapped``
+beside ``@Airflow.Task``, and wrap the argument that varies in ``expand(...)``. Every other argument is the same for
+every instance, as Python's ``partial()`` makes it:
+
+.. code-block:: java
+
+    @Airflow.Task(id = "list_files")
+    public List<String> listFiles() { ... }
+
+    @Airflow.Mapped
+    @Airflow.Task(id = "measure_file")
+    public long measureFile(String bucket, String path) { ... }
+
+    @Airflow.Task(id = "summarize")
+    public void summarize(XComSequence<Long> sizes) { ... }
+
+    @Airflow.Deps
+    static class Wiring implements EtlDeps {
+      void depends() {
+        var sizes = measureFile(lit("raw"), expand(listFiles()));
+        summarize(sizes);
+      }
+    }
+
+``expand`` takes a task that returns a ``List``, a mapped task, or an inline list. ``expandEntries`` does the same
+for a ``Map<String, V>``, and an instance receives a ``Map.Entry``. The handle of a mapped task passed plainly to an
+``XComSequence`` parameter reads the results of every instance; ``expand(handle)`` instead maps over them. A parameter
+that takes one element can be a record, which an instance receives built from its object. A key the object leaves
+out, ``null`` for a primitive field, a fraction read into an integer, and a string read into a number fail the
+instance, as a missing argument fails in Python. Only a type that Jackson builds through its constructor can tell that
+a key is missing, such as a record or a class with a ``@JsonCreator`` constructor. A ``TaskInput`` or a class of public
+fields defaults a key the object leaves out. ``XComSequence`` parameters and handles are valid only in the task call
+that received them.
+
+With several ``expand`` arguments the instances are their cross product, and the argument of the last parameter that is
+expanded varies fastest, as the last keyword of Python's ``expand()`` does. Java writes the expand input in the order
+the method declares its parameters, and Airflow takes the element of each source in that order.
+
+Airflow reads the sources and picks each instance's element, so the SDK sends it the Dag for every instance. A task
+instance that throws ``AirflowSkipException`` is skipped, and ``client.setRenderedMapIndex(label)`` labels it.
+
+.. note::
+
+   A task that returns ``null`` pushes a null XCom, which is an element of the mapped task's results, unlike in Python,
+   where an instance that returns ``None`` pushes nothing. A mapped task cannot be a setup, a teardown, a condition,
+   a switch, a gate or a task that triggers a Dag, and ``triggerRule = "always"`` is refused on a task that expands
+   over an output, as Airflow does. A task or group cannot be named ``expand`` or ``expandEntries``. The Dag read
+   checks the rest of the wiring.
+
 
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~

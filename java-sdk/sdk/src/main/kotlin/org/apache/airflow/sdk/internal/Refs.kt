@@ -21,9 +21,13 @@ package org.apache.airflow.sdk.internal
 
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.DagDef
+import org.apache.airflow.sdk.LiteralArg
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.MapInput
 import org.apache.airflow.sdk.MappedInput
 import org.apache.airflow.sdk.MappedSpec
+import org.apache.airflow.sdk.MappedTaskRef
+import org.apache.airflow.sdk.Source
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
@@ -44,7 +48,7 @@ object Refs {
   private class Recording(
     val dag: DagDef,
   ) {
-    val byTaskId = linkedMapOf<String, TaskRef<*>>()
+    val byTaskId = linkedMapOf<String, Any>()
   }
 
   private val recording = ThreadLocal<Recording?>()
@@ -90,6 +94,7 @@ object Refs {
       "Wiring for Dag '${dag.id}' did not register task(s) ${missing.joinToString { "'$it'" }}: " +
         "every @Airflow.Task method must be called in the @Airflow.Deps class"
     }
+    checkMapped(dag)
     return dag
   }
 
@@ -148,7 +153,13 @@ object Refs {
       }
       return existing as TaskRef<T>
     }
-    inputs.filterIsInstance<TaskRef<*>>().forEach { def.dependsOn(it.def) }
+    inputs.forEach { input ->
+      when (input) {
+        is TaskRef<*> -> def.dependsOn(input.def)
+        is MappedTaskRef<*> -> def.dependsOn(input.def)
+        is LiteralArg<*> -> Unit
+      }
+    }
     def.inputs += inputs
     def.inputNames += names
     adopt(active.dag, groupId, def)
@@ -167,7 +178,7 @@ object Refs {
     def: TaskDef,
     names: List<String>,
     inputs: List<MappedInput>,
-  ): TaskRef<T> {
+  ): MappedTaskRef<T> {
     require(names.size == inputs.size) {
       "Task '${def.id}' was wired with ${inputs.size} argument(s) under ${names.size} name(s)"
     }
@@ -184,7 +195,72 @@ object Refs {
     def.mapped = spec
     def.inputNames += names
     adopt(active.dag, groupId, def)
-    return TaskRef<T>(def).also { active.byTaskId[def.id] = it }
+    return MappedTaskRef<T>(def).also { active.byTaskId[def.id] = it }
+  }
+
+  /**
+   * Records a mapped task, as a generated wiring view does: [args] are the arguments for the parameters [names], and
+   * an [expand][org.apache.airflow.sdk.Deps.expand] among them makes the task run once for each element.
+   *
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if no argument is a source, so nothing varies per instance, or an argument is a
+   *    raw Java `null` rather than `lit(null)`.
+   */
+  @JvmStatic
+  @Suppress("SpreadOperator")
+  fun <T> callMapped(
+    groupId: String,
+    def: TaskDef,
+    names: List<String>,
+    vararg args: MapInput<*>?,
+  ): MappedTaskRef<T> {
+    val inputs =
+      args.mapIndexed { i, arg ->
+        val input = requireNotNull(arg) { "Argument ${i + 1} of task '${def.id}' is null; wrap a null constant as lit(null)" }
+        when (input) {
+          is Source<*> -> MappedInput.Expand(input.node)
+          is LiteralArg<*> -> MappedInput.Value(input.value)
+          is TaskRef<*> -> MappedInput.Task(input.def)
+          is MappedTaskRef<*> -> MappedInput.Task(input.def)
+        }
+      }
+    require(inputs.any { it is MappedInput.Expand }) {
+      "Task '${def.id}' is @Airflow.Mapped, but its call has no expand(...) among its arguments, so nothing varies " +
+        "per instance; wrap an argument that varies in expand(...)"
+    }
+    return callMapped(groupId, def, names, inputs)
+  }
+
+  /**
+   * Records what the task method of mapped or reduced task [def] declares, so the Dag read can check how it is wired:
+   * the boxed type it returns, whether that is a primitive, and the primitive parameters, by name and type.
+   * Returns [def].
+   */
+  @JvmStatic
+  fun mappedTypes(
+    def: TaskDef,
+    returnType: String,
+    returnsPrimitive: Boolean,
+    primitiveParams: Map<String, String>,
+  ): TaskDef {
+    def.returnTypeName = returnType
+    def.returnsPrimitive = returnsPrimitive
+    def.primitiveParams = primitiveParams
+    return def
+  }
+
+  /**
+   * Records the parameters of [def] that javac lets a mapped task's whole output reach although they are not an
+   * `XComSequence`, such as an `Iterable<Long>` or an `Object`. [declared] holds the parameter's name, its declared
+   * type, and the element type to suggest, or an empty string for none, in threes. Returns [def].
+   */
+  @JvmStatic
+  fun sequenceLookalikes(
+    def: TaskDef,
+    vararg declared: String,
+  ): TaskDef {
+    declared.toList().chunked(3).forEach { (name, type, element) -> def.sequenceLookalikes[name] = type to element }
+    return def
   }
 
   private fun adopt(

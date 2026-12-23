@@ -34,6 +34,7 @@ import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.LazyXComSequence
 import org.apache.airflow.sdk.LiteralArg
+import org.apache.airflow.sdk.MappedTaskRef
 import org.apache.airflow.sdk.MissingXComException
 import org.apache.airflow.sdk.TaskInput
 import org.apache.airflow.sdk.TaskRef
@@ -300,6 +301,8 @@ object ArgValues {
     return inputs.map { input ->
       when (input) {
         is TaskRef<*> -> fetched[input.def.id]
+        // A reduce is read as a sequence, as it is used, and never pulled here.
+        is MappedTaskRef<*> -> null
         is LiteralArg<*> -> input.value
       }
     }
@@ -332,6 +335,7 @@ object ArgValues {
   ): MissingXComException =
     when (input) {
       is TaskRef<*> -> MissingXComException(input.def.id, target)
+      is MappedTaskRef<*> -> MissingXComException(input.def.id, target)
       is LiteralArg<*> ->
         MissingXComException(
           "Task parameter '$target' is wired to a null literal, but has a primitive type that cannot " +
@@ -348,6 +352,10 @@ object ArgValues {
       is TaskRef<*> ->
         MissingXComException(
           "Input '$target' requires an XCom from task '${input.def.id}', but none was pushed.",
+        )
+      is MappedTaskRef<*> ->
+        MissingXComException(
+          "Input '$target' reads the results of mapped task '${input.def.id}', which cannot be bound whole.",
         )
       is LiteralArg<*> -> MissingXComException("Input '$target' is wired to a null literal, so there is nothing to bind.")
     }

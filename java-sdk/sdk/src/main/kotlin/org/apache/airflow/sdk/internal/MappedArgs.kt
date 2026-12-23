@@ -22,8 +22,8 @@ package org.apache.airflow.sdk.internal
 import org.apache.airflow.sdk.AirflowSkipException
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.MapFn
-import org.apache.airflow.sdk.MapSource
 import org.apache.airflow.sdk.MappedInput
+import org.apache.airflow.sdk.SourceNode
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.ArgBindingFailure
@@ -98,7 +98,7 @@ internal object MappedArgs {
     binding: ArgBinding.Literal,
   ): Any? {
     val functions =
-      ((mapped.inputs[index] as? MappedInput.Expand)?.source as? MapSource.Mapped)?.functions
+      ((mapped.inputs[index] as? MappedInput.Expand)?.source as? SourceNode.Mapped)?.functions
         ?: throw UnsupportedArgBindingException(
           "Task argument \"${binding.name}\" asks the runtime to apply Map callables, but this Dag holds none for it",
         )

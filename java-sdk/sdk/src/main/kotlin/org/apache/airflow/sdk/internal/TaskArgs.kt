@@ -22,6 +22,7 @@ package org.apache.airflow.sdk.internal
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
+import org.apache.airflow.sdk.MappedTaskRef
 import org.apache.airflow.sdk.MissingXComException
 import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.XComSequence
@@ -183,7 +184,7 @@ class TaskArgs private constructor(
   ): XComSequence<Any?> {
     val taskId =
       if (wired != null) {
-        (wired[position] as? TaskRef<*>)?.def?.id
+        (wired[position] as? TaskRef<*>)?.def?.id ?: (wired[position] as? MappedTaskRef<*>)?.def?.id
       } else {
         when (val binding = arguments[position]) {
           is ArgBinding.XCom -> binding.taskId

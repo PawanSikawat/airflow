@@ -28,9 +28,10 @@ import org.apache.airflow.sdk.GroupEdges
 import org.apache.airflow.sdk.GroupExpansion
 import org.apache.airflow.sdk.LiteralArg
 import org.apache.airflow.sdk.LoopRef
-import org.apache.airflow.sdk.MapSource
 import org.apache.airflow.sdk.MappedInput
 import org.apache.airflow.sdk.MappedSpec
+import org.apache.airflow.sdk.MappedTaskRef
+import org.apache.airflow.sdk.SourceNode
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
@@ -346,6 +347,7 @@ private fun argBindings(
       // A mapped task's output is every instance's result, which the reader takes as a sequence.
       is TaskRef<*> ->
         mapOf("name" to name, "kind" to if (input.def.isMapped) "sequence" else "xcom", "task_id" to input.def.id)
+      is MappedTaskRef<*> -> mapOf("name" to name, "kind" to "sequence", "task_id" to input.def.id)
       is LiteralArg<*> ->
         mapOf("name" to name, "kind" to "literal", "value" to plainJson(input.value, name, taskId))
     }
@@ -485,38 +487,38 @@ private fun bareRef(def: TaskDef): Map<String, Any?> = linkedMapOf("task_id" to 
 
 /** An expand argument as Airflow stores it: an inline collection as itself, anything else as a reference. */
 private fun expandValue(
-  source: MapSource,
+  source: SourceNode,
   name: String,
   taskId: String,
 ): Any? =
   when (source) {
-    is MapSource.Items -> serializeValue(plainJson(source.value, name, taskId))
-    is MapSource.Of -> xcomRef(source.def)
+    is SourceNode.Items -> serializeValue(plainJson(source.value, name, taskId))
+    is SourceNode.Of -> xcomRef(source.def)
     else -> mapOf("__type" to "xcomref", "__var" to nestedRef(source, name, taskId))
   }
 
 /** A source nested in a reference: a task's output as a bare dict, and `map`, `zip` and `concat` as a typed one. */
 private fun nestedRef(
-  source: MapSource,
+  source: SourceNode,
   name: String,
   taskId: String,
 ): Map<String, Any?> =
   when (source) {
-    is MapSource.Of -> bareRef(source.def)
-    is MapSource.Mapped ->
+    is SourceNode.Of -> bareRef(source.def)
+    is SourceNode.Mapped ->
       linkedMapOf(
         "type" to "map",
         "arg" to nestedRef(source.source, name, taskId),
         "callables" to source.functions.map(::callableName),
       )
-    is MapSource.Zipped ->
+    is SourceNode.Zipped ->
       linkedMapOf<String, Any?>("type" to "zip", "args" to source.parts.map { nestedRef(it, name, taskId) }).also {
         // Written bare, never in the {__type, __var} form: the sidecar reads it as it stands.
         if (source.hasFill) it["fillvalue"] = plainJson(source.fill, name, taskId)
       }
-    is MapSource.Concatenated ->
+    is SourceNode.Concatenated ->
       linkedMapOf("type" to "concat", "args" to source.parts.map { nestedRef(it, name, taskId) })
-    is MapSource.Items -> throw IllegalStateException("An inline collection cannot be nested in another source")
+    is SourceNode.Items -> throw IllegalStateException("An inline collection cannot be nested in another source")
   }
 
 /**

@@ -1,0 +1,269 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.airflow.sdk
+
+import com.google.testing.compile.Compilation
+import com.google.testing.compile.CompilationSubject.assertThat
+import com.google.testing.compile.Compiler
+import com.google.testing.compile.JavaFileObjects
+import org.junit.jupiter.api.Assertions
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
+import org.junit.jupiter.api.Test
+
+private fun compileMapped(body: String): Compilation =
+  Compiler.javac().withProcessors(AirflowProcessor()).compile(
+    JavaFileObjects.forSourceString(
+      "org.apache.airflow.example.Etl",
+      """
+      package org.apache.airflow.example;
+      import java.util.List;
+      import java.util.Map;
+      import java.util.Set;
+      import org.apache.airflow.sdk.Airflow;
+      import org.apache.airflow.sdk.XComSequence;
+      $body
+      """,
+    ),
+  )
+
+/** The generated source with its line breaks folded, which JavaPoet puts where a line gets long. */
+private fun Compilation.deps(): String =
+  generatedFile(javax.tools.StandardLocation.SOURCE_OUTPUT, "org/apache/airflow/example/EtlDeps.java")
+    .get()
+    .getCharContent(true)
+    .toString()
+    .replace(Regex("\\s+"), " ")
+
+private fun String.has(text: String) = assertTrue(contains(text), "missing: $text")
+
+/** An Etl Dag with the producers and consumers every case needs, and [wiring] in its `depends()`. */
+private fun etl(
+  wiring: String,
+  extra: String = "",
+): String =
+  """
+  @Airflow.Dag(id = "etl")
+  public class Etl {
+    @Airflow.Task public List<String> listFiles() { return List.of(); }
+    @Airflow.Task public List<Long> listSizes() { return List.of(); }
+    @Airflow.Task public Set<String> listSet() { return Set.of(); }
+    @Airflow.Task public String name() { return ""; }
+    @Airflow.Task public Map<String, Integer> owners() { return Map.of(); }
+    @Airflow.Task public void plain(String path) {}
+
+    @Airflow.Mapped @Airflow.Task public long measure(String bucket, String path) { return 1L; }
+    @Airflow.Mapped @Airflow.Task public Long boxed(String path) { return 1L; }
+    @Airflow.Mapped @Airflow.Task public void audit(long size) {}
+    @Airflow.Mapped @Airflow.Task public void own(Map.Entry<String, Integer> owner) {}
+    @Airflow.Task public void report(XComSequence<Long> sizes) {}
+    @Airflow.Task public void sloppy(Iterable<Long> sizes) {}
+    $extra
+
+    @Airflow.Deps
+    static class Wiring implements EtlDeps {
+      void depends() {
+        $wiring
+      }
+    }
+  }
+  """
+
+private val ALL_CALLED =
+  """
+  var files = listFiles(); var sizes = listSizes(); var set = listSet(); var name = name(); var owners = owners();
+  """
+
+internal class MappedProcessorTest {
+  private fun wired(wiring: String) = compileMapped(etl(ALL_CALLED + wiring))
+
+  @Test
+  @DisplayName("generate a mapped task's wiring method over MapInput, and wire a source, a reduce and an entry source")
+  fun generateMappedWiring() {
+    val compilation =
+      wired(
+        """
+        var measured = measure(lit("raw"), expand(files));
+        boxed(expand(files));
+        audit(expand(boxed(expand(files))));
+        own(expandEntries(owners));
+        measure(lit("raw"), expand(List.of("a", "b")));
+        own(expandEntries(Map.of("a", 1)));
+        report(measured);
+        plain(name);
+        sloppy(lit(null));
+        """,
+      )
+
+    assertThat(compilation).succeeded()
+    val deps = compilation.deps()
+    deps.has("default MappedTaskRef<Long> measure(MapInput<? extends String> bucket, MapInput<? extends String> path)")
+    deps.has("default MappedTaskRef<Long> boxed(MapInput<? extends String> path)")
+    deps.has("default MappedTaskRef<Void> audit(MapInput<? extends Long> size)")
+    deps.has("return Refs.callMapped(\"\", Refs.mappedTypes(new TaskDef(\"measure\"")
+    deps.has("default TaskRef<Void> plain(Arg<? extends String> path)")
+    // A plain task's method is as it was.
+    deps.has("default TaskRef<Void> report(Arg<? extends XComSequence<Long>> sizes)")
+  }
+
+  @Test
+  @DisplayName("record the types the Dag read checks, a primitive return, primitive parameters and a sequence lookalike")
+  fun generateTypeFacts() {
+    val compilation = wired("measure(lit(\"raw\"), expand(files));")
+
+    val deps = compilation.deps()
+    deps.has("Refs.mappedTypes(new TaskDef(\"measure\", EtlBuilder.Measure.class), \"Long\", true, Map.of())")
+    deps.has("Refs.mappedTypes(new TaskDef(\"boxed\", EtlBuilder.Boxed.class), \"Long\", false, Map.of())")
+    deps.has("Map.ofEntries(Map.entry(\"size\", \"long\"))")
+    deps.has(
+      "Refs.sequenceLookalikes(new TaskDef(\"sloppy\", EtlBuilder.Sloppy.class), \"sizes\", \"java.lang.Iterable<java.lang.Long>\", \"Long\")",
+    )
+  }
+
+  @Test
+  @DisplayName("refuse wiring javac can check: elements that do not fit, a non-list, a source given to a plain task or value")
+  fun refuseWhatJavacChecks() {
+    val bad =
+      mapOf(
+        "a String is not a list" to "measure(lit(\"raw\"), expand(name));",
+        "a Set is not a list" to "measure(lit(\"raw\"), expand(set));",
+        "an element that does not fit the parameter" to "measure(lit(\"raw\"), expand(sizes));",
+        "a source to an unmapped task" to "plain(expand(files));",
+        "a mapped task passed plainly to a String parameter" to "plain(measure(lit(\"raw\"), expand(files)));",
+        "a map through expand" to "own(expand(owners));",
+        "a list through expandEntries" to "own(expandEntries(files));",
+        "an inline map through expand" to "measure(lit(\"raw\"), expand(Map.of(\"a\", 1)));",
+        "an entry given to a parameter that takes a String" to "measure(lit(\"raw\"), expandEntries(owners));",
+        "an inline map's entries given to a parameter that takes a String" to "measure(lit(\"raw\"), expandEntries(Map.of(\"a\", 1)));",
+      )
+    for ((label, wiring) in bad) {
+      val compilation = wired(wiring)
+
+      assertThat(compilation).failed()
+      // javac says why: a type that does not fit, or no overload of expand that takes the argument.
+      assertThat(compilation).hadErrorContainingMatch("incompatible types|no suitable method|cannot be applied")
+    }
+  }
+
+  @Test
+  @DisplayName("refuse a mapped decider, setup, teardown, gate and handler, and a mapped method with no parameter or a trigger")
+  fun refuseMappedDeclarations() {
+    val cases =
+      listOf(
+        "@Airflow.Mapped @Airflow.Setup public void s(String x) {}" to
+          "@Airflow.Mapped on method 's' must sit beside @Airflow.Task; a setup, a teardown, a condition, a switch, a loop gate and a task handler cannot be mapped",
+        "@Airflow.Mapped @Airflow.Teardown public void t(String x) {}" to
+          "@Airflow.Mapped on method 't' must sit beside @Airflow.Task; a setup, a teardown, a condition, a switch, a loop gate and a task handler cannot be mapped",
+        "@Airflow.Mapped @Airflow.If public boolean c(String x) { return true; }" to
+          "@Airflow.Mapped on method 'c' must sit beside @Airflow.Task; a setup, a teardown, a condition, a switch, a loop gate and a task handler cannot be mapped",
+        "@Airflow.Mapped public void bare(String x) {}" to
+          "@Airflow.Mapped on method 'bare' must sit beside @Airflow.Task; a setup, a teardown, a condition, a switch, a loop gate and a task handler cannot be mapped",
+        "@Airflow.Mapped @Airflow.Task public void none() {}" to
+          "@Airflow.Mapped method 'none' declares no data parameter, so it has nothing to expand",
+        "@Airflow.Mapped @Airflow.Task public org.apache.airflow.sdk.TriggerDagRun trig() { return null; }" to
+          "@Airflow.Mapped method 'trig' returns a TriggerDagRun, which takes no arguments to expand",
+        "@Airflow.Task public void expand(String x) {}" to "Task method 'expand' clashes with a member of the wiring view",
+        "@Airflow.Task public void expandEntries(String x) {}" to "Task method 'expandEntries' clashes with a member of the wiring view",
+      )
+    for ((method, message) in cases) {
+      val compilation = compileMapped(etl(ALL_CALLED, extra = method))
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(message)
+    }
+  }
+
+  @Test
+  @DisplayName("accept a mapped task in a task group and in a loop, and take no attributes of its own")
+  fun acceptMappedInGroupAndLoop() {
+    val compilation =
+      compileMapped(
+        """
+        @Airflow.Dag(id = "etl")
+        public class Etl {
+          @Airflow.Task public List<String> listFiles() { return List.of(); }
+
+          @Airflow.TaskGroup(id = "stage")
+          static class Stage {
+            @Airflow.Mapped @Airflow.Task(retries = 1) public long measure(String path) { return 1L; }
+          }
+
+          @Airflow.Deps
+          static class Wiring implements EtlDeps {
+            void depends() { stage().measure(expand(listFiles())); }
+          }
+        }
+        """,
+      )
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.EtlDeps")
+      .contentsAsUtf8String()
+      .contains("default MappedTaskRef<Long> measure(MapInput<? extends String> path)")
+  }
+
+  @Test
+  @DisplayName("compile a mapped method with more primitive parameters than Map.of takes pairs, and one loop task per overload")
+  fun compileManyPrimitiveParameters() {
+    val names = (1..12).map { "p$it" }
+    val compilation =
+      compileMapped(
+        etl(
+          ALL_CALLED + "many(" + (listOf("expand(files)") + (2..12).map { "lit(1L)" }).joinToString() + ");",
+          extra = "@Airflow.Mapped @Airflow.Task public void many(String a, " + (2..12).joinToString { "long ${names[it - 1]}" } + ") {}",
+        ),
+      )
+
+    assertThat(compilation).succeeded()
+    val deps = compilation.deps()
+    deps.has("Map.ofEntries(Map.entry(\"p2\", \"long\"), ")
+    deps.has("Map.entry(\"p12\", \"long\")")
+  }
+
+  @Test
+  @DisplayName("give an unmapped task no loop overload for a sequence that only a mapped loop task could feed")
+  fun noLoopOverloadForMappedLoopTask() {
+    val compilation =
+      compileMapped(
+        """
+        @Airflow.Dag(id = "etl")
+        public class Etl {
+          @Airflow.Task public List<String> listFiles() { return List.of(); }
+
+          @Airflow.Loop(id = "refine", maxIterations = 3)
+          static class Refine {
+            @Airflow.Mapped @Airflow.Task public Long score(String path) { return 1L; }
+          }
+
+          @Airflow.Task public void report(XComSequence<Long> history) {}
+
+          @Airflow.Deps
+          static class Wiring implements EtlDeps {
+            void depends() { report(refine().score(expand(listFiles()))); }
+          }
+        }
+        """,
+      )
+
+    assertThat(compilation).succeeded()
+    Assertions.assertFalse(compilation.deps().contains("LoopTaskRef"), compilation.deps())
+  }
+}

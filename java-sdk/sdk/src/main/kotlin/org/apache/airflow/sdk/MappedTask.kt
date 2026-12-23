@@ -25,45 +25,45 @@ import java.lang.invoke.SerializedLambda
  * What an expand argument of a mapped task reads, as the tree Airflow stores it as. Public types built on top
  * of it make a source; this is what the Dag records and writes.
  */
-internal sealed class MapSource {
+internal sealed class SourceNode {
   /** The tasks this reads, each an upstream of the mapped task. */
   abstract val tasks: List<TaskDef>
 
   /** A task's return value: the list an unmapped task returned, or every instance of a mapped one. */
   class Of(
     val def: TaskDef,
-  ) : MapSource() {
+  ) : SourceNode() {
     override val tasks get() = listOf(def)
   }
 
   /** An inline list, or a dict whose items are expanded. It reads no task, and is never nested in another source. */
   class Items(
     val value: Any?,
-  ) : MapSource() {
+  ) : SourceNode() {
     override val tasks get() = emptyList<TaskDef>()
   }
 
   /** [source] with [functions] applied to each element, in order. A `map` of a `map` is one source with both. */
   class Mapped(
-    val source: MapSource,
+    val source: SourceNode,
     val functions: List<MapFn<*, *>>,
-  ) : MapSource() {
+  ) : SourceNode() {
     override val tasks get() = source.tasks
   }
 
   /** The elements of [parts] taken together by index. [fill] pads a shorter part when [hasFill], `null` included. */
   class Zipped(
-    val parts: List<MapSource>,
+    val parts: List<SourceNode>,
     val hasFill: Boolean = false,
     val fill: Any? = null,
-  ) : MapSource() {
+  ) : SourceNode() {
     override val tasks get() = parts.flatMap { it.tasks }
   }
 
   /** The elements of [parts], one after the other. */
   class Concatenated(
-    val parts: List<MapSource>,
-  ) : MapSource() {
+    val parts: List<SourceNode>,
+  ) : SourceNode() {
     override val tasks get() = parts.flatMap { it.tasks }
   }
 }
@@ -82,7 +82,7 @@ internal sealed class MappedInput {
 
   /** One element of [source] for each instance. */
   class Expand(
-    val source: MapSource,
+    val source: SourceNode,
   ) : MappedInput()
 }
 
@@ -118,3 +118,45 @@ internal fun callableName(function: MapFn<*, *>): String =
   } catch (e: RuntimeException) {
     function.javaClass.name
   }
+
+/**
+ * A copy of a literal an author gave, taken when it is given, so that an author who changes the list or the map later
+ * does not change the Dag. Collections and maps are copied however deep; anything else is kept as it is, since a
+ * value that is not JSON is refused when the Dag is written.
+ *
+ * @param label What the value is, for the message of a refusal, as the one of [org.apache.airflow.sdk.internal.copyJson].
+ * @throws IllegalArgumentException if a collection or a map holds itself, which has no copy.
+ */
+internal fun snapshot(
+  value: Any?,
+  label: String = "The value",
+): Any? = snapshot(label, value, java.util.IdentityHashMap())
+
+private fun snapshot(
+  label: String,
+  value: Any?,
+  open: java.util.IdentityHashMap<Any, Boolean>,
+): Any? {
+  fun <T : Any, C> inside(
+    collection: T,
+    copy: () -> C,
+  ): C {
+    require(open.put(collection, true) == null) { "$label refers back to itself, so it cannot be sent" }
+    return copy().also { open.remove(collection) }
+  }
+  return when (value) {
+    is Map<*, *> -> inside(value) { value.entries.associateTo(LinkedHashMap()) { it.key to snapshot(label, it.value, open) } }
+    is List<*> -> inside(value) { value.mapTo(ArrayList()) { snapshot(label, it, open) } }
+    is Set<*> -> inside(value) { value.mapTo(LinkedHashSet()) { snapshot(label, it, open) } }
+    is Collection<*> -> inside(value) { value.mapTo(ArrayList()) { snapshot(label, it, open) } }
+    is Array<*> -> inside(value) { value.mapTo(ArrayList()) { snapshot(label, it, open) } }
+    is IntArray -> value.clone()
+    is LongArray -> value.clone()
+    is ShortArray -> value.clone()
+    is ByteArray -> value.clone()
+    is BooleanArray -> value.clone()
+    is DoubleArray -> value.clone()
+    is FloatArray -> value.clone()
+    else -> value
+  }
+}

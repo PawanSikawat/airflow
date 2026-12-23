@@ -727,6 +727,18 @@ class TaskDef(
   /** The [inputNames] whose parameters are [XComSequence]s, which read every iteration of a loop task. */
   internal val sequenceInputNames = mutableSetOf<String>()
 
+  /** The boxed type the task method returns, when wiring recorded it for a mapped task. */
+  internal var returnTypeName: String? = null
+
+  /** Whether the task method returns a primitive, which is never `null`, unlike a boxed type. */
+  internal var returnsPrimitive: Boolean = false
+
+  /** The primitive parameters of the task method, by name, with their type. */
+  internal var primitiveParams: Map<String, String> = emptyMap()
+
+  /** Parameters that javac lets a mapped task's whole output reach but that are not an XComSequence: name to type and a suggested element. */
+  internal val sequenceLookalikes = mutableMapOf<String, Pair<String, String>>()
+
   /** What the task method returns, when wiring recorded it. */
   internal var resultClass: Class<*>? = null
 
