@@ -44,7 +44,8 @@ import (
 // returns sdk.SkipTask ends as a skipped TaskState. A sensor that returns a
 // *bundle.RescheduleRequest ends as RescheduleTask, and one that returns a *bundle.SensorFailure
 // as a failed TaskState that no retry follows. A task from airflow.TriggerDagRun is the only one that
-// defers, and RunTask runs it without a Go function. When RunTask cannot
+// defers, and RunTask runs it without a Go function. Any other task that Airflow starts with a
+// next_method has no deferral to resume from, and fails before any of its code runs. When RunTask cannot
 // resolve the execution_timeout, finds it has already elapsed, or arg_bindings is invalid, the
 // task fails without running. A task whose do_xcom_push is false pushes no return_value XCom; the
 // bundle says so through bundle.DoXComPushLookup. It also fails without running when the supervisor does not accept
@@ -76,6 +77,18 @@ func RunTask(
 		return genmodels.TaskState{
 			State:   genmodels.TaskStateStateRemoved,
 			EndDate: genmodels.TimePtr(time.Now().UTC()),
+		}
+	}
+
+	if _, isTrigger := task.(*bundle.TriggerTask); !isTrigger {
+		// Only a TriggerDagRun task defers, so no other task has a deferral to resume from. A
+		// next_method on one means Airflow resumed a task instance that deferred under code that has
+		// changed, such as a bundle that was replaced while the task was deferred. The task fails
+		// before any of its code runs, as ADR-0029 decides, so this comes before the arguments of a
+		// mapped instance are resolved, which sends a request and runs the Map callables, and before
+		// the execution_timeout is sent.
+		if nextMethod := ifaceString(details.TIContext.NextMethod); nextMethod != "" {
+			return failUnresumableTask(ctx, logger, details, nextMethod)
 		}
 	}
 
@@ -213,6 +226,29 @@ func runTask(
 		)
 	}
 	return executeTask(ctx, task, args, timeout, details.TIContext.ShouldRetry, logger)
+}
+
+// failUnresumableTask returns the terminal body of a task that Airflow resumed with a next_method
+// although it has no deferral: it fails, with a retry when should_retry is set. Airflow clears the
+// next_method for a retry, so the retry runs the task from the start.
+func failUnresumableTask(
+	ctx context.Context,
+	logger *slog.Logger,
+	details *genmodels.StartupDetails,
+	nextMethod string,
+) any {
+	var kwargs genmodels.NextKwargs
+	if details.TIContext.NextKwargs != nil {
+		kwargs = *details.TIContext.NextKwargs
+	}
+	message := resumeFailure(nextMethod, kwargs, logger)
+	logger.ErrorContext(ctx, "Task cannot resume a deferral",
+		"dag_id", details.TI.DagID,
+		"task_id", details.TI.TaskID,
+		"next_method", nextMethod,
+		"error", message,
+	)
+	return failTask(details.TIContext.ShouldRetry, errors.New(message))
 }
 
 func isKwargsTask(task bundle.Task) bool {

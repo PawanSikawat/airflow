@@ -323,6 +323,27 @@ func envBool(getenv func(string) string, name string) (bool, error) {
 	return value, nil
 }
 
+// resumeFailure returns the message of the failure of a task that resumes with a next_method it
+// cannot run, and logs the traceback of a failed trigger. A __fail__ stands for a trigger that
+// failed or timed out, and its message is the error the trigger gave, or Unknown. Any other
+// next_method names a method the task does not have.
+func resumeFailure(nextMethod string, kwargs genmodels.NextKwargs, logger *slog.Logger) string {
+	if nextMethod != triggerFailMethod {
+		return fmt.Sprintf("Task cannot resume with next_method %q", nextMethod)
+	}
+	if traceback, ok := kwargs["traceback"].([]any); ok {
+		lines := make([]string, len(traceback))
+		for i, line := range traceback {
+			lines[i] = fmt.Sprint(line)
+		}
+		logger.Error("Trigger failed:\n" + strings.Join(lines, "\n"))
+	}
+	if value, ok := kwargs["error"]; ok && value != nil {
+		return fmt.Sprint(value)
+	}
+	return "Unknown"
+}
+
 // resumeTriggerDagRun finishes a task that came back from a deferral, as BaseOperator.resume_execution
 // does: __fail__ fails the task, and execute_complete checks the states of the Dag runs.
 func resumeTriggerDagRun(
@@ -337,23 +358,8 @@ func resumeTriggerDagRun(
 	if nextKwargs != nil {
 		kwargs = *nextKwargs
 	}
-	switch nextMethod {
-	case triggerFailMethod:
-		if traceback, ok := kwargs["traceback"].([]any); ok {
-			lines := make([]string, len(traceback))
-			for i, line := range traceback {
-				lines[i] = fmt.Sprint(line)
-			}
-			logger.Error("Trigger failed:\n" + strings.Join(lines, "\n"))
-		}
-		message := "Unknown"
-		if value, ok := kwargs["error"]; ok && value != nil {
-			message = fmt.Sprint(value)
-		}
-		return fail(message)
-	case executeCompleteMethod:
-	default:
-		return fail(fmt.Sprintf("Task cannot resume with next_method %q", nextMethod))
+	if nextMethod != executeCompleteMethod {
+		return fail(resumeFailure(nextMethod, kwargs, logger))
 	}
 
 	event, ok := decodeTriggerEvent(kwargs["event"])

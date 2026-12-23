@@ -80,6 +80,8 @@ type mappedRun struct {
 	mapIndex    int
 	bindings    []genmodels.TaskArgBinding
 	replies     []sequenceReply
+	// nextMethod is the next_method that Airflow resumed the instance with, if any.
+	nextMethod string
 }
 
 func (m mappedRun) run(t *testing.T) (result any, sent []map[string]any) {
@@ -91,6 +93,9 @@ func (m mappedRun) run(t *testing.T) (result any, sent []map[string]any) {
 	details := newStartupDetails("measure", m.bindings...)
 	details.TI.MapIndex = &m.mapIndex
 	details.TIContext.ShouldRetry = m.shouldRetry
+	if m.nextMethod != "" {
+		details.TIContext.NextMethod = m.nextMethod
+	}
 	comm, sentFn := newScriptedComm(t, m.replies...)
 	result = RunTask(context.Background(), b, details, comm, discardLogger())
 	return result, sentFn()
