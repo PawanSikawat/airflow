@@ -1039,9 +1039,12 @@ read from.
 Limitations
 -----------
 
-* **A Dag declared in Go cannot express everything yet.** Assets, Dag params, custom timetables, dynamic task
-  mapping and human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
+* **A Dag declared in Go does not cover everything.** Assets, Dag params, custom timetables and
+  human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
   and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **Mapping has a Go form for tasks only.** A mapped task group, a mapped ``airflow.TriggerDagRun`` task, a
+  mapped condition, switch, setup, teardown or loop gate, and ``expand_kwargs`` have none: take a struct parameter
+  for a dict of keyword arguments, or declare such a Dag in Python.
 * **Cluster policies do not apply to Dags declared in Go.** ``dag_policy`` and ``task_policy`` do not run when the
   Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Go.** ``airflow dags test``, ``tasks test`` and
