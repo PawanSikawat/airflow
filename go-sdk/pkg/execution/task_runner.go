@@ -22,7 +22,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
@@ -162,7 +164,8 @@ func runTask(
 			"task_id", details.TI.TaskID,
 			"error", err,
 		)
-		return failTask(details.TIContext.ShouldRetry, err)
+		var unbindable *unbindableError
+		return failTask(details.TIContext.ShouldRetry && !errors.As(err, &unbindable), err)
 	}
 
 	if gate, ok := task.(*bundle.LoopGate); ok {
@@ -206,6 +209,58 @@ func failTask(shouldRetry bool, err error) any {
 	}
 }
 
+// implementedBindingFields are the fields of an arg_bindings entry that this runtime reads or
+// knows to be harmless. Any other field means Airflow expects behaviour that this version of
+// go-sdk lacks.
+var implementedBindingFields = map[string]bool{
+	"name": true, "kind": true, "value": true, "value_schema": true, "from_default": true,
+	"task_id": true, "apply_map": true, "kwarg": true, "fallback": true, "spread": true,
+	"default": true, "group_arg": true,
+}
+
+// unbindableError is an entry that asks for something this runtime cannot do. RunTask fails the
+// task without retry for it, because the same entry arrives on every try.
+type unbindableError struct{ msg string }
+
+func (e *unbindableError) Error() string { return e.msg }
+
+func unbindablef(format string, a ...any) error {
+	return &unbindableError{msg: fmt.Sprintf(format, a...)}
+}
+
+func errCannotBind(name, what, value string) error {
+	return unbindablef(
+		"Task argument %q has %s %q, which this version of go-sdk cannot bind; "+
+			"upgrade it to match this Airflow release",
+		name, what, value,
+	)
+}
+
+// checkBindingFields refuses an entry that carries a field this runtime does not implement.
+func checkBindingFields(name string, m map[string]any) error {
+	if v, ok := m["kwarg"]; ok && v != nil {
+		return errCannotBind(name, "the field", "kwarg")
+	}
+	if v, ok := m["spread"]; ok && v != nil && v != false {
+		return errCannotBind(name, "the field", "spread")
+	}
+	if _, ok := m["fallback"]; ok {
+		return errCannotBind(name, "the field", "fallback")
+	}
+	for _, field := range slices.Sorted(maps.Keys(m)) {
+		if !implementedBindingFields[field] {
+			return errCannotBind(name, "the field", field)
+		}
+	}
+	if v, ok := m["apply_map"]; ok && v != nil && v != false {
+		return unbindablef(
+			"Task argument %q asks the runtime to apply Map callables, but a task handler has none",
+			name,
+		)
+	}
+	return nil
+}
+
 func convertArgBindings(specsPtr *genmodels.ArgBindings) ([]binding.Arg, error) {
 	if specsPtr == nil || len(*specsPtr) == 0 {
 		return nil, nil
@@ -225,15 +280,43 @@ func convertArgBindings(specsPtr *genmodels.ArgBindings) ([]binding.Arg, error) 
 		if err != nil {
 			return nil, fmt.Errorf("arg_bindings[%d] (%q): %w", i, name, err)
 		}
-		switch kind, _ := m["kind"].(string); kind {
-		case "xcom":
+		kind, _ := m["kind"].(string)
+		switch kind {
+		case "kwargs":
+			return nil, errCannotBind(name, "binding kind", kind)
+		case "param":
+			return nil, unbindablef(
+				"Task argument %q arrived unresolved, but Airflow resolves a mapped instance's "+
+					"arguments before it starts a stub task, so this Airflow and this SDK "+
+					"disagree about who resolves them",
+				name,
+			)
+		case "xcom", "literal", "sequence":
+		default:
+			return nil, unbindablef("arg_bindings[%d]: unknown kind %q", i, kind)
+		}
+		if err := checkBindingFields(name, m); err != nil {
+			return nil, err
+		}
+		switch kind {
+		case "xcom", "sequence":
 			taskID, ok := m["task_id"].(string)
 			if !ok || taskID == "" {
 				return nil, fmt.Errorf(
-					"arg_bindings[%d] (%q): missing or empty task_id for xcom kind",
+					"arg_bindings[%d] (%q): missing or empty task_id for %s kind",
 					i,
 					name,
+					kind,
 				)
+			}
+			if kind == "sequence" {
+				args[i] = binding.SequenceArg{
+					Kind:        kind,
+					Name:        name,
+					TaskID:      taskID,
+					ValueSchema: valueSchema,
+				}
+				continue
 			}
 			args[i] = binding.XComArg{
 				Kind:        kind,
@@ -253,8 +336,6 @@ func convertArgBindings(specsPtr *genmodels.ArgBindings) ([]binding.Arg, error) 
 				ValueSchema: valueSchema,
 				FromDefault: fromDefault,
 			}
-		default:
-			return nil, fmt.Errorf("arg_bindings[%d]: unknown kind %q", i, kind)
 		}
 	}
 	return args, nil

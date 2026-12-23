@@ -477,7 +477,7 @@ func TestTaskRunnerMalformedSpecHonorsShouldRetry(t *testing.T) {
 
 	details := newStartupDetails(
 		"transform",
-		map[string]any{"name": "country", "kind": "template", "value": "x"},
+		map[string]any{"name": "country", "kind": "xcom"},
 	)
 	details.TIContext.ShouldRetry = true
 
@@ -485,7 +485,7 @@ func TestTaskRunnerMalformedSpecHonorsShouldRetry(t *testing.T) {
 	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
 
 	result := RunTask(context.Background(), bundle, details, comm, logger)
-	assertRetryTask(t, result, `unknown kind "template"`)
+	assertRetryTask(t, result, "missing or empty task_id for xcom kind")
 }
 
 // A handler taking an airflow.Context gets on that one value everything

@@ -61,14 +61,21 @@ type XComArg genmodels.XComArgBinding
 // LiteralArg carries an inline value from the Dag file.
 type LiteralArg genmodels.LiteralArgBinding
 
-func (a XComArg) ArgName() string    { return a.Name }
-func (a LiteralArg) ArgName() string { return a.Name }
+// SequenceArg reads every value of an upstream task as a lazy sequence: the whole output of a
+// mapped task, or every iteration of a loop task read from outside its loop.
+type SequenceArg genmodels.XComSequenceArgBinding
 
-func (a XComArg) Schema() *genmodels.ArgValueSchema    { return a.ValueSchema }
-func (a LiteralArg) Schema() *genmodels.ArgValueSchema { return a.ValueSchema }
+func (a XComArg) ArgName() string     { return a.Name }
+func (a LiteralArg) ArgName() string  { return a.Name }
+func (a SequenceArg) ArgName() string { return a.Name }
 
-func (XComArg) sealedArg()    {}
-func (LiteralArg) sealedArg() {}
+func (a XComArg) Schema() *genmodels.ArgValueSchema     { return a.ValueSchema }
+func (a LiteralArg) Schema() *genmodels.ArgValueSchema  { return a.ValueSchema }
+func (a SequenceArg) Schema() *genmodels.ArgValueSchema { return a.ValueSchema }
+
+func (XComArg) sealedArg()     {}
+func (LiteralArg) sealedArg()  {}
+func (SequenceArg) sealedArg() {}
 
 type paramKind int
 
@@ -252,8 +259,13 @@ func (p *Plan) resolveFlatParams(
 // a parameter of type sdk.XComSequence: each iteration of a loop body task read from outside the
 // loop. It fetches nothing.
 func (p *Plan) bindSequence(ctx context.Context, arg Arg, errCtx string) (reflect.Value, error) {
-	xcomArg, ok := arg.(XComArg)
-	if !ok {
+	var taskID string
+	switch a := arg.(type) {
+	case XComArg:
+		taskID = a.TaskID
+	case SequenceArg:
+		taskID = a.TaskID
+	default:
 		return reflect.Value{}, fmt.Errorf(
 			"task function %s: %s: an %s parameter reads the results of a task, "+
 				"and the Dag passes it %T",
@@ -267,7 +279,7 @@ func (p *Plan) bindSequence(ctx context.Context, arg Arg, errCtx string) (reflec
 			p.fnName, errCtx,
 		)
 	}
-	seq := newSequence(ctx, xcomArg.TaskID, sdk.XComReturnValueKey)
+	seq := newSequence(ctx, taskID, sdk.XComReturnValueKey)
 	return reflect.ValueOf(&seq).Elem(), nil
 }
 
@@ -554,6 +566,12 @@ func (p *Plan) decodeArg(
 		source = "literal value"
 	case XComArg:
 		source = fmt.Sprintf("xcom from task %q", a.TaskID)
+	case SequenceArg:
+		return reflect.Value{}, fmt.Errorf(
+			"task function %s: %s: the Dag passes every result of task %q, so declare the "+
+				"parameter as %s",
+			p.fnName, errCtx, a.TaskID, xcomSequenceType,
+		)
 	default:
 		return reflect.Value{}, fmt.Errorf(
 			"task function %s: %s: unsupported argument binding %T", p.fnName, errCtx, arg,

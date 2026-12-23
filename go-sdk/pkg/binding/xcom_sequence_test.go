@@ -88,3 +88,36 @@ func TestResolveRejectsAnXComSequenceItCannotBind(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveBindsASequenceArgToAnXComSequence(t *testing.T) {
+	plan, err := AnalyzePositional(reflect.TypeOf(takeHistory), "takeHistory")
+	require.NoError(t, err)
+	ctx := context.WithValue(runtimeCtx(), sdkcontext.XComSequenceKey, sdkcontext.XComSequenceFunc(
+		func(_ context.Context, taskID, key string) sdk.XComSequence {
+			return stubSequence{taskID: taskID, key: key}
+		},
+	))
+	client := &fakeXComClient{}
+
+	values, err := plan.Resolve(ctx, slog.Default(), client, []Arg{
+		SequenceArg{Kind: "sequence", Name: "history", TaskID: "measure"},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, stubSequence{taskID: "measure", key: "return_value"}, values[1].Interface())
+	assert.Empty(t, client.calls, "a sequence fetches nothing until it is read")
+}
+
+func takeInt(contexttest.Context, int) error { return nil }
+
+func TestResolveTellsTheAuthorToDeclareAnXComSequenceForASequenceArg(t *testing.T) {
+	plan, err := AnalyzePositional(reflect.TypeOf(takeInt), "takeInt")
+	require.NoError(t, err)
+
+	_, err = plan.Resolve(runtimeCtx(), slog.Default(), &fakeXComClient{}, []Arg{
+		SequenceArg{Kind: "sequence", Name: "n", TaskID: "measure"},
+	})
+
+	assert.ErrorContains(t, err, `the Dag passes every result of task "measure", `+
+		"so declare the parameter as sdk.XComSequence")
+}
