@@ -41,6 +41,9 @@ type fileBackend struct{}
 
 func (fileBackend) Schemes() []string { return []string{"file", "local"} }
 
+// IgnoresConnID is true: the disk is the same whatever the connection of the path.
+func (fileBackend) IgnoresConnID() bool { return true }
+
 // FileSystem ignores the connection, as Python's does. It refuses a storage option, because
 // Python forwards them to fsspec's LocalFileSystem and this backend cannot honour them.
 func (fileBackend) FileSystem(
@@ -84,6 +87,13 @@ func fileInfoOf(path string, info fs.FileInfo) FileInfo {
 		out.Path = strings.TrimRight(path, "/")
 	}
 	return out
+}
+
+// SameObject reports whether two paths are one file, which a link or a hard link makes of two names.
+func (localFileSystem) SameObject(src, dst string) bool {
+	srcInfo, srcErr := os.Stat(src)
+	dstInfo, dstErr := os.Stat(dst)
+	return srcErr == nil && dstErr == nil && os.SameFile(srcInfo, dstInfo)
 }
 
 // Exists is false for a path that is not there, and for any other failure of the disk to look the

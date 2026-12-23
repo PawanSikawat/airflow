@@ -1321,7 +1321,7 @@ context of each call to the storage and stops a transfer when the task is stoppe
             }
             actx.Logger().Info("found", "path", child.String())
         }
-        return nil
+        return report.CopyTo(actx, report.Parent().Join("daily.bak"))
     }
 
 ``Exists``, ``Stat``, ``List``, ``OpenRead``, ``OpenWrite``, ``ReadBytes``, ``WriteBytes``, ``Mkdir`` and ``Remove``
@@ -1340,6 +1340,24 @@ file, such as ``/tmp/file/x``, is answered by the disk with ``ENOTDIR``, as Pyth
 the error does not wrap ``fs.ErrNotExist``. ``Exists`` is false for it, and for any other failure of the disk to look
 the path up, such as a path that the task may not look up, one that loops through symbolic links, a name that is too
 long or an I/O error, as Python's ``exists`` is, so an I/O error reads as false. ``Stat`` and the reads say why.
+
+``CopyTo`` and ``MoveTo`` take the path of the copy, not a directory to copy into. When both paths have the same
+backend and the same connection, which ``file://`` and ``local://`` do, the backend copies or moves the object
+itself. Otherwise the bytes are streamed through the task in 1 MiB chunks, and a move deletes the source only after
+the destination is committed, so a failure keeps it. A copy that fails or is stopped commits nothing. A directory is
+not copied or moved: the ``file`` backend refuses it, and a store gives its own error. No connection and an empty
+connection ID are one connection for this, as for the backend, which is given ``""`` for both.
+
+A copy or a move of an object onto itself fails and changes nothing, unless the source is not there, which is the
+error of a missing object, as in Python. In Python a copy there raises ``SameFileError``, while a move on the disk does
+nothing for the same path or a hard link and replaces a symbolic link with the moved file, and a move between paths
+that Python counts as two stores, such as a path with no scheme and a ``file://`` URL, or two connections, raises
+``SameFileError`` too; this SDK refuses both, so that no move can lose the file. The two paths are one object when they
+are the same path under one connection, when they are two names of one file, such as a link, and, for a backend that
+gives every connection the same objects, as the ``file`` backend does, when they are the same path under any two
+connections. A backend that gives each connection its own storage has two objects there, and the bytes are streamed
+from one to the other. Storage options are not compared, as in Python: two paths that differ only in their options are
+one object.
 
 This SDK serves the ``file`` and ``local`` schemes, from the disk of the worker. A path with another scheme, such as
 ``s3://``, builds and travels between tasks, but a read or a write of it fails with an error that wraps
@@ -1656,7 +1674,7 @@ Limitations
 * **Object storage reads and writes only files.** ``airflow.ObjectStoragePath`` builds a path for any scheme and
   carries it between tasks, but a read or a write of an ``s3://``, ``gs://`` or ``abfs://`` path fails with
   ``airflow.ErrNoStorageBackend``. ``sign``, ``checksum``, ``read_block``, ``glob``, ``walk`` and the lineage that
-  Python's path emits have no Go form.
+  Python's path emits have no Go form. ``CopyTo`` and ``MoveTo`` take one object, not a directory.
 * **Resumable jobs have no metrics or traces, and a task function written in Go cannot defer.**
   ``ExecuteResumable`` does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for
   the job in the task, which holds its worker slot.

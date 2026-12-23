@@ -41,10 +41,22 @@ func (r *storageRegistry) remove(schemes ...string) {
 	}
 }
 
+// fakeOrder is the calls of every fake store, in the order they were made.
+var (
+	fakeOrderMu sync.Mutex
+	fakeOrder   []string
+)
+
+func fakeOrdered() []string {
+	fakeOrderMu.Lock()
+	defer fakeOrderMu.Unlock()
+	return slices.Clone(fakeOrder)
+}
+
 // fakeStore is an object store in memory: a backend for a scheme that no real one serves, so the
 // tests of the path methods and of copy and move across stores run the code of production.
 type fakeStore struct {
-	scheme string
+	schemes []string
 
 	mu sync.Mutex
 	// objects maps a path, as the file system takes it, to its content. A directory is a key with
@@ -56,21 +68,32 @@ type fakeStore struct {
 	options []map[string]any
 	// failOn maps a call, as "op path", to the error that it returns.
 	failOn map[string]error
+	// readers and closedReaders count the readers that were opened and closed.
+	readers, closedReaders int
+	// readErr ends every reader after its first byte with this error, as a broken connection does.
+	readErr error
 	// beforeWrite runs for every Write of a writer, with the chunk written, and its error fails it.
 	beforeWrite func(chunk []byte) error
+	// sameConnection makes the store give every connection the same objects, as the file backend does.
+	sameConnection bool
 }
 
 // newFakeStore registers a fake object store for scheme in the registry of the build, and takes it
 // out when the test ends.
-func newFakeStore(t *testing.T, scheme string) *fakeStore {
+func newFakeStore(t *testing.T, schemes ...string) *fakeStore {
 	t.Helper()
-	store := &fakeStore{scheme: scheme, objects: map[string][]byte{}, failOn: map[string]error{}}
+	store := &fakeStore{schemes: schemes, objects: map[string][]byte{}, failOn: map[string]error{}}
 	storageBackends.register(store)
-	t.Cleanup(func() { storageBackends.remove(scheme) })
+	fakeOrderMu.Lock()
+	fakeOrder = nil
+	fakeOrderMu.Unlock()
+	t.Cleanup(func() { storageBackends.remove(schemes...) })
 	return store
 }
 
-func (s *fakeStore) Schemes() []string { return []string{s.scheme} }
+func (s *fakeStore) Schemes() []string { return s.schemes }
+
+func (s *fakeStore) IgnoresConnID() bool { return s.sameConnection }
 
 func (s *fakeStore) FileSystem(
 	_ Context,
@@ -115,6 +138,9 @@ func (f *fakeFileSystem) begin(op, path string) error {
 	defer f.store.mu.Unlock()
 	call := op + " " + path
 	f.store.calls = append(f.store.calls, call)
+	fakeOrderMu.Lock()
+	fakeOrder = append(fakeOrder, f.store.schemes[0]+": "+call)
+	fakeOrderMu.Unlock()
 	return f.store.failOn[call]
 }
 
@@ -196,7 +222,32 @@ func (f *fakeFileSystem) OpenRead(_ context.Context, path string) (io.ReadCloser
 	if !found {
 		return nil, errNotFound
 	}
-	return io.NopCloser(bytes.NewReader(content)), nil
+	f.store.readers++
+	var reader io.Reader = bytes.NewReader(content)
+	if f.store.readErr != nil {
+		reader = io.MultiReader(
+			bytes.NewReader(content[:min(1, len(content))]),
+			errReader{f.store.readErr},
+		)
+	}
+	return &countedReader{Reader: reader, store: f.store}, nil
+}
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
+// countedReader counts its Close in the store.
+type countedReader struct {
+	io.Reader
+	store *fakeStore
+}
+
+func (c *countedReader) Close() error {
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	c.store.closedReaders++
+	return nil
 }
 
 func (f *fakeFileSystem) OpenWrite(_ context.Context, path string) (storageWriter, error) {

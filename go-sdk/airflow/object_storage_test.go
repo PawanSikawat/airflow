@@ -72,7 +72,7 @@ func TestStorageRegistryLooksUpTheSchemesOfABackend(t *testing.T) {
 	for _, scheme := range []string{"s3", "s3a"} {
 		got, err := r.lookup(scheme)
 		require.NoError(t, err)
-		assert.Equal(t, backend, got)
+		assert.Equal(t, backend, got.storageBackend)
 	}
 }
 
@@ -131,7 +131,7 @@ func TestTheBuiltInBackendsServeFileAndLocalOnly(t *testing.T) {
 	for _, scheme := range []string{"file", "local"} {
 		backend, err := storageBackends.lookup(scheme)
 		require.NoError(t, err)
-		assert.Equal(t, fileBackend{}, backend)
+		assert.Equal(t, fileBackend{}, backend.storageBackend)
 	}
 	for _, scheme := range []string{"s3", "s3a", "gs", "abfs", "memory", ""} {
 		_, err := storageBackends.lookup(scheme)
