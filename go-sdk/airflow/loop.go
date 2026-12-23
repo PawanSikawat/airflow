@@ -208,7 +208,7 @@ func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 			panic(r)
 		}
 	}()
-	d.addTask(method, g, gateFn, gateOpts, loop, false, false)
+	d.addTask(method, g, gateFn, gateOpts, loop, false, false, false)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -675,7 +675,8 @@ func (d *DagRef) checkLoopReadsLocked() {
 					task.taskID, d.dagID, i+1, input.ref.taskID, producerLoop.group.groupID,
 					input.paramType,
 				))
-			case !outside && sequence && producerLoop != nil:
+			// A mapped task is read through an XComSequence wherever it sits: that is a reduce.
+			case !outside && sequence && producerLoop != nil && !input.ref.mapped:
 				panic(fmt.Sprintf(
 					"airflow.BundleRef.Register: task %q of Dag %q takes parameter %d from task "+
 						"%q, which is in the same loop %q, so it reads one iteration's result; "+
@@ -683,7 +684,7 @@ func (d *DagRef) checkLoopReadsLocked() {
 					task.taskID, d.dagID, i+1, input.ref.taskID, producerLoop.group.groupID,
 					input.ref.resultType,
 				))
-			case !outside && sequence:
+			case !outside && sequence && !input.ref.mapped:
 				panic(fmt.Sprintf(
 					"airflow.BundleRef.Register: task %q of Dag %q takes parameter %d from task "+
 						"%q, which is in no loop, as an airflow.XComSequence; an XComSequence "+

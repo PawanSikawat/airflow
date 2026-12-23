@@ -97,6 +97,51 @@ func entryValueType(t reflect.Type) reflect.Type {
 // tell without naming the type.
 func init() { binding.RegisterEntryTest(isEntryType) }
 
+// Expandable is an [Input] that [Expand] can expand: a *[TaskRef], or what [Literal] returns. Its
+// only method is unexported, so no other type is one.
+type Expandable interface {
+	Input
+	expandable()
+}
+
+func (*TaskRef) expandable() {}
+func (literal) expandable()  {}
+
+// ExpandRef is the input that [Expand] returns: the values that a mapped task runs over, one
+// instance for each. Pass it to [Inputs] of a task that [DagRef.MappedTask] or
+// [TaskGroupRef.MappedTask] adds.
+type ExpandRef struct {
+	src *source
+}
+
+func (*ExpandRef) input() {}
+
+// Expand marks an input of a mapped task as the one that varies: the task runs once for each
+// element of in, as Python's expand() does for one argument. in is a *[TaskRef], whose result is
+// a slice, an array, or a map with string keys, or a [Literal] of one of them.
+//
+//	files := dag.Task(listFiles)
+//	dag.MappedTask(measure, airflow.Inputs(airflow.Literal("raw"), airflow.Expand(files)))
+//
+// An instance gets one element of a slice or array, or one [Entry] of a map, and every other input
+// as it is. The inputs that are not marked Expand are what Python calls partial. With more than
+// one Expand, the task runs over their cross product, and the last one varies fastest. The
+// arguments are ordered by name, so with 11 or more parameters arg10 sorts before arg2 and the
+// cross product varies them in that order; every instance sees the same order, so the instances
+// still cover each combination once.
+//
+// A task whose result is a mapped task's passes it plainly, without Expand, to a parameter of
+// type [XComSequence], which reads the results of every instance.
+func Expand(in Expandable) *ExpandRef {
+	switch in := in.(type) {
+	case *TaskRef:
+		return &ExpandRef{src: &source{kind: sourceRef, ref: in}}
+	case literal:
+		return &ExpandRef{src: &source{kind: sourceLiteral, value: in.value, literal: &in}}
+	}
+	return &ExpandRef{src: nil}
+}
+
 // sourceKind says what a source reads.
 type sourceKind int
 
@@ -120,8 +165,9 @@ type source struct {
 	kind sourceKind
 	// ref is the task that a sourceRef reads.
 	ref *TaskRef
-	// value is the JSON copy of a sourceLiteral.
-	value any
+	// value is the JSON copy of a sourceLiteral, and literal is the Literal it came from.
+	value   any
+	literal *literal
 	// operands is the one operand of a sourceMap, and the parts of a sourceZip or sourceConcat,
 	// in order.
 	operands []*source

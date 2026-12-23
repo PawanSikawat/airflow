@@ -395,6 +395,45 @@ nest. See :ref:`loops-and-mapped-tasks` for when to use a loop.
     A Python Dag can run a ``@task.stub`` task of a loop body in Go. The handler takes ``actx.Loop()`` and an
     ``airflow.XComSequence`` parameter exactly as above, and the Python side declares the loop and its gate.
 
+Mapping a task
+~~~~~~~~~~~~~~
+
+``dag.MappedTask`` adds a task that runs once for each element of an input marked ``airflow.Expand``, as Python's
+``expand()`` does. The inputs that are not marked are the same for every instance, which Python calls ``partial``:
+
+.. code-block:: go
+
+    func listFiles(actx airflow.Context) ([]string, error) { return []string{"a.csv", "b.csv"}, nil }
+
+    func measure(actx airflow.Context, format string, file string) (int, error) { return 0, nil }
+
+    func total(actx airflow.Context, sizes airflow.XComSequence) error { return nil }
+
+    files := dag.Task(listFiles)
+    sizes := dag.MappedTask(measure, airflow.Inputs(airflow.Literal("csv"), airflow.Expand(files)))
+    dag.Task(total, airflow.Inputs(sizes)) // every instance's result, in map index order
+
+``Expand`` takes a task whose result is a slice, an array or a ``map[string]T``, or an ``airflow.Literal`` of one.
+An instance gets one element of a slice, or one ``airflow.Entry[V]`` of a map, whose ``Key`` is a string and whose
+``Value`` is a ``V``. With more than one ``Expand``, the task runs over their cross product and the last one varies
+fastest. A task that takes a mapped task's result without ``Expand`` declares the parameter as
+``airflow.XComSequence``, which reads every instance's result. ``MappedTask`` is on ``*airflow.TaskGroupRef`` too. A
+mapped task is not a setup, a teardown, a condition, a switch or the gate of a loop.
+
+The method panics when the element cannot be assigned to its parameter, when a literal is not a list or a dict, when
+nothing is marked ``Expand``, and when the task has the trigger rule ``airflow.TriggerRuleAlways`` over a task it
+expands.
+
+.. note::
+
+    An instance that returns ``nil`` is an element like any other, read as ``null``, where Python's returns no value.
+    When a struct parameter is filled from an element that is a JSON object, an instance fails, and is retried,
+    if the object leaves out a key the struct reads, unless the field is tagged ``omitempty``. A key matches a field
+    as ``encoding/json`` matches it, ignoring case. An ``Expand`` of a
+    literal map reads its keys in sorted order. With 11 or more parameters, the cross product varies the arguments in
+    the order of their names, so ``arg10`` comes before ``arg2``. Every instance sees the same order, so the
+    instances still cover each combination once.
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -616,7 +655,7 @@ skipped, and Airflow starts no further iteration.
 ``airflow.SetRenderedMapIndex(actx, label)`` labels the task instance in the Airflow UI in place of its map index,
 as Python's ``map_index_template`` does. The server refuses an empty label, and its refusal is the error returned.
 ``TaskSpec.MapIndexTemplate`` is deprecated and has no effect, because nothing renders its Jinja template for a Go
-task.
+task. Any method that adds a task logs a warning for it and drops the value.
 
 ``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function:
 

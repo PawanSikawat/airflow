@@ -939,6 +939,9 @@ func isBindableShape(shape schemaShape, t reflect.Type) bool {
 	}
 }
 
+// CanHoldNil reports whether a value of type t can be nil, so that a null decodes into it.
+func CanHoldNil(t reflect.Type) bool { return isNilableType(t) }
+
 func isNilableType(t reflect.Type) bool {
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:

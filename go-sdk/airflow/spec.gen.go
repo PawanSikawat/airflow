@@ -148,7 +148,8 @@ type TaskSpec struct {
 	IgnoreFirstDependsOnPast bool
 
 	// MapIndexTemplate has no effect, because nothing renders its Jinja template for
-	// a task that Go runs.
+	// a task that Go runs. The task that sets it gets a warning, and the value is
+	// dropped.
 	//
 	// Deprecated: label an instance with SetRenderedMapIndex.
 	MapIndexTemplate string

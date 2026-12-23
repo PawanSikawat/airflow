@@ -214,7 +214,7 @@ var taskShape = authoringShape{
 		},
 		// The field stays in the struct, so that code which sets it keeps compiling.
 		"map_index_template": {
-			doc: "MapIndexTemplate has no effect, because nothing renders its Jinja template for a task that Go runs.\n\nDeprecated: label an instance with SetRenderedMapIndex.",
+			doc: "MapIndexTemplate has no effect, because nothing renders its Jinja template for a task that Go runs. The task that sets it gets a warning, and the value is dropped.\n\nDeprecated: label an instance with SetRenderedMapIndex.",
 		},
 		"task_id": {
 			goType: "string",
