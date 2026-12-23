@@ -378,7 +378,8 @@ The body of a loop ends in exactly one task, its terminal task, whose result is 
 gate runs after it. ``Loop`` closes the group, so add every task of the body, and every edge between them, before
 it. An until function returns ``(airflow.LoopDecision, error)``, or ``(bool, error)`` for a decision with no reason.
 A decision to continue at the last iteration fails the gate without a retry, and an error the function returns
-fails it like any other task.
+fails it like any other task. An until function that returns ``airflow.SkipTask`` ends the gate as skipped, and
+Airflow starts no further iteration.
 
 Without ``airflow.Until``, ``poll.Loop(3)`` runs the group a fixed number of times, with a gate called
 ``__loop_gate``. A task outside the loop runs after its last iteration. One that takes a body task's result through
@@ -600,6 +601,11 @@ list or mapping, or an empty string for a ``[]byte``. A nil slice or map whose t
 or ``MarshalText`` method is not replaced, so that method decides what is stored. A nil ``json.RawMessage``
 stores null.
 A non-nil ``error``, or a panic, fails the task, and retries it if the task has retries.
+
+A task that returns ``airflow.SkipTask``, or an error that wraps it, ends as skipped, as Python's
+``AirflowSkipException`` does. It is not retried and pushes nothing, and the tasks after it follow their trigger
+rules. The function of ``airflow.Until`` is a task too: one that returns ``airflow.SkipTask`` ends its gate as
+skipped, and Airflow starts no further iteration.
 
 ``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function:
 

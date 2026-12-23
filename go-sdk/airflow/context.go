@@ -38,6 +38,11 @@ type (
 	XComSequence = sdk.XComSequence
 )
 
+// SkipTask ends the task instance as skipped when a handler returns it, or an error that wraps it,
+// as Python's AirflowSkipException does: errors.Is(err, airflow.SkipTask). Nothing the handler
+// returned is pushed. It is the same value as [sdk.SkipTask].
+var SkipTask = sdk.SkipTask
+
 // Context is the first parameter of every task handler.
 // It is a context.Context bound to the running task, so actx.Done() fires when the supervisor
 // asks the task to stop, and it exposes what Airflow gives the task: [Context.Logger],

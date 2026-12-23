@@ -88,7 +88,9 @@ func (u untilOption) applyLoop(c *loopConfig) error {
 //
 // An error that fn returns fails the gate like any other task, and the gate retries as its
 // retries allow. A decision to continue at the loop's last iteration fails the gate without a
-// retry, as does a Reason that is not valid UTF-8 or holds a NUL character.
+// retry, as does a Reason that is not valid UTF-8 or holds a NUL character. An fn that returns
+// [SkipTask], or an error that wraps it, ends the gate as skipped, and Airflow starts no further
+// iteration.
 func Until(fn any, opts ...TaskOption) LoopOption { return untilOption{fn: fn, opts: opts} }
 
 // LoopRef is a task loop that [TaskGroupRef.Loop] made of a task group. It is a [Node], so

@@ -19,6 +19,8 @@ package airflow
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -176,4 +178,9 @@ func TestFromContextOnPlainContext(t *testing.T) {
 	got, ok = FromContext(nil)
 	assert.False(t, ok)
 	assert.Equal(t, Context{}, got)
+}
+
+func TestSkipTaskIsTheSdkValue(t *testing.T) {
+	assert.Same(t, sdk.SkipTask, SkipTask)
+	assert.True(t, errors.Is(fmt.Errorf("wrapped: %w", SkipTask), sdk.SkipTask))
 }

@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -1217,4 +1218,67 @@ func TestServeDagFileParseRequestEndToEnd(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Serve did not return after it sent the Dag parsing result")
 	}
+}
+
+func skippedTaskDetails(shouldRetry bool) *genmodels.StartupDetails {
+	details := newStartupDetails("maybe")
+	details.TIContext.ShouldRetry = shouldRetry
+	return details
+}
+
+func TestTaskRunnerSkipsATaskThatReturnsSkipTask(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{"the sentinel", sdk.SkipTask},
+		{"wrapped", fmt.Errorf("nothing to do for %q: %w", "eu", sdk.SkipTask)},
+		{"joined with another error", errors.Join(errors.New("cleanup failed"), sdk.SkipTask)},
+	}
+	for _, tt := range tests {
+		for _, shouldRetry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, should_retry %t", tt.name, shouldRetry), func(t *testing.T) {
+				b := buildBundle(t, func(r testBundle) {
+					r.AddDag("test_dag").AddTaskWithName("maybe",
+						func(contexttest.Context) (int, error) { return 7, tt.err })
+				})
+				// A scripted supervisor with no replies: pushing the 7 would fail the task.
+				comm, sent := newScriptedComm(t)
+
+				result := RunTask(
+					context.Background(), b, skippedTaskDetails(shouldRetry), comm, discardLogger(),
+				)
+
+				ts, ok := result.(genmodels.TaskState)
+				require.True(t, ok, "expected TaskState, got %T", result)
+				assert.Equal(t, genmodels.TaskStateStateSkipped, ts.State)
+				assert.NotNil(t, ts.EndDate)
+				assert.Empty(t, sent(), "a skipped task pushes nothing")
+			})
+		}
+	}
+}
+
+func TestTaskRunnerSkipsATaskWhoseFunctionReturnsOnlyAnError(t *testing.T) {
+	b := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("maybe",
+			func(contexttest.Context) error { return sdk.SkipTask })
+	})
+	comm, _ := newScriptedComm(t)
+
+	result := RunTask(context.Background(), b, skippedTaskDetails(false), comm, discardLogger())
+
+	assertTaskState(t, result, genmodels.TaskStateStateSkipped)
+}
+
+func TestTaskRunnerStillFailsOnAnyOtherError(t *testing.T) {
+	b := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("maybe",
+			func(contexttest.Context) error { return errors.New("skip this task instance, almost") })
+	})
+	comm, _ := newScriptedComm(t)
+
+	result := RunTask(context.Background(), b, skippedTaskDetails(false), comm, discardLogger())
+
+	assertTaskState(t, result, genmodels.TaskStateStateFailed)
 }

@@ -39,8 +39,9 @@ import (
 // It looks up the task in the bundle, creates a CoordinatorClient for SDK
 // calls, executes the task under its execution_timeout, and returns the terminal
 // body to ship as the final response frame:
-// one of genmodels.SucceedTask, TaskState, RetryTask, or DeferTask. A task from airflow.TriggerDagRun
-// is the only one that defers, and RunTask runs it without a Go function. When RunTask cannot
+// one of genmodels.SucceedTask, TaskState, RetryTask, or DeferTask. A task that returns
+// sdk.SkipTask ends as a skipped TaskState. A task from airflow.TriggerDagRun is the only one that
+// defers, and RunTask runs it without a Go function. When RunTask cannot
 // resolve the execution_timeout, finds it has already elapsed, or arg_bindings is invalid, the
 // task fails without running. It also fails without running when the supervisor does not accept
 // the execution_timeout, which the runtime sends after it reads the task's arguments. A task that
@@ -400,10 +401,24 @@ func executeTask(
 	}()
 
 	if err := task.Execute(ctx, logger, args, timeout); err != nil {
+		// A skip is not a failure, so it is decided before should_retry is read.
+		if errors.Is(err, sdk.SkipTask) {
+			return skipTask(ctx, logger, err)
+		}
 		return failTaskWithError(ctx, logger, shouldRetry, err)
 	}
 
 	return succeedTask()
+}
+
+// skipTask logs why a task skips itself and returns the terminal body of a task that ends as
+// skipped.
+func skipTask(ctx context.Context, logger *slog.Logger, err error) genmodels.TaskState {
+	logger.InfoContext(ctx, "Task skipped", "reason", err)
+	return genmodels.TaskState{
+		State:   genmodels.TaskStateStateSkipped,
+		EndDate: genmodels.TimePtr(time.Now().UTC()),
+	}
 }
 
 // failPanickedTask logs the value r that a task panicked with and returns the terminal body of the
