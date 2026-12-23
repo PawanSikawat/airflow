@@ -48,6 +48,10 @@ A job that a task starts in an external system, and that a retry of the task mus
 starting a second one, implements [ResumableJob] and runs through [ExecuteResumable], which stores the job's ID in
 the task state store. A job that implements [FailedJobResumer] is resumed when it failed.
 
+An [ObjectStoragePathRef], built with [ObjectStoragePath], is a location such as s3://aws_default@bucket/key or a
+file on the worker. A task reads and writes it with the methods that take its [Context], and returns it or passes it to
+a task as the ObjectStoragePath that Python writes. This build serves the file and local schemes.
+
 A sensor is a poke function that [DagRef.Sensor] adds to a Dag, or that [Sensor] makes the body of a
 stub task. Its [SensorSpec] holds Python's settings: the mode, the interval, the timeout and what
 to do with a failed poke. A provider sensor is a [BaseSensor] over a [Poker].

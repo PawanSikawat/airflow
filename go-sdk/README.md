@@ -88,14 +88,15 @@ Airflow reads the bundle like any other Dag file: `go_hello` shows up in the UI,
 
 The [Go SDK guide][guide] covers:
 
-| Topic                                                                                         | Guide section                                  |
-| --------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Task inputs, options, order-only dependencies, task groups, branching, triggering another Dag | [Declaring a Dag in Go][declaring-a-dag-in-go] |
-| The `airflow.Context`, the `sdk.Client` and the task state store                              | [Writing tasks][writing-tasks]                 |
-| `ExecuteResumable`, which makes a retry find its external job again                           | [Resumable jobs][resumable-jobs]               |
-| Building a bundle with `airflow-go-pack`, and cross-platform builds                           | [Building a bundle][building-a-bundle]         |
-| Where to deploy a bundle, and the `ExecutableCoordinator` options                             | [Deploying][deploying]                         |
-| What a Dag declared in Go cannot do yet                                                       | [Limitations][limitations]                     |
+| Topic                                                                                            | Guide section                                  |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| Task inputs, options, order-only dependencies, task groups, branching, triggering another Dag    | [Declaring a Dag in Go][declaring-a-dag-in-go] |
+| The `airflow.Context`, the `sdk.Client` and the task state store                                 | [Writing tasks][writing-tasks]                 |
+| `ExecuteResumable`, which makes a retry find its external job again                              | [Resumable jobs][resumable-jobs]               |
+| `airflow.ObjectStoragePath`: reading, writing and copying files, and passing paths between tasks | [Object storage][object-storage]               |
+| Building a bundle with `airflow-go-pack`, and cross-platform builds                              | [Building a bundle][building-a-bundle]         |
+| Where to deploy a bundle, and the `ExecutableCoordinator` options                                | [Deploying][deploying]                         |
+| What a Dag declared in Go cannot do                                                              | [Limitations][limitations]                     |
 
 See [`example/`](./example) for working projects.
 
@@ -103,6 +104,7 @@ See [`example/`](./example) for working projects.
 [declaring-a-dag-in-go]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#declaring-a-dag-in-go
 [writing-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#writing-tasks
 [resumable-jobs]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#resumable-jobs
+[object-storage]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#object-storage
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#deploying
 [limitations]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#limitations
@@ -179,7 +181,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
 | capability: `asset-event-emit` | MAY | ✗ | – | – | runtime does not emit asset events yet |
 | capability: `asset-event-read` | MAY | ✗ | – | – | no task-facing asset-event API yet |
-| capability: `object-store` | MAY | ✗ | – | – | no object-storage API yet |
+| capability: `object-store` | MAY | ✗ | – | – | ObjectStoragePath serves the file and local schemes only; no other storage backend |
 | capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
 | **TaskInstance states** |  |  |  |  |  |
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |

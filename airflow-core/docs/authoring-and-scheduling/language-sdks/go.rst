@@ -727,6 +727,10 @@ Either way, an argument filled from another task, as ``extract()`` above, arrive
 argument the call leaves at its default needs no Go parameter, so adding a defaulted parameter to a stub does
 not break the handler. An argument that cannot fill its Go type fails the task before the handler runs.
 
+A path that a Python task returned as an ``ObjectStoragePath`` fills a parameter of type
+``*airflow.ObjectStoragePathRef`` whole, including when it is the only parameter after the Context. See
+:ref:`go-sdk/object-storage`.
+
 .. note::
 
   A dependency drawn with ``>>`` in the Python Dag orders the tasks and passes nothing. To read a value the
@@ -1255,16 +1259,17 @@ cases: a path with no scheme, and an empty connection ID. Only the envelope has 
 .. note::
 
     A path reads as Python's does. The scheme is lower-cased and the container is not, ``%`` is not decoded, and empty
-    segments and ``.`` and ``..`` stay in the key as written. The slashes at the start of a key stay in the text of
-    the path, so ``s3://bucket//x`` is not ``s3://bucket/x``, and ``Key`` leaves them out, as Python's ``key`` does.
-    The slashes at the end of a key are dropped for ``s3://``, ``s3a://``, ``memory://``, ``file://`` and
-    ``local://`` and kept for the other schemes, as in the Python that Airflow installs: ``s3://bucket/dir/`` is
-    ``s3://bucket/dir``, and ``gs://bucket/dir/`` is not changed. A path with a connection is written from the path of
-    its file system, as Python writes it, so ``gs://conn@bucket/dir/`` is ``gs://conn@bucket/dir`` although ``Key``
-    still ends with the slash, and a path in memory is ``memory://conn@/bucket/key``. For ``http://`` Python writes
-    ``http://conn@http://host/path``, which it cannot read back, and the SDK writes ``http://conn@host/path``.
-    ``Join`` keeps ``..`` too, because an object key is not a file tree. On a file path ``..`` still reaches the
-    parent directory, and the task author owns that.
+    segments and ``.`` and ``..`` stay in the key as written, except in a path with no scheme (see the next note). The
+    slashes at the start of the key of a store path stay in the text of the path, so ``s3://bucket//x`` is not
+    ``s3://bucket/x``, and ``Key`` leaves them out, as Python's ``key`` does. A ``file://`` or ``local://`` URL keeps
+    none: ``file:////tmp/x`` is ``file:///tmp/x``. The slashes at the end of a key are dropped for ``s3://``,
+    ``s3a://``, ``memory://``, ``file://`` and ``local://`` and kept for the other schemes, as in the Python that
+    Airflow installs: ``s3://bucket/dir/`` is ``s3://bucket/dir``, and ``gs://bucket/dir/`` is not changed. A path
+    with a connection is written from the path of its file system, as Python writes it, so ``gs://conn@bucket/dir/``
+    is ``gs://conn@bucket/dir`` although ``Key`` still ends with the slash, and a path in memory is
+    ``memory://conn@/bucket/key``. For ``http://`` Python writes ``http://conn@http://host/path``, which it cannot
+    read back, and the SDK writes ``http://conn@host/path``. ``Join`` keeps ``..`` too, because an object key is not a
+    file tree. On a file path ``..`` still reaches the parent directory, and the task author owns that.
 
     A part that starts with a slash adds an empty segment, as in Python, except on ``abfss://`` and ``memory://``,
     where it replaces the path, as in Python: ``abfss://b/dir`` joined with ``/x`` is ``abfss://b/x``, and
@@ -1283,7 +1288,8 @@ cases: a path with no scheme, and an empty connection ID. Only the envelope has 
     ``Path("/tmp/x") / "/x"`` is ``/x``. ``Join`` on a file path only appends, so a part that starts with a slash does
     not replace the path. A path with no scheme drops its empty and ``.`` segments, keeps ``..`` and keeps two slashes
     at its start, as pathlib does, while a ``file://`` or ``local://`` URL keeps every segment as written, as Python
-    does. A ``?`` or a ``#`` in a file path is part of its name, as in Python, where the URL of a store refuses both.
+    does, except that the slashes after the first at its start are dropped: ``file:////x`` is ``file:///x``. A ``?``
+    or a ``#`` in a file path is part of its name, as in Python, where the URL of a store refuses both.
 
 .. note::
 
@@ -1328,31 +1334,35 @@ context of each call to the storage and stops a transfer when the task is stoppe
 work on one path. ``List`` yields the direct children as paths on the same connection, never the directory itself. A
 child whose name cannot be part of a path, which is a tab, a carriage return or a line feed, and on a store a ``?`` or
 a ``#``, ends the list with an error that names the child, after the children before it.
-``OpenWrite`` and ``WriteBytes`` commit the object when the writer is closed, so a write that fails, or that a
-stopped task interrupts, leaves the object as it was. The writers are not buffered: wrap one in a ``bufio.Writer`` for
-many small writes, and check the error of its ``Flush``, because a ``bufio.Writer`` that holds data back, or whose
-error the caller drops, can let a task succeed with a partial object. A writer that failed keeps returning the error
-of the write, and ``Close`` discards the write and returns that error too, so a body that dropped the error of a write
-still sees it from ``Close``. A body that gives up on the writer after it caught the error of a write closes it and
-ignores the error of that close. A second ``Close`` does nothing. A missing object is an error that wraps
-``fs.ErrNotExist``, and ``Mkdir`` of one that exists, without ``existOK``, wraps ``fs.ErrExist``. A file path below a
-file, such as ``/tmp/file/x``, is answered by the disk with ``ENOTDIR``, as Python raises ``NotADirectoryError``, and
-the error does not wrap ``fs.ErrNotExist``. ``Exists`` is false for it, and for any other failure of the disk to look
-the path up, such as a path that the task may not look up, one that loops through symbolic links, a name that is too
-long or an I/O error, as Python's ``exists`` is, so an I/O error reads as false. ``Stat`` and the reads say why.
+``OpenWrite`` and ``WriteBytes`` commit the object when the writer is closed, so a write that fails, or that a stopped
+task interrupts, leaves the object as it was, except for a target that is not a regular file (see the note below). The
+writers are not buffered: wrap one in a ``bufio.Writer`` for many small writes, and check the error of its ``Flush``,
+because a ``bufio.Writer`` that holds data back, or whose error the caller drops, can let a task succeed with a
+partial object. A writer that failed keeps returning the error of the write, and ``Close`` discards the write and
+returns that error too, so a body that dropped the error of a write still sees it from ``Close``. A body that gives up
+on the writer after it caught the error of a write closes it and ignores the error of that close. A second ``Close``
+does nothing. A missing object is an error that wraps ``fs.ErrNotExist``, and ``Mkdir`` of one that exists, without
+``existOK``, wraps ``fs.ErrExist``. A file path below a file, such as ``/tmp/file/x``, is answered by the disk with
+``ENOTDIR``, as Python raises ``NotADirectoryError``, and the error does not wrap ``fs.ErrNotExist``. ``Exists`` is
+false for it, and for any other failure of the disk to look the path up, such as a path that the task may not look up,
+one that loops through symbolic links, a name that is too long or an I/O error, as Python's ``exists`` is, so an I/O
+error reads as false. ``Stat`` and the reads say why.
 
 ``CopyTo`` and ``MoveTo`` take the path of the copy, not a directory to copy into. When both paths have the same
-backend and the same connection, which ``file://`` and ``local://`` do, the backend copies or moves the object
-itself. Otherwise the bytes are streamed through the task in 1 MiB chunks, and a move deletes the source only after
-the destination is committed, so a failure keeps it. A copy that fails or is stopped commits nothing. A directory is
-not copied or moved: the ``file`` backend refuses it, and a store gives its own error. No connection and an empty
-connection ID are one connection for this, as for the backend, which is given ``""`` for both.
+backend and the same connection, which ``file://`` and ``local://`` do, the backend copies or moves the object itself.
+Otherwise the bytes are streamed through the task in 1 MiB chunks, and a move deletes the source only after the
+destination is committed, so a failure keeps it. A copy that fails or is stopped commits nothing, except onto a target
+that is not a regular file. A directory is not copied or moved: the ``file`` backend refuses it, and a store gives its
+own error. No connection and an empty connection ID are one connection for this, as for the backend, which is given
+``""`` for both.
 
 A copy or a move of an object onto itself fails and changes nothing, unless the source is not there, which is the
-error of a missing object, as in Python. In Python a copy there raises ``SameFileError``, while a move on the disk does
-nothing for the same path or a hard link and replaces a symbolic link with the moved file, and a move between paths
-that Python counts as two stores, such as a path with no scheme and a ``file://`` URL, or two connections, raises
-``SameFileError`` too; this SDK refuses both, so that no move can lose the file. The two paths are one object when they
+error of a missing object, as in Python. In Python a copy there raises ``SameFileError``, except between two paths with
+no scheme under different connections, which it copies onto themselves. A move on the disk does nothing for the same
+path or a hard link and replaces a symbolic link with the moved file. It raises ``SameFileError`` between a path with
+no scheme and a ``file://`` URL, and between two ``file://`` URLs with different connections. Between two paths with no
+scheme under different connections it succeeds and deletes the file. This SDK refuses all of these, so that no move
+can lose the file. The two paths are one object when they
 are the same path under one connection, when they are two names of one file, such as a link, and, for a backend that
 gives every connection the same objects, as the ``file`` backend does, when they are the same path under any two
 connections. A backend that gives each connection its own storage has two objects there, and the bytes are streamed
@@ -1407,15 +1417,17 @@ A read with no type, such as ``GetXCom`` or a parameter of type ``any``, returns
 .. note::
 
     Keep a path in a struct field, a map or a slice as a ``*airflow.ObjectStoragePathRef``. A path held by value is
-    written by ``encoding/json`` as ``{}``, with no error, because ``MarshalJSON`` has a pointer receiver and
-    ``encoding/json`` calls such a method only for a value it can take the address of. So the Dag refuses it when it
-    is built: ``DagRef.Task``, ``DagRef.Sensor``, ``airflow.TaskHandler`` and ``airflow.Sensor`` panic for a task
-    whose result type is or holds an ``airflow.ObjectStoragePathRef`` by value, at any depth, and ``airflow.Literal``
-    fails for a value that holds one. The check looks where ``encoding/json`` looks: it goes into the exported fields
-    and into an embedded unexported struct, and it skips a field tagged ``json:"-"`` and a type that has its own
-    ``MarshalJSON`` or ``MarshalText``. The error says to use ``*airflow.ObjectStoragePathRef``. A path inside an
-    ``any`` cannot be checked before it is written, so keep to the pointer there too. A parameter may be a path by
-    value, which only decodes.
+    written by ``encoding/json`` as ``{}``, with no error, wherever it cannot take the address of the value, because
+    ``MarshalJSON`` has a pointer receiver. So the Dag refuses a path by value anywhere, in a slice too, when it is
+    built: ``DagRef.Task``, ``DagRef.Sensor``, ``airflow.TaskHandler`` and ``airflow.Sensor`` panic for a task or an
+    operator, a ``BaseSensor`` included, whose result type is or holds an ``airflow.ObjectStoragePathRef`` by value,
+    at any depth, and ``airflow.Literal`` fails for a value that holds one. The check looks where ``encoding/json``
+    looks: it goes into the exported fields and into an embedded unexported struct, and it skips a field tagged
+    ``json:"-"`` and a type that ``encoding/json`` writes with its own ``MarshalJSON`` or ``MarshalText``, which for a
+    method with a pointer receiver is a value behind a pointer or in a slice, and not the value that is returned or
+    one in a struct field or a map. The error says to use ``*airflow.ObjectStoragePathRef``. A path inside an ``any``
+    cannot be checked before it is written, so keep to the pointer there too. A parameter may be a path by value,
+    which only decodes.
 
 .. note::
 
@@ -1490,6 +1502,10 @@ applies to a value read with ``TaskStateStore().Get`` and to the values in ``act
   ``json.Unmarshal``. A task input from ``airflow.Inputs`` or a TaskFlow argument is already decoded into its
   parameter type. In a parameter of type ``any``, ``map[string]any`` or ``[]any``, every number is a ``float64``,
   integers included.
+
+A Python ``ObjectStoragePath`` is stored as a ``dict`` with the keys ``__classname__``, ``__version__`` and
+``__data__``. A task that reads it with no type gets that ``map[string]any``, and a parameter of type
+``*airflow.ObjectStoragePathRef`` gets the path. See :ref:`go-sdk/object-storage`.
 
 .. _go-sdk/build:
 
