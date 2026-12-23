@@ -39,6 +39,7 @@ import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TIRunContext
 import org.apache.airflow.sdk.execution.comm.TaskInstance
 import org.apache.airflow.sdk.execution.comm.TaskState
+import org.apache.airflow.sdk.internal.TaskArgs
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -371,6 +372,38 @@ class TaskTest {
       Assertions.assertInstanceOf(TaskState::class.java, result, failure.javaClass.simpleName)
       Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state, failure.javaClass.simpleName)
       Assertions.assertFalse("trigger_run_id" in transport.xComs.map { it.first }, failure.javaClass.simpleName)
+    }
+  }
+
+  @Test
+  @DisplayName("Should fail a task without a retry when a binding cannot be bound, though Airflow allows retries")
+  fun shouldFailWithoutRetryWhenBindingCannotBeBound() {
+    for (binding in listOf(mapOf("kind" to "mystery", "name" to "x"), mapOf("kind" to "param", "name" to "x"))) {
+      val details = startupDetails(taskId = "binds")
+      details.tiContext?.shouldRetry = true
+      details.tiContext?.argBindings = listOf(binding)
+      BindsOneArgument.ran = false
+
+      val result = runTask(bundleWith("binds", BindsOneArgument::class.java), details, Client(details, RecordingTransport()))
+
+      Assertions.assertInstanceOf(TaskState::class.java, result, "$binding")
+      Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state, "$binding")
+      Assertions.assertFalse(BindsOneArgument.ran, "$binding")
+    }
+  }
+
+  /** The shape the annotation processor generates for a task handler with one data parameter. */
+  class BindsOneArgument : Task {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ) {
+      TaskArgs.of(context, client, 1).get(0, String::class.java)
+      ran = true
+    }
+
+    companion object {
+      var ran = false
     }
   }
 

@@ -30,13 +30,16 @@ import kotlinx.coroutines.runBlocking
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
+import org.apache.airflow.sdk.LazyXComSequence
 import org.apache.airflow.sdk.LiteralArg
 import org.apache.airflow.sdk.MissingXComException
 import org.apache.airflow.sdk.TaskInput
 import org.apache.airflow.sdk.TaskRef
+import org.apache.airflow.sdk.XComSequence
 import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.Logger
 import java.lang.reflect.Field
+import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Type
 
 /**
@@ -170,7 +173,52 @@ object ArgValues {
     client: Client,
     binding: ArgBinding,
     type: Type,
-  ): Any? = decode(client.resolveBinding(binding), type)
+  ): Any? = resolve(client, binding, type)
+
+  /**
+   * Resolves [binding] into [type]. A sequence is not read here: a parameter
+   * that declares an `XComSequence` gets a lazy one over the binding's task, and
+   * a parameter that does not is refused by [Client.resolveBinding].
+   */
+  private fun resolve(
+    client: Client,
+    binding: ArgBinding,
+    type: Type,
+  ): Any? =
+    if (binding is ArgBinding.Sequence && rawClassOf(type) == XComSequence::class.java) {
+      sequenceOf(client, binding.taskId, type)
+    } else {
+      decode(client.resolveBinding(binding), type)
+    }
+
+  /**
+   * Every value of task [taskId] this run can read, fetched as it is read, with
+   * each decoded into the element type of [type], an `XComSequence<E>`.
+   */
+  internal fun sequenceOf(
+    client: Client,
+    taskId: String,
+    type: Type,
+  ): XComSequence<Any?> {
+    val ti = client.details.ti
+    val element = (type as? ParameterizedType)?.actualTypeArguments?.firstOrNull() ?: Any::class.java
+    return LazyXComSequence(
+      client.impl,
+      ti.dagId,
+      ti.runId,
+      taskId,
+      Client.XCOM_RETURN_KEY,
+      previousIteration = false,
+      elementType = element,
+    )
+  }
+
+  private fun rawClassOf(type: Type): Class<*>? =
+    when (type) {
+      is Class<*> -> type
+      is ParameterizedType -> type.rawType as? Class<*>
+      else -> null
+    }
 
   /**
    * Reports a Dag that wired more inputs than a [TaskInput] can take. A
@@ -283,6 +331,10 @@ object ArgValues {
   ): MissingXComException =
     when (binding) {
       is ArgBinding.XCom -> MissingXComException(binding.taskId, target)
+      // A sequence always has a value, an empty one at worst, and a param or kwargs binding never gets this far.
+      is ArgBinding.Sequence -> MissingXComException(binding.taskId, target)
+      is ArgBinding.Param ->
+        MissingXComException("Task parameter '$target' of task '$taskId' has no value: its binding arrived unresolved.")
       is ArgBinding.Literal ->
         MissingXComException(
           "Task parameter '$target' of task '$taskId' is bound to a null literal, but has a primitive " +
@@ -302,7 +354,7 @@ object ArgValues {
     binding: ArgBinding,
     field: Field,
   ): Any? {
-    if (!field.type.isPrimitive) return decode(client.resolveBinding(binding), field.genericType)
+    if (!field.type.isPrimitive) return resolve(client, binding, field.genericType)
     // The msgpack decoder yields boxed values, so a primitive field decodes
     // into its wrapper and unboxes on assignment.
     return decode(client.resolveBinding(binding), field.type.kotlin.javaObjectType)

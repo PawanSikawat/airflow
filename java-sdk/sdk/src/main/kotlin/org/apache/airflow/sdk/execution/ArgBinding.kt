@@ -24,10 +24,11 @@ package org.apache.airflow.sdk.execution
  * Python Dag file, delivered via `TIRunContext.arg_bindings`.
  *
  * The supervisor schema models this as a `kind`-discriminated union
- * (`XComArgBinding` / `LiteralArgBinding`), which jsonSchema2Pojo cannot
- * express as a typed field — the generated `TIRunContext.argBindings` is a
- * plain `Object` holding the msgpack-decoded list of maps — so this hand-
- * written decoder materializes the typed view.
+ * (`XComArgBinding`, `LiteralArgBinding`, `XComSequenceArgBinding`,
+ * `ParamArgBinding`, `KwargsArgBinding`), which jsonSchema2Pojo cannot express
+ * as a typed field — the generated `TIRunContext.argBindings` is a plain
+ * `Object` holding the msgpack-decoded list of maps — so this hand-written
+ * decoder materializes the typed view.
  */
 internal sealed class ArgBinding {
   abstract val name: String
@@ -39,11 +40,16 @@ internal sealed class ArgBinding {
   open val fromDefault: Boolean
     get() = false
 
+  /** The return value of [taskId]. */
   internal data class XCom(
     override val name: String,
     val taskId: String,
-    val mapIndex: Int,
-    val elementIndex: Int?,
+  ) : ArgBinding()
+
+  /** Every value [taskId] stored: the results of a mapped task, or each iteration of a loop task read from outside its loop. */
+  internal data class Sequence(
+    override val name: String,
+    val taskId: String,
   ) : ArgBinding()
 
   internal data class Literal(
@@ -51,16 +57,63 @@ internal sealed class ArgBinding {
     val value: Any?,
     override val fromDefault: Boolean = false,
   ) : ArgBinding()
+
+  /**
+   * An argument that differs per map index: the form core stores for a mapped
+   * task, which Airflow resolves into a [Literal] or a [Sequence] before a stub
+   * handler starts. One that reaches a handler unresolved cannot be bound.
+   */
+  internal data class Param(
+    override val name: String,
+  ) : ArgBinding()
+
+  internal companion object {
+    const val KWARGS_NAME = "**"
+  }
 }
+
+/** [TaskRunner] fails the task without a retry when a binding cannot be bound: a retry would read the same binding. */
+internal class UnsupportedArgBindingException(
+  message: String,
+) : NonRetryableException(message)
+
+// Every field a binding can carry in this version of the supervisor schema, whatever its kind.
+private val KNOWN_FIELDS =
+  setOf(
+    "name",
+    "kind",
+    "value",
+    "value_schema",
+    "from_default",
+    "task_id",
+    "apply_map",
+    "kwarg",
+    "fallback",
+    "spread",
+    "default",
+    "group_arg",
+  )
+
+private fun cannotBind(
+  name: String,
+  what: String,
+): UnsupportedArgBindingException =
+  UnsupportedArgBindingException(
+    "Task argument \"$name\" has $what, which this version of java-sdk cannot bind; " +
+      "upgrade it to match this Airflow release",
+  )
 
 /**
  * Decodes the raw `TIRunContext.argBindings` payload into a list of bindings
  * preserving the stub signature's parameter order — flat task parameters
  * bind by that position, input-bundle fields by [ArgBinding.name].
  *
- * @throws IllegalStateException on a malformed payload, an unsupported
- *    binding kind, or a duplicate argument name; the task cannot bind its
- *    arguments correctly, so it must fail rather than run with wrong inputs.
+ * @throws UnsupportedArgBindingException on a binding kind, or a field, that
+ *    this SDK cannot honour. It fails the task without a retry, since the
+ *    binding is the same on every try.
+ * @throws IllegalStateException on a malformed payload or a duplicate argument
+ *    name; the task cannot bind its arguments correctly, so it must fail
+ *    rather than run with wrong inputs.
  */
 internal fun decodeArgBindings(raw: Any?): List<ArgBinding> {
   if (raw == null) return emptyList()
@@ -68,9 +121,13 @@ internal fun decodeArgBindings(raw: Any?): List<ArgBinding> {
   val seen = mutableSetOf<String>()
   return raw.map { entry ->
     check(entry is Map<*, *>) { "arg_bindings entry is not a map: $entry" }
-    val name = checkNotNull(entry["name"] as? String) { "arg_bindings entry has no name: $entry" }
+    val kind = entry["kind"]
+    // A kwargs binding is the one kind with no name.
+    val name = (entry["name"] as? String) ?: if (kind == "kwargs") ArgBinding.KWARGS_NAME else null
+    checkNotNull(name) { "arg_bindings entry has no name: $entry" }
     check(seen.add(name)) { "arg_bindings entries have duplicate name: '$name'" }
-    when (val kind = entry["kind"]) {
+    rejectUnbindableFields(name, entry)
+    when (kind) {
       "literal" ->
         ArgBinding.Literal(
           name = name,
@@ -81,10 +138,30 @@ internal fun decodeArgBindings(raw: Any?): List<ArgBinding> {
         ArgBinding.XCom(
           name = name,
           taskId = checkNotNull(entry["task_id"] as? String) { "xcom arg binding '$name' has no task_id" },
-          mapIndex = (entry["map_index"] as? Number)?.toInt() ?: -1,
-          elementIndex = (entry["element_index"] as? Number)?.toInt(),
         )
-      else -> error("Unsupported arg binding kind '$kind' for argument '$name'")
+      "sequence" ->
+        ArgBinding.Sequence(
+          name = name,
+          taskId = checkNotNull(entry["task_id"] as? String) { "sequence arg binding '$name' has no task_id" },
+        )
+      "param" -> ArgBinding.Param(name)
+      else -> throw cannotBind(name, "binding kind \"$kind\"")
     }
+  }
+}
+
+private fun rejectUnbindableFields(
+  name: String,
+  entry: Map<*, *>,
+) {
+  entry.keys.firstOrNull { it !in KNOWN_FIELDS }?.let { throw cannotBind(name, "the field \"$it\"") }
+  if (entry["kwarg"] != null) throw cannotBind(name, "the field \"kwarg\"")
+  if (entry["spread"] == true) throw cannotBind(name, "the field \"spread\"")
+  if ("fallback" in entry) throw cannotBind(name, "the field \"fallback\"")
+  // A stub handler has no Map callables of its own: the Python Dag's stay in Python.
+  if (entry["apply_map"] == true) {
+    throw UnsupportedArgBindingException(
+      "Task argument \"$name\" asks the runtime to apply Map callables, but a task handler has none",
+    )
   }
 }

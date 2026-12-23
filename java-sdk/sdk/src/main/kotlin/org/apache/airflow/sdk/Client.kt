@@ -21,6 +21,7 @@ package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.Client
+import org.apache.airflow.sdk.execution.UnsupportedArgBindingException
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.decodeArgBindings
 import org.apache.airflow.sdk.internal.ArgValues
@@ -283,34 +284,24 @@ class Client internal constructor(
   }
 
   // A literal binding carries the inline value from the Dag file; an XCom
-  // binding pulls the bound upstream task's return-value XCom, honouring the
-  // bound map index and element index.
+  // binding pulls the bound upstream task's return-value XCom. A sequence is
+  // read lazily by a parameter that declares an XComSequence, never here, and a
+  // param or kwargs binding is the stored form that Airflow resolves first.
   internal fun resolveBinding(binding: ArgBinding): Any? =
     when (binding) {
       is ArgBinding.Literal -> binding.value
-      is ArgBinding.XCom -> {
-        val value = getXCom(taskId = binding.taskId, mapIndex = binding.mapIndex.takeIf { it >= 0 })
-        binding.elementIndex?.let { elementOf(value, it, binding) } ?: value
-      }
+      is ArgBinding.XCom -> getXCom(taskId = binding.taskId)
+      is ArgBinding.Sequence ->
+        throw UnsupportedArgBindingException(
+          "Task argument \"${binding.name}\" is every result of task \"${binding.taskId}\", " +
+            "so its parameter must be an XComSequence<E>",
+        )
+      is ArgBinding.Param ->
+        throw UnsupportedArgBindingException(
+          "Task argument \"${binding.name}\" arrived unresolved, but Airflow resolves a mapped instance's " +
+            "arguments before it starts a stub task, so this Airflow and this SDK disagree about who resolves them",
+        )
     }
-
-  /**
-   * Reads the element a binding indexes out of an upstream's list XCom. An
-   * upstream that pushed nothing resolves to null like any other unpushed
-   * binding, so whether a parameter can be null stays the parameter's own
-   * question rather than the call site's.
-   */
-  private fun elementOf(
-    value: Any?,
-    index: Int,
-    binding: ArgBinding.XCom,
-  ): Any? {
-    if (value == null) return null
-    val bound = "Argument '${binding.name}' binds element $index of task '${binding.taskId}'"
-    check(value is List<*>) { "$bound, but its XCom is not a list" }
-    check(index in value.indices) { "$bound, but its XCom holds only ${value.size} element(s)" }
-    return value[index]
-  }
 }
 
 /**
