@@ -58,7 +58,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from airflow.sdk import dag, task
+from airflow.sdk import dag, task, task_group
 
 
 @task()
@@ -115,6 +115,28 @@ def concurrent_xcom_dag():
 
 
 concurrent_xcom_dag()
+
+
+@task.stub(queue="golang")
+def improve(): ...
+
+
+@task.stub(queue="golang")
+def evaluate(estimate): ...
+
+
+@task_group
+def refine():
+    return evaluate(improve())
+
+
+@dag(dag_id="go_loop_stub")
+def go_loop_stub():
+    """Repeat stub tasks that run Go handlers, which read their iteration from ``actx.Loop()``."""
+    refine.loop(max_iterations=3)
+
+
+go_loop_stub()
 
 
 @task.stub(queue="golang")

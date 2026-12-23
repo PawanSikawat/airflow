@@ -160,7 +160,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 | mapped stubs excluded |
 | capability: `mapped-tasks` | MAY | ✗ | – | – | Airflow does not bind arguments to mapped stubs yet |
-| capability: `task-loops` | MAY | ✗ | – | – |  |
+| capability: `task-loops` | MAY | ✓ | 3.5.0 | 1.1.0 | actx.Loop() in a task handler |
 | capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |

@@ -26,6 +26,7 @@ import (
 
 	"github.com/apache/airflow/go-sdk/airflow"
 	"github.com/apache/airflow/go-sdk/example/bundle/concurrentxcom"
+	"github.com/apache/airflow/go-sdk/example/bundle/loopstub"
 	"github.com/apache/airflow/go-sdk/example/bundle/taskflowbinding"
 	"github.com/apache/airflow/go-sdk/example/bundle/taskstate"
 	"github.com/apache/airflow/go-sdk/example/bundle/variablewrite"
@@ -46,6 +47,9 @@ func main() {
 			"pull_xcoms_concurrently",
 			concurrentxcom.PullXComsConcurrently,
 		),
+
+		airflow.TaskHandler("go_loop_stub", "refine.improve", loopstub.Improve),
+		airflow.TaskHandler("go_loop_stub", "refine.evaluate", loopstub.Evaluate),
 
 		airflow.TaskHandler("taskflow_binding_dag", "make_config", taskflowbinding.MakeConfig),
 		airflow.TaskHandler("taskflow_binding_dag", "make_numbers", taskflowbinding.MakeNumbers),

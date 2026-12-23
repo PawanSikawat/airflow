@@ -388,6 +388,11 @@ after the loop without passing data, call ``Before`` on the ``*airflow.LoopRef``
 that only orders cannot leave a task of the body. Loops do not nest. See :ref:`loops-and-mapped-tasks` for when to
 use a loop.
 
+.. note::
+
+    A Python Dag can run a ``@task.stub`` task of a loop body in Go. The handler takes ``actx.Loop()`` and an
+    ``airflow.XComSequence`` parameter exactly as above, and the Python side declares the loop and its gate.
+
 Triggering another Dag
 ~~~~~~~~~~~~~~~~~~~~~~
 

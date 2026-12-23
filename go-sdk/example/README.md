@@ -119,6 +119,7 @@ The Python Dags in `go-sdk/dags/go_examples.py` declare stub tasks, and `bundle/
 | `simple_dag`           | Python and Go tasks in one Dag, TaskFlow arguments, Connections, and a retry   |
 | `taskflow_binding_dag` | Each way a stub task's arguments bind to a Go handler: by position and by name |
 | `concurrent_xcom_dag`  | Reading XComs from goroutines                                                  |
+| `go_loop_stub`         | Stub tasks in a task loop body, reading their iteration with `actx.Loop()`     |
 | `variable_write_dag`   | Writing and deleting Variables                                                 |
 | `task_state_dag`       | The task state store                                                           |
 

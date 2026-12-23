@@ -319,3 +319,49 @@ func TestRunTaskBindsAnXComSequenceParameter(t *testing.T) {
 		"key":     "return_value",
 	}}, sent())
 }
+
+// A task handler that a Python Dag's @task.stub task runs is the same task function as a Dag
+// definition's, so a stub in a loop body reads its iteration and, from outside the loop, every
+// iteration of a body task through the sequence binding that Airflow sends for that read.
+func TestAStubTaskHandlerInALoopReadsItsIterationAndTheLoopsResults(t *testing.T) {
+	var previous float64
+	var iterations int
+	b := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("refine.improve",
+			func(actx contexttest.Context, history sdk.XComSequence) error {
+				loop, err := actx.Loop()
+				if err != nil {
+					return err
+				}
+				if err := loop.UnmarshalPrevious(&previous); err != nil {
+					return err
+				}
+				iterations, err = history.Len()
+				return err
+			})
+	})
+	details := newStartupDetails("refine.improve", genmodels.TaskArgBinding(map[string]any{
+		"kind": "sequence", "name": "history", "task_id": "refine.evaluate",
+	}))
+	details.TIContext.Loop = &genmodels.LoopContext{
+		Index: 3, MaxIterations: 10, TerminalTaskID: "refine.evaluate",
+	}
+	comm, sent := newScriptedComm(t,
+		okReply(map[string]any{"type": "XComResult", "key": "return_value", "value": 1.5}),
+		okReply(map[string]any{"type": "XComCountResponse", "len": 2}))
+
+	assertSucceedTask(t, RunTask(context.Background(), b, details, comm, discardLogger()))
+
+	assert.Equal(t, 1.5, previous)
+	assert.Equal(t, 2, iterations)
+	assert.Equal(t, []map[string]any{
+		{
+			"type": "GetXCom", "dag_id": "test_dag", "run_id": "run1",
+			"task_id": "refine.evaluate", "key": "return_value", "previous_iteration": true,
+		},
+		{
+			"type": "GetXComCount", "dag_id": "test_dag", "run_id": "run1",
+			"task_id": "refine.evaluate", "key": "return_value",
+		},
+	}, sent())
+}
