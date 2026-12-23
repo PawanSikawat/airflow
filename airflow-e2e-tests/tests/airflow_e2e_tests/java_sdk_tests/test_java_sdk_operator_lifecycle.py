@@ -58,21 +58,32 @@ def _run(client: AirflowClient, dag_id: str) -> tuple[str, str, dict[str, dict]]
     return run_id, state, {ti["task_id"]: ti for ti in tis}
 
 
-def _steps(client: AirflowClient, dag_id: str, run_id: str, task_id: str, try_number: int = 1) -> list[str]:
+def _steps(
+    client: AirflowClient,
+    dag_id: str,
+    run_id: str,
+    task_id: str,
+    try_number: int = 1,
+    missing_ok: bool = False,
+) -> list[str]:
     """The lifecycle steps that a try logged, in order, from the structured records of the log."""
-    records = client.get_task_log_records(dag_id, run_id, task_id, try_number=try_number)
+    records = client.get_task_log_records(
+        dag_id, run_id, task_id, try_number=try_number, missing_ok=missing_ok
+    )
     return [record["step"] for record in records if record.get("event") == "Operator step"]
 
 
-def _on_kill_records(client: AirflowClient, dag_id: str, run_id: str, task_id: str) -> list[dict]:
+def _on_kill_records(
+    client: AirflowClient, dag_id: str, run_id: str, task_id: str, missing_ok: bool = False
+) -> list[dict]:
     """The records that ``onKill`` wrote, which say what it saw; the runner never logs this text."""
-    records = client.get_task_log_records(dag_id, run_id, task_id)
+    records = client.get_task_log_records(dag_id, run_id, task_id, missing_ok=missing_ok)
     return [record for record in records if str(record.get("event", "")).startswith("OnKill saw ")]
 
 
 def _wait_for_on_kill(client: AirflowClient, dag_id: str, run_id: str) -> list[dict]:
     deadline = time.monotonic() + _LOG_TIMEOUT
-    while not (records := _on_kill_records(client, dag_id, run_id, "waiter")):
+    while not (records := _on_kill_records(client, dag_id, run_id, "waiter", missing_ok=True)):
         assert time.monotonic() < deadline, "onKill did not run"
         time.sleep(3)
     return records
@@ -81,7 +92,7 @@ def _wait_for_on_kill(client: AirflowClient, dag_id: str, run_id: str) -> list[d
 def _wait_for_step(client: AirflowClient, dag_id: str, run_id: str, task_id: str, step: str) -> None:
     """Wait until the try has logged *step*, so that a stop is sent after the JVM took its steps up to it."""
     deadline = time.monotonic() + _LOG_TIMEOUT
-    while step not in _steps(client, dag_id, run_id, task_id):
+    while step not in _steps(client, dag_id, run_id, task_id, missing_ok=True):
         assert time.monotonic() < deadline, f"the task never logged the {step} step"
         time.sleep(2)
 
