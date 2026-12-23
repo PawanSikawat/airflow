@@ -254,6 +254,11 @@ func (r *operatorRun[A, R]) Execute(ctx context.Context, logger *slog.Logger) (a
 	if r.task.resultType == nil {
 		return bundle.NoResult, nil
 	}
+	// A sensor that is done with a nil value pushes nothing, as Python's PokeReturnValue with None
+	// does. An operator that is not a sensor still pushes a typed nil.
+	if sensor, ok := r.op.(bundle.SensorValue); ok && !sensor.DoneWithValue() {
+		return bundle.NoResult, nil
+	}
 	return result, nil
 }
 

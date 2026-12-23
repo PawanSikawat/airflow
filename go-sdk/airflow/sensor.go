@@ -18,6 +18,7 @@
 package airflow
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"time"
@@ -169,3 +170,62 @@ func newSensorFunction(
 	}
 	return wrap(poke)
 }
+
+// Poker is what a provider sensor writes in place of Execute: one poke. It has the form of the
+// poke function that [DagRef.Sensor] takes, with the operator's arguments in place of the inputs.
+type Poker[A, V any] interface {
+	Poke(actx Context, args A) (value V, done bool, err error)
+}
+
+// BaseSensor is Python's BaseSensorOperator: an [Operator] whose Execute runs the poke loop over
+// its Poker. A provider sensor is a BaseSensor that the constructor given to provider.Define
+// returns:
+//
+//	func() airflow.Operator[Args, string] {
+//		return &airflow.BaseSensor[Args, string]{Poker: keyPoker{}}
+//	}
+//
+// The loop runs with Python's defaults and AIRFLOW__SENSORS__DEFAULT_TIMEOUT. The sensor has no
+// PreExecute, PostExecute or OnKill. The runtime creates one value for each task run, so a Poker
+// may keep state between the pokes of a run in its own fields. When the sensor is done, V is the
+// value the run pushes, except that a nil pointer or nil interface pushes nothing; use
+// struct{} for a sensor with no value.
+type BaseSensor[A, V any] struct {
+	Poker Poker[A, V]
+
+	hasValue bool
+}
+
+var (
+	_ Operator[any, any] = (*BaseSensor[any, any])(nil)
+	_ bundle.SensorValue = (*BaseSensor[any, any])(nil)
+)
+
+// Execute pokes until the sensor is done, and returns the value of the done poke. A stop of the
+// task, a timeout of the sensor, a skip and a failure of a poke leave as errors that the runtime
+// reads, and the value is then the zero V. It fails without a retry when Poker is nil.
+func (s *BaseSensor[A, V]) Execute(actx Context, args A) (V, error) {
+	var zero V
+	if s.Poker == nil {
+		return zero, &bundle.SensorFailure{
+			Message: "airflow.BaseSensor has no Poker; set the Poker field",
+		}
+	}
+	poke := func(context.Context) (any, bool, bool, error) {
+		value, done, err := s.Poker.Poke(actx, args)
+		return value, done && bundle.HasSensorValue(value), done, err
+	}
+	value, hasValue, err := bundle.RunSensor(actx, actx.Logger(), bundle.SensorSettings{}, poke)
+	if err != nil {
+		return zero, err
+	}
+	s.hasValue = hasValue
+	typed, _ := value.(V)
+	return typed, nil
+}
+
+// DoneWithValue is called by the runtime, not by authors. After Execute it reports whether the
+// sensor was done with a value to push, which a nil pointer or nil interface is not. It is exported
+// only because the operator adapter that asks it lives in package provider, and an unexported method
+// cannot be called from there. Nothing an author writes needs it.
+func (s *BaseSensor[A, V]) DoneWithValue() bool { return s.hasValue }

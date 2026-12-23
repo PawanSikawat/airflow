@@ -158,22 +158,7 @@ func (o *sensorOperator) Bind(ctx context.Context, logger *slog.Logger, args []b
 // PokeReturnValue with a None value. Any other value is pushed, a zero one and an empty or nil
 // collection included.
 func (o *sensorOperator) Execute(ctx context.Context, logger *slog.Logger) (any, error) {
-	ti, err := taskInstanceFrom(ctx)
-	if err != nil {
-		return nil, err
-	}
-	run, _ := SensorRunFrom(ctx)
-	// The runtime always sets Getenv. A context without one has no environment to read.
-	getenv := run.Getenv
-	if getenv == nil {
-		getenv = func(string) string { return "" }
-	}
-	settings, err := o.task.settings.Resolve(getenv)
-	if err != nil {
-		return nil, err
-	}
-	loop := NewPokeLoop(ti.DagID, ti.TaskID, settings, run, logger, o.poke)
-	value, hasValue, err := loop.Do(ctx)
+	value, hasValue, err := RunSensor(ctx, logger, o.task.settings, o.poke)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +167,40 @@ func (o *sensorOperator) Execute(ctx context.Context, logger *slog.Logger) (any,
 	}
 	return value, nil
 }
+
+// RunSensor resolves settings with the environment of the run and pokes with poke until the
+// sensor is done. A sensor of any kind runs through it, so there is one loop. It returns the value
+// of a done poke, and whether there is one to push.
+func RunSensor(
+	ctx context.Context, logger *slog.Logger, settings SensorSettings, poke PokeFunc,
+) (value any, hasValue bool, err error) {
+	ti, err := taskInstanceFrom(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	run, _ := SensorRunFrom(ctx)
+	// The runtime always sets Getenv. A context without one has no environment to read.
+	getenv := run.Getenv
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	resolved, err := settings.Resolve(getenv)
+	if err != nil {
+		return nil, false, err
+	}
+	return NewPokeLoop(ti.DagID, ti.TaskID, resolved, run, logger, poke).Do(ctx)
+}
+
+// SensorValue is implemented by a sensor class, such as airflow.BaseSensor. After Execute, it says
+// whether the sensor was done with a value to push, which a nil pointer or nil interface is not.
+// The runtime reads it, since the erased result of Execute cannot say.
+type SensorValue interface {
+	DoneWithValue() bool
+}
+
+// HasSensorValue reports whether v is a value a sensor pushes when it is done: not a nil pointer,
+// not a nil interface and not an interface that holds a nil pointer.
+func HasSensorValue[V any](v V) bool { return hasSensorValue(reflect.ValueOf(&v).Elem()) }
 
 func (o *sensorOperator) poke(context.Context) (any, bool, bool, error) {
 	out := o.task.fn.Call(o.reflectArgs)
