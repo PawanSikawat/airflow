@@ -1,0 +1,122 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package execution
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/pkg/binding"
+	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
+	"github.com/apache/airflow/go-sdk/sdk"
+)
+
+// The steps of one task run, in the order the runner takes them. Each logs "Operator step" with
+// its name, so that a log shows how far a run got.
+const (
+	stepResolve   = "resolve"
+	stepConstruct = "construct"
+	stepExecute   = "execute"
+	stepDecide    = "decide"
+	stepPush      = "push"
+)
+
+// runLifecycle runs task through the steps that every task of a bundle takes: resolve the
+// operator, construct it from the arguments, execute it, decide which tasks to skip when it is a
+// condition, push its result, and report. Only execute runs under execution_timeout, as in Python.
+//
+// Every failure leaves through endFailed, and a panic in any step through failPanickedTask.
+func runLifecycle(
+	ctx context.Context,
+	task bundle.OperatorTask,
+	args []binding.Arg,
+	details *genmodels.StartupDetails,
+	client *CoordinatorClient,
+	timeout bundle.ExecutionTimeout,
+	logger *slog.Logger,
+) (result any) {
+	shouldRetry := details.TIContext.ShouldRetry
+	defer func() {
+		if r := recover(); r != nil {
+			result = failPanickedTask(r, shouldRetry, logger)
+		}
+	}()
+	step := func(name string) {
+		logger.InfoContext(ctx, "Operator step", "task_id", details.TI.TaskID, "step", name)
+	}
+
+	step(stepResolve)
+	operator, err := task.NewOperator()
+	if err != nil {
+		return endFailed(ctx, logger, shouldRetry, err)
+	}
+
+	step(stepConstruct)
+	if err := operator.Bind(ctx, logger, args); err != nil {
+		return endFailed(ctx, logger, shouldRetry, err)
+	}
+
+	step(stepExecute)
+	var out struct {
+		result any
+		err    error
+	}
+	if err := timeout.Run(func() {
+		out.result, out.err = operator.Execute(ctx, logger)
+	}); err != nil {
+		return endFailed(ctx, logger, shouldRetry, err)
+	}
+	if out.err != nil {
+		return endFailed(ctx, logger, shouldRetry, out.err)
+	}
+
+	value := out.result
+	decider, decides := operator.(bundle.Decider)
+	var skipped []string
+	if decides {
+		step(stepDecide)
+		if value, skipped, err = decider.Decide(ctx, logger, value); err != nil {
+			return endFailed(ctx, logger, shouldRetry, err)
+		}
+	}
+
+	if !bundle.IsNoResult(value) {
+		step(stepPush)
+		if err := bundle.PushReturnValue(ctx, value, sdk.XComClient(client)); err != nil {
+			return endFailed(ctx, logger, shouldRetry, err)
+		}
+	}
+	if decides {
+		if err := decider.SkipDownstream(ctx, logger, skipped); err != nil {
+			return endFailed(ctx, logger, shouldRetry, err)
+		}
+	}
+	return succeedTask()
+}
+
+// endFailed is the one place where a failed step leaves: it ends the run as skipped for an error
+// that wraps sdk.SkipTask, which is not a failure and so is decided before should_retry is read,
+// and otherwise as a failure that retries when should_retry is set.
+func endFailed(ctx context.Context, logger *slog.Logger, shouldRetry bool, err error) any {
+	if errors.Is(err, sdk.SkipTask) {
+		return skipTask(ctx, logger, err)
+	}
+	return failTaskWithError(ctx, logger, shouldRetry, err)
+}

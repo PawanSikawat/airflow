@@ -177,6 +177,9 @@ func runTask(
 	if gate, ok := task.(*bundle.LoopGate); ok {
 		return runLoopGate(ctx, gate, args, details, timeout, logger)
 	}
+	if operator, ok := bundle.OperatorTaskOf(task); ok {
+		return runLifecycle(ctx, operator, args, details, client, timeout, logger)
+	}
 	return executeTask(ctx, task, args, timeout, details.TIContext.ShouldRetry, logger)
 }
 
@@ -446,8 +449,9 @@ func mapIndexPtr(mapIndex *int) *int {
 	return &idx
 }
 
-// executeTask runs the task, handling success, failure, and panics, and returns
-// the terminal body: genmodels.SucceedTask, TaskState, or RetryTask.
+// executeTask runs a task that is not an OperatorTask, handling success, failure, and panics, and
+// returns the terminal body: genmodels.SucceedTask, TaskState, or RetryTask. Every task a bundle
+// builds is an OperatorTask and goes through runLifecycle.
 func executeTask(
 	ctx context.Context,
 	task bundle.Task,

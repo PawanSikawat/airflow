@@ -159,33 +159,48 @@ func newTaskFunction(
 	return f, nil
 }
 
-// Execute binds the supplied TaskFlow arguments and runs the task.
+// Execute binds the supplied TaskFlow arguments, runs the task and pushes its result. The runtime
+// runs a task function through the lifecycle runner and does not call it; it stays for callers
+// that hold a plain [Task].
 func (f *taskFunction) Execute(
 	ctx context.Context,
 	logger *slog.Logger,
 	args []binding.Arg,
 	timeout ExecutionTimeout,
 ) error {
-	sdkClient, err := clientFrom(ctx)
+	operator, err := f.NewOperator()
 	if err != nil {
 		return err
 	}
-	var branch *branchRun
-	if f.decide != nil {
-		if branch, err = startBranch(ctx); err != nil {
+	if err := operator.Bind(ctx, logger, args); err != nil {
+		return err
+	}
+	var result any
+	var execErr error
+	if err := timeout.Run(func() { result, execErr = operator.Execute(ctx, logger) }); err != nil {
+		return err
+	}
+	if execErr != nil {
+		return execErr
+	}
+	client, err := clientFrom(ctx)
+	if err != nil {
+		return err
+	}
+	if decider, ok := operator.(Decider); ok {
+		value, skipped, err := decider.Decide(ctx, logger, result)
+		if err != nil {
 			return err
 		}
+		if err := PushReturnValue(ctx, value, client); err != nil {
+			return err
+		}
+		return decider.SkipDownstream(ctx, logger, skipped)
 	}
-	reflectArgs, err := f.plan.Resolve(ctx, logger, sdkClient, args)
-	if err != nil {
-		return err
+	if IsNoResult(result) {
+		return nil
 	}
-	slog.Debug("Attempting to call fn", "fn", f.fn, "args", reflectArgs)
-	var retValues []reflect.Value
-	if err := timeout.Run(func() { retValues = f.fn.Call(reflectArgs) }); err != nil {
-		return err
-	}
-	return f.handleResults(ctx, sdkClient, retValues, logger, branch)
+	return PushReturnValue(ctx, result, client)
 }
 
 func clientFrom(ctx context.Context) (sdk.Client, error) {
@@ -194,44 +209,6 @@ func clientFrom(ctx context.Context) (sdk.Client, error) {
 		return nil, errors.New("coordinator SDK client is missing from task context")
 	}
 	return client, nil
-}
-
-func (f *taskFunction) handleResults(
-	ctx context.Context,
-	sdkClient sdk.Client,
-	retValues []reflect.Value,
-	logger *slog.Logger,
-	branch *branchRun,
-) error {
-	var err error
-	if errResult := retValues[len(retValues)-1].Interface(); errResult != nil {
-		var ok bool
-		if err, ok = errResult.(error); !ok {
-			return fmt.Errorf(
-				"failed to extract task error result as it is not of error interface: %v",
-				errResult,
-			)
-		}
-	}
-	if err != nil {
-		return err
-	}
-	if branch != nil {
-		// The task pushes the value that decide returns.
-		value, skipped, err := f.decide(retValues[0].Interface())
-		if err != nil {
-			return err
-		}
-		if err := pushReturnValue(ctx, value, sdkClient); err != nil {
-			return err
-		}
-		return branch.skipDownstream(ctx, sdkClient, skipped, logger)
-	}
-	// A function that returns only an error has no result to push.
-	if len(retValues) > 1 {
-		return pushReturnValue(ctx, retValues[0].Interface(), sdkClient)
-	}
-	return nil
 }
 
 // skipMixinXComKey is the key of the XCom that lists the tasks a task skipped. When one of those
@@ -303,9 +280,9 @@ func (b *branchRun) skipDownstream(
 	return nil
 }
 
-// pushReturnValue pushes the task's return value. A failure fails the task: leaving it successful
+// PushReturnValue pushes the task's return value. A failure fails the task: leaving it successful
 // would only move the error to the downstream tasks, which fail later on the XCom that is not there.
-func pushReturnValue(ctx context.Context, value any, c sdk.XComClient) error {
+func PushReturnValue(ctx context.Context, value any, c sdk.XComClient) error {
 	ti, err := taskInstanceFrom(ctx)
 	if err != nil {
 		return fmt.Errorf("setting the return value XCom: %w", err)
