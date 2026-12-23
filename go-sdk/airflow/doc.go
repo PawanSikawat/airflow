@@ -44,6 +44,10 @@ An operator, a struct that implements [Operator] and that package provider decla
 class path, takes arguments that Airflow renders as templates, optional [PreExecuter] and
 [PostExecuter] steps, and an optional [Killer] whose OnKill method runs when the task is stopped.
 
+A job that a task starts in an external system, and that a retry of the task must find again instead of
+starting a second one, implements [ResumableJob] and runs through [ExecuteResumable], which stores the job's ID in
+the task state store. A job that implements [FailedJobResumer] is resumed when it failed.
+
 A sensor is a poke function that [DagRef.Sensor] adds to a Dag, or that [Sensor] makes the body of a
 stub task. Its [SensorSpec] holds Python's settings: the mode, the interval, the timeout and what
 to do with a failed poke. A provider sensor is a [BaseSensor] over a [Poker].

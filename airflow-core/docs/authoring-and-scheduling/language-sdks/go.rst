@@ -799,6 +799,9 @@ A task that returns ``airflow.SkipTask``, or an error that wraps it, ends as ski
 rules. The function of ``airflow.Until`` is a task too: one that returns ``airflow.SkipTask`` ends its gate as
 skipped, and Airflow starts no further iteration.
 
+A task that Airflow resumes with a ``next_method`` fails before it runs; only a deferrable ``airflow.TriggerDagRun``
+resumes. It retries if the task has retries, and the retry starts the task from the beginning.
+
 ``airflow.SetRenderedMapIndex(actx, label)`` labels the task instance in the Airflow UI in place of its map index,
 as Python's ``map_index_template`` does. The server refuses an empty label, and its refusal is the error returned.
 ``TaskSpec.MapIndexTemplate`` is deprecated and has no effect, because nothing renders its Jinja template for a Go
@@ -1107,6 +1110,112 @@ and ``Clear``.
   key a Python task's backend offloaded reads back as the backend's reference marker; a value the backend
   kept in the database reads back as-is.
 
+.. _go-sdk/resumable-jobs:
+
+Resumable jobs
+~~~~~~~~~~~~~~
+
+A task that starts a job in an external system and waits for it loses the job when its worker dies, and the retry
+starts a second one. ``airflow.ExecuteResumable`` runs the job so that a retry finds it again. It is the Go form
+of Python's ``ResumableJobMixin``, and a task that runs it shows the same durable execution banner on its logs
+page. See :ref:`concepts-resumable-tasks` for the concept.
+
+The job implements ``airflow.ResumableJob[ID]``, where ``ID`` is the type of the job's ID:
+
+.. code-block:: go
+
+    type sparkJob struct{ cluster string }
+
+    func (j sparkJob) SubmitJob(actx airflow.Context) (string, error) { return startApp(actx, j.cluster) }
+    func (sparkJob) JobStatus(actx airflow.Context, id string) (string, error) { return appState(actx, id) }
+    func (sparkJob) IsJobActive(status string) bool    { return status == "SUBMITTED" || status == "RUNNING" }
+    func (sparkJob) IsJobSucceeded(status string) bool { return status == "FINISHED" }
+    func (sparkJob) PollUntilComplete(actx airflow.Context, id string) error { return waitForApp(actx, id) }
+    func (sparkJob) JobResult(actx airflow.Context, id string) (any, error)  { return appOutput(actx, id) }
+
+    func runSpark(actx airflow.Context) (any, error) {
+        return airflow.ExecuteResumable(actx, sparkJob{cluster: "prod"}, airflow.ExternalIDKey("spark_app_id"))
+    }
+
+On the first try ``ExecuteResumable`` submits the job, stores its ID in the task state store, waits for the job and
+returns its ``JobResult``, which a task function returns as its XCom. On a retry it reads the stored ID and asks
+for the status of the job, and the status decides:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - The stored job is
+     - The retry
+   * - Active (``IsJobActive``)
+     - Waits for it with ``PollUntilComplete``, then returns its ``JobResult``.
+   * - Succeeded (``IsJobSucceeded``)
+     - Returns its ``JobResult`` without waiting.
+   * - Neither
+     - Asks ``ResumeFailedJob`` to resume it, when the job implements ``airflow.FailedJobResumer[ID]``, and
+       otherwise submits a new job.
+
+A job that implements ``ResumeFailedJob(actx, id, status) (*ID, error)`` returns the ID to wait for, which is
+the stored ID when the engine resumed the job under it, or ``nil`` to submit a new job. The options of
+``ExecuteResumable`` are:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Option
+     - Effect
+   * - ``ExternalIDKey(key)``
+     - The task state key of the ID. The default is ``remote_job_id``.
+   * - ``NotDurable()``
+     - Stores no ID, so every try submits a new job.
+   * - ``NoResumeOnRetry()``
+     - Submits a new job for a failed one, without asking ``ResumeFailedJob``.
+   * - ``ResumeStatusChecks(n)``
+     - How many times the status is read after ``ResumeFailedJob`` returned an error, to see whether the resume
+       went through. The default is 3.
+   * - ``ResumeStatusCheckInterval(d)``
+     - The time between those reads. The default is 10 seconds.
+
+.. note::
+
+    ``ID`` is any type that encodes to JSON and not to null. It is stored as ``encoding/json`` writes it, and a
+    retry decodes it back into ``ID``, so a concrete type such as ``string`` or a struct comes back as the same
+    type. An ``ID`` of type ``any`` comes back as the decoder gives it, which is a ``float64`` for a number.
+    An ID that encodes to null makes the try fail after the job started, with the error of the store.
+
+.. note::
+
+    A worker that dies after the external system accepted the job and before the ID was stored leaves a job that
+    no retry finds, and the retry submits a second one. Python's mixin has the same gap, since no atomic submit and
+    store exists across an external system. A job that resumes under a new ID has the same gap: when the worker
+    dies after the engine started the new job and before the new ID is stored, the retry finds the old, failed ID
+    and asks again. An engine that resumes under a new ID must handle a lost reply itself, and a resume under
+    the same ID is the safe form.
+
+.. note::
+
+    The ID and the durable execution record are stored without a retention, so they expire after
+    ``[state_store] default_retention_days``, 30 days by default. A retry delay or a job that outlasts it submits
+    the job again. Clearing a task discards both, unless it is cleared with ``keep_task_state``, and
+    ``[state_store] clear_on_success`` discards them when the task succeeds.
+
+.. note::
+
+    ``JobResult`` may be called without ``PollUntilComplete`` in the same process, because a retry that finds the
+    job succeeded calls it alone. ``ExecuteResumable`` never cancels the external job when the task is stopped:
+    ``PollUntilComplete`` should return when ``actx`` is done, and a retry reconnects to a job that is still
+    active. The wait between the status reads of ``ResumeStatusChecks`` is not cut short by a stop, as Python's
+    is not.
+
+.. note::
+
+    The record has one entry for each try of one task instance, so two jobs in one task need two keys, and the
+    second job's entry replaces the first's for the same try. A task that is not durable has no record. The record
+    names the previous job when a try replaces or resumes one under another ID, including an ID of ``0`` or an
+    empty string, which Python's mixin leaves out. A failed write of the record is logged and does not fail
+    the task, and a record that cannot be read is not rewritten.
+
 .. _go-sdk/logging:
 
 Logging
@@ -1348,3 +1457,6 @@ Limitations
 * **Some CLI commands do not take a Dag declared in Go.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
 * **One process per task instance.** Tasks cannot share in-process state; use XComs or an external store.
+* **Resumable jobs have no metrics or traces, and a task function written in Go cannot defer.**
+  ``ExecuteResumable`` does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for
+  the job in the task, which holds its worker slot.

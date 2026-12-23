@@ -92,6 +92,7 @@ The [Go SDK guide][guide] covers:
 | --------------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | Task inputs, options, order-only dependencies, task groups, branching, triggering another Dag | [Declaring a Dag in Go][declaring-a-dag-in-go] |
 | The `airflow.Context`, the `sdk.Client` and the task state store                              | [Writing tasks][writing-tasks]                 |
+| `ExecuteResumable`, which makes a retry find its external job again                           | [Resumable jobs][resumable-jobs]               |
 | Building a bundle with `airflow-go-pack`, and cross-platform builds                           | [Building a bundle][building-a-bundle]         |
 | Where to deploy a bundle, and the `ExecutableCoordinator` options                             | [Deploying][deploying]                         |
 | What a Dag declared in Go cannot do yet                                                       | [Limitations][limitations]                     |
@@ -101,6 +102,7 @@ See [`example/`](./example) for working projects.
 [guide]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html
 [declaring-a-dag-in-go]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#declaring-a-dag-in-go
 [writing-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#writing-tasks
+[resumable-jobs]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#resumable-jobs
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#deploying
 [limitations]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#limitations
