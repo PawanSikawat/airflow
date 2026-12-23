@@ -406,7 +406,8 @@ SDK's own naming: ``poke_interval``, ``timeout``, ``mode``, ``exponential_backof
 
 In ``poke`` mode the task keeps its worker slot between pokes. In ``reschedule`` mode a poke that is not done
 ends the run and frees the slot, and Airflow starts the task again, as a new process, at the next poke time.
-Nothing stays in memory between pokes, and ``timeout`` counts from the first run.
+Nothing stays in memory between pokes. In ``reschedule`` mode ``timeout`` counts from the first reschedule of the
+try, which Airflow records when the try's first run ends, and a retry starts the count again.
 
 A task written in a language SDK cannot defer, so a long wait holds a worker slot. Use a sensor in ``reschedule``
 mode, or split the work into several tasks. Operators the SDK provides, such as ``TriggerDagRun``, still defer,
