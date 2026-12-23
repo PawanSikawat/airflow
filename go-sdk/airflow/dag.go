@@ -182,6 +182,9 @@ type TaskRef struct {
 	// isSetup is true for a task from Setup, and isTeardown for a task from Teardown, as Python
 	// keeps is_setup and is_teardown on an operator.
 	isSetup, isTeardown bool
+	// mapped is true for a task that runs once per element of its expanded inputs, which are the
+	// inputs with an expand source.
+	mapped bool
 }
 
 // Task adds a task that runs fn to the Dag and returns the new task.

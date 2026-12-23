@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/apache/airflow/go-sdk/pkg/binding"
 )
@@ -95,3 +96,121 @@ func entryValueType(t reflect.Type) reflect.Type {
 // The runtime binds a task handler's lone Entry parameter as one value, which pkg/binding cannot
 // tell without naming the type.
 func init() { binding.RegisterEntryTest(isEntryType) }
+
+// sourceKind says what a source reads.
+type sourceKind int
+
+const (
+	// sourceRef reads the result of one task.
+	sourceRef sourceKind = iota
+	// sourceLiteral is a JSON array or object that the Dag holds.
+	sourceLiteral
+	// sourceMap applies callables to the one operand.
+	sourceMap
+	// sourceZip pairs the operands, element by element.
+	sourceZip
+	// sourceConcat chains the operands.
+	sourceConcat
+)
+
+// source is the tree behind one expanded input of a mapped task, as Python's XComArg tree is
+// behind one expand() argument. It is the model the serializer writes, and what the methods that
+// build a source record.
+type source struct {
+	kind sourceKind
+	// ref is the task that a sourceRef reads.
+	ref *TaskRef
+	// value is the JSON copy of a sourceLiteral.
+	value any
+	// operands is the one operand of a sourceMap, and the parts of a sourceZip or sourceConcat,
+	// in order.
+	operands []*source
+	// callables names the functions of a sourceMap, in the order they run. Python writes the
+	// source of each; Go has no source to write, so it writes the name, which is for display.
+	callables []string
+	// hasFill is true when FillValue was called on a sourceZip, even for nil: Python pads with
+	// None only when it is told to.
+	hasFill bool
+	fill    any
+}
+
+// refs returns every task the source reads, in the order the tree names them.
+func (s *source) refs() []*TaskRef {
+	if s.kind == sourceRef {
+		return []*TaskRef{s.ref}
+	}
+	var refs []*TaskRef
+	for _, operand := range s.operands {
+		refs = append(refs, operand.refs()...)
+	}
+	return refs
+}
+
+// encodeForExpand writes a JSON value the way Python's BaseSerialization writes a plain value that
+// a task holds: an object is {"__type": "dict", "__var": {...}}, an array is an array of encoded
+// items, and a scalar or null is itself. Airflow's check of a mapped task decodes this form, and so
+// does the sidecar that resolves an instance.
+func encodeForExpand(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		encoded := make(map[string]any, len(v))
+		for key, item := range v {
+			encoded[key] = encodeForExpand(item)
+		}
+		return map[string]any{"__type": "dict", "__var": encoded}
+	case []any:
+		encoded := make([]any, len(v))
+		for i, item := range v {
+			encoded[i] = encodeForExpand(item)
+		}
+		return encoded
+	}
+	return value
+}
+
+// xcomRef is the written form of a reference to the result of a task.
+func xcomRef(taskID string) map[string]any {
+	return map[string]any{"task_id": taskID, "key": "return_value"}
+}
+
+// encodeXComRef wraps a written source or task reference as Python writes an XComArg.
+func encodeXComRef(body map[string]any) map[string]any {
+	return map[string]any{"__type": "xcomref", "__var": body}
+}
+
+// encodeExpandValue writes one expanded input of a mapped task: an array or an object for a
+// literal, and the outermost xcomref for a task or a source, with the nested sources bare.
+func encodeExpandValue(s *source) any {
+	if s.kind == sourceLiteral {
+		return encodeForExpand(s.value)
+	}
+	return encodeXComRef(encodeSource(s))
+}
+
+// encodeSource writes a source as a core XComArg dict: the reference of a task, or a dict of its
+// type, its operands and what it adds. A fill value is written bare, as Python writes it, and
+// only when FillValue set one.
+func encodeSource(s *source) map[string]any {
+	switch s.kind {
+	case sourceRef:
+		return xcomRef(s.ref.taskID)
+	case sourceMap:
+		return map[string]any{
+			"type":      "map",
+			"arg":       encodeSource(s.operands[0]),
+			"callables": slices.Clone(s.callables),
+		}
+	}
+	args := make([]any, len(s.operands))
+	for i, operand := range s.operands {
+		args[i] = encodeSource(operand)
+	}
+	encoded := map[string]any{"type": "concat", "args": args}
+	if s.kind == sourceZip {
+		encoded["type"] = "zip"
+		if s.hasFill {
+			encoded["fillvalue"] = copyJSON(s.fill)
+		}
+	}
+	return encoded
+}

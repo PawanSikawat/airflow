@@ -153,6 +153,9 @@ type taskInput struct {
 	literal bool
 	// paramType is the type of the parameter that the input fills.
 	paramType reflect.Type
+	// expand is the source of an input that varies per instance of a mapped task, and nil for an
+	// input every instance gets alike. It replaces ref and value.
+	expand *source
 }
 
 type inputs []Input

@@ -656,7 +656,8 @@ func (d *DagRef) checkLoopReadsLocked() {
 			readerLoop = task.group.enclosingLoop()
 		}
 		for i, input := range task.inputs {
-			if input.literal {
+			// An expanded input has a source and no ref of its own.
+			if input.literal || input.expand != nil {
 				continue
 			}
 			var producerLoop *LoopRef
