@@ -833,7 +833,10 @@ running task, such as ``context.ti.taskId``, ``context.ti.tryNumber`` and ``cont
 A value a method returns, or a ``Task`` class passes to ``client.setXCom``, becomes the task's ``return_value``
 XCom, and is what a downstream task receives. A ``void`` method pushes nothing. Any other method's result is
 pushed, so returning ``null`` stores a null XCom. An uncaught exception fails the task, and retries it if the
-task has retries.
+task has retries. Throwing ``AirflowSkipException`` instead skips the task, as in Python: it is not retried and pushes
+no XCom. Only the exception itself skips: one that wraps it as the cause of another exception fails the task, as
+Python's ``except AirflowSkipException`` does not match it either. A loop's ``@Airflow.Until`` method that throws it
+ends the gate skipped.
 
 The ``Client``
 ~~~~~~~~~~~~~~

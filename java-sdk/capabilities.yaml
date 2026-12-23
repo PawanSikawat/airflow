@@ -43,7 +43,7 @@ states:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
-    note: "a TriggerDagRun task that skips an existing run"
+    note: "AirflowSkipException, and a TriggerDagRun task that skips an existing run"
   deferred:
     supported: true
     since: "3.4.0"

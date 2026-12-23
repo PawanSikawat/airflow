@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk.execution
 
+import org.apache.airflow.sdk.AirflowSkipException
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
@@ -226,6 +227,10 @@ internal object TaskRunner {
       val decider = taskDef.decider
       if (decider == null) instance.execute(context, client) else decide(decider, taskDef, instance, context, client)
       TaskResult.success()
+    } catch (e: AirflowSkipException) {
+      // A skip is neither a failure nor a retry, and the task pushed nothing: the method threw before its result was pushed.
+      logger.info(if (e.message.isNullOrEmpty()) "Skipping task" else "Skipping task: ${e.message}", mapOf("ti" to request.ti))
+      TaskResult.of(TaskState.State.SKIPPED)
     } catch (e: Throwable) {
       // Throwable includes CancellationException, which a task gets from a future that onKill cancelled.
       // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
