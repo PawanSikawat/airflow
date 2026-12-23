@@ -710,6 +710,106 @@ sets ``DagRun`` on the expected value:
     )
     require.NoError(t, transform(actx, "uk", map[string]any{"rows": 42}))
 
+.. _go-sdk/operators:
+
+Writing operators
+~~~~~~~~~~~~~~~~~
+
+An operator is the Go form of a Python ``BaseOperator``: a struct with an ``Execute`` method, declared under the
+Python class path that Airflow shows as the task type. Use one when a task needs more than a function: arguments
+that Airflow renders as Jinja templates, steps before and after ``Execute``, or cleanup when the task is stopped.
+A task function and a ``TaskHandler`` run through the same steps, and have none of these.
+
+.. code-block:: go
+
+    type EchoArgs struct {
+        Message  airflow.Templated[string] `airflow:"message,required"`
+        Attempts int                       `airflow:"attempts,required"`
+        Note     *string                   `airflow:"note"`
+    }
+
+    type Echo struct{}
+
+    func (Echo) Execute(actx airflow.Context, args EchoArgs) (string, error) {
+        return args.Message.Value(), nil
+    }
+
+    var NewEcho = provider.Define(
+        provider.Meta{Module: "example.operators", ClassName: "Echo"},
+        func() airflow.Operator[EchoArgs, string] { return Echo{} },
+    )
+
+    dag.Task(NewEcho(EchoArgs{Message: airflow.Of("run on {{ ds }}"), Attempts: 3}), airflow.TaskSpec{TaskID: "echo"})
+
+``provider.Define`` takes the class path and a function that makes the operator, and returns the function that makes
+a task. Every exported field of the argument struct has an ``airflow`` tag with the name of the Python
+argument. A struct embedded by value, with no tag, is flattened, and its fields are arguments too, as
+``encoding/json`` promotes them; this is a convention of this SDK, and an embedded pointer is refused. A field is
+``required``, or it is a pointer, a slice or a map that an argument can leave out. An ``airflow.Templated`` field is
+always ``required``: make it with ``airflow.Of`` for a value, or ``airflow.ResultOf`` for the result of another
+task, which also makes that task an upstream of this one. That task has to be in the same Dag, return a value
+that fits the field, and not be mapped or in a loop that the operator's task is outside of. Add the task with
+``DagRef.Task`` or ``TaskGroupRef.Task``; it needs a ``TaskID`` and takes no ``airflow.Inputs``.
+
+The runtime makes a new operator for each run, and takes these steps in order. Each logs ``Operator step`` with its
+name:
+
+#. ``resolve`` and ``construct`` make the operator and fill the argument struct.
+#. ``render`` sends every template field that the call set with ``airflow.Of`` to Airflow, which renders it with the
+   context of a Python task. The task fails with Airflow's message when a template does not render.
+#. ``preExecute`` calls ``PreExecute``, when the operator has it.
+#. ``execute`` calls ``Execute``. Only this step counts against ``execution_timeout``.
+#. ``postExecute`` calls ``PostExecute`` with the result, when the operator has it.
+#. ``push`` pushes the result as the ``return_value`` XCom.
+
+An error or a panic in a step fails the task, and retries it if the task has retries. No later step runs, and
+nothing is pushed. A result is pushed as a task function's is, a nil pointer included. An operator whose result type
+is ``struct{}`` pushes nothing, and so does a task whose ``TaskSpec`` sets ``DoXComPush`` to false.
+
+``PreExecute``, ``PostExecute`` and ``OnKill`` are optional interfaces, found by their method names. A method with
+the name but another signature is ignored, and the runtime logs a warning. Check it at compile time:
+
+.. code-block:: go
+
+    var _ airflow.PostExecuter[EchoArgs, string] = Echo{}
+
+``OnKill(ctx context.Context)`` runs once when the task is stopped, either because ``execution_timeout`` passed or
+because Airflow asked the runtime to stop, for example when someone marks the task instance failed. The context of
+``Execute`` is cancelled first, so ``Execute`` can return, and ``OnKill`` runs beside it to stop work that the
+operator started elsewhere. Its context keeps the values of the task, so ``airflow.FromContext`` works, and it ends
+after 30 seconds. It ends sooner only when ``AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME`` is set in the worker's
+environment to a shorter number of seconds, because Airflow does not pass that setting to the runtime. The runtime
+waits for ``OnKill`` before it reports the task, and an error or a panic in it does not change the outcome. A task of
+a Python Dag run by a ``TaskHandler`` has no ``OnKill``.
+
+.. note::
+
+    ``OnKill`` runs on its own goroutine, beside ``Execute``, and can run before ``Execute`` stored anything. Guard
+    what both of them touch with a mutex or an atomic value, and check it for nil. When the supervisor stops a
+    task after too many failed heartbeats, it sends ``SIGKILL`` five seconds after ``SIGTERM``, which cuts ``OnKill``
+    short. When the API server refuses a heartbeat, for example because someone marked the task instance failed, the
+    delay is ``core.killed_task_cleanup_time``. As for a task function, a value that ``Execute`` returns after a
+    ``SIGTERM`` is pushed with the task's cancelled context, so the push fails and the task fails. Python succeeds
+    and pushes it. Set ``DoXComPush`` to false, or return an error, for an operator that expects to be stopped.
+
+.. note::
+
+    Template fields are rendered by Airflow's Python sidecar with the built-in context only. ``user_defined_macros``,
+    ``template_ext`` files and the Dag's ``params`` defaults are not there, only the run conf is, and the rendered
+    value is a string. A field that holds no string comes back unchanged, and the value of an ``airflow.ResultOf``
+    argument is passed as it is and not rendered. A rendered string has to decode into the field's type. Airflow shows
+    the rendered fields of the task instance in the Rendered Template tab.
+
+.. note::
+
+    A ``time.Duration`` argument is written as a number of seconds and a ``time.Time`` as an RFC 3339 string in UTC,
+    and Airflow converts both back for Python. Only a field of exactly that type, or a pointer to it, is converted.
+    A value that holds one anywhere else that ``encoding/json`` would write, such as a map, a slice, a struct or an
+    ``any``, is refused when the task is added. A field that ``encoding/json`` skips, and a value with its own
+    ``MarshalJSON`` or ``MarshalText``, are not looked into. A required ``*time.Duration`` must not be nil.
+    An operator task needs an Airflow whose Execution API version is 2027-02-28 or later, because the runtime reads
+    its arguments from the ``provider_operator`` of the run context.
+
 .. _go-sdk/dag-run-conf:
 
 Reading the Dag run conf
@@ -1121,9 +1221,12 @@ Limitations
 * **A Dag declared in Go does not cover everything.** Assets, Dag params, custom timetables and
   human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
   and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **Template fields differ from Python's.** An operator's template fields are rendered with the built-in macros
+  only: no ``user_defined_macros``, no ``template_ext`` files and no Dag ``params`` defaults, and the result is a
+  string.
 * **Mapping has a Go form for tasks only.** A mapped task group, a mapped ``airflow.TriggerDagRun`` task, a
-  mapped condition, switch, setup, teardown or loop gate, and ``expand_kwargs`` have none: take a struct parameter
-  for a dict of keyword arguments, or declare such a Dag in Python.
+  mapped operator task, a mapped condition, switch, setup, teardown or loop gate, and ``expand_kwargs`` have none:
+  take a struct parameter for a dict of keyword arguments, or declare such a Dag in Python.
 * **Cluster policies do not apply to Dags declared in Go.** ``dag_policy`` and ``task_policy`` do not run when the
   Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Go.** ``airflow dags test``, ``tasks test`` and

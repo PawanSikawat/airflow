@@ -253,6 +253,13 @@ class AirflowClient:
             endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances",
         )
 
+    def get_task_instance(self, dag_id: str, run_id: str, task_id: str):
+        """Get one task instance, with its rendered template fields."""
+        return self._make_request(
+            method="GET",
+            endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}",
+        )
+
     def set_task_instance_state(self, dag_id: str, run_id: str, task_id: str, state: str):
         """Set the state of a task instance, as marking it in the UI does."""
         return self._make_request(

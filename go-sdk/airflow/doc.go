@@ -39,5 +39,9 @@ At the task's execution_timeout, actx.Done() fires with sdk.TaskTimeout as the c
 cancellation, and the task fails whatever it returns.
 
 A helper typed as a plain context.Context recovers the same surface with [FromContext].
+
+An operator, a struct that implements [Operator] and that package provider declares under a Python
+class path, takes arguments that Airflow renders as templates, optional [PreExecuter] and
+[PostExecuter] steps, and an optional [Killer] whose OnKill method runs when the task is stopped.
 */
 package airflow

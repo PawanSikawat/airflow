@@ -63,6 +63,10 @@ func main() {
 		newTaskContextRetryDag(),
 		newPreviousRunDag(),
 		newDagRunNoteDag(),
+		newOperatorsDag(),
+		newOperatorsErrorsDag(),
+		newOperatorsTimeoutDag(),
+		newOperatorsStopDag(),
 	)
 
 	if err := bundle.Serve(); err != nil {

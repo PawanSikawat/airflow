@@ -104,6 +104,10 @@ These Dags are declared entirely in Go:
 | `go_native_task_context_retry`                 | `native/task_context.go`   | `MaxTries`, the try number, and `DagRun.Note` as each try started                      |
 | `go_native_previous_run`                       | `native/task_context.go`   | `GetPreviousSuccessfulDagRun`, which skips a failed run                                |
 | `go_native_dag_run_note`                       | `native/task_context.go`   | `UpdateDagRunNote`: set, remove, and the 1000 character limit                          |
+| `go_native_operators`                          | `native/operators.go`      | An operator with rendered templates, both hooks, and the tasks around it               |
+| `go_native_operators_errors`                   | `native/operators.go`      | A template that does not render, a retried `PreExecute`, a failing `PostExecute`       |
+| `go_native_operators_timeout`                  | `native/operators.go`      | `OnKill` when `execution_timeout` passes                                               |
+| `go_native_operators_stop`                     | `native/operators.go`      | `OnKill` when the task instance is marked failed while it runs                         |
 | `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml` | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of
