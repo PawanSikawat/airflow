@@ -192,6 +192,8 @@ type TaskRef struct {
 	// mapped is true for a task that runs once per element of its expanded inputs, which are the
 	// inputs with an expand source.
 	mapped bool
+	// sensor holds the settings of a task from Sensor. It is nil for another task.
+	sensor *bundle.SensorSettings
 }
 
 // Task adds a task that runs fn to the Dag and returns the new task.
@@ -246,7 +248,7 @@ type TaskRef struct {
 //     takes it
 //   - the Dag is already registered
 func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil, false, false, false)
+	return d.addTask("airflow.DagRef.Task", nil, fn, opts, nil, false, false, false, false)
 }
 
 // MappedTask adds a task that runs once for each element of its expanded inputs, as Python's
@@ -269,7 +271,7 @@ func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef {
 // when fn comes from [TriggerDagRun]. A mapped task cannot be a setup, a teardown, a condition,
 // a switch or the gate of a loop.
 func (d *DagRef) MappedTask(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.MappedTask", nil, fn, opts, nil, false, false, true)
+	return d.addTask("airflow.DagRef.MappedTask", nil, fn, opts, nil, false, false, true, false)
 }
 
 // Setup adds a setup task to the Dag and returns it, as Python's @setup does. It takes what
@@ -286,7 +288,7 @@ func (d *DagRef) MappedTask(fn any, opts ...TaskOption) *TaskRef {
 // A task from [TriggerDagRun] can be a setup or a teardown. A condition from [DagRef.If] or a
 // switch from [DagRef.Switch] cannot.
 func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Setup", nil, fn, opts, nil, true, false, false)
+	return d.addTask("airflow.DagRef.Setup", nil, fn, opts, nil, true, false, false, false)
 }
 
 // Teardown adds a teardown task to the Dag and returns it, as Python's @teardown does. It takes
@@ -305,7 +307,7 @@ func (d *DagRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 // Set OnFailureFailDagrun in the [TaskSpec] to fail the Dag run when the teardown fails. Teardown
 // also panics if the TaskSpec sets TriggerRule, as Python's @teardown decorator does.
 func (d *DagRef) Teardown(fn any, opts ...TaskOption) *TaskRef {
-	return d.addTask("airflow.DagRef.Teardown", nil, fn, opts, nil, false, true, false)
+	return d.addTask("airflow.DagRef.Teardown", nil, fn, opts, nil, false, true, false, false)
 }
 
 // decider is the IfRef that If returns or the SwitchRef that Switch returns. addTask uses it to
@@ -325,7 +327,7 @@ type decider interface {
 // the task.
 func (d *DagRef) addTask(
 	method string, group *TaskGroupRef, fn any, opts []TaskOption, decider decider,
-	isSetup, isTeardown, mapped bool,
+	isSetup, isTeardown, mapped, sensor bool,
 ) *TaskRef {
 	trigger, isTrigger := fn.(TriggerDagRunTask)
 	operator, isOperator := fn.(OperatorTask)
@@ -366,7 +368,13 @@ func (d *DagRef) addTask(
 	if isOperator {
 		wrapped = operator
 	}
-	if !isTrigger && !isOperator {
+	if sensor {
+		task, err := newSensorFunction(fn, bundle.NewPositionalSensorFunction)
+		if err != nil {
+			panic(fmt.Sprintf("%s: Dag %q: %v", method, d.dagID, err))
+		}
+		wrapped = task
+	} else if !isTrigger && !isOperator {
 		wrap := bundle.NewPositionalTaskFunction
 		if decider != nil {
 			wrap = decider.wrap
@@ -387,7 +395,13 @@ func (d *DagRef) addTask(
 					"%s: Dag %q: opts[%d] is a nil *airflow.TaskSpec", method, d.dagID, i,
 				))
 			}
-		case TaskSpec, inputs:
+		case *SensorSpec:
+			if opt == nil {
+				panic(fmt.Sprintf(
+					"%s: Dag %q: opts[%d] is a nil *airflow.SensorSpec", method, d.dagID, i,
+				))
+			}
+		case TaskSpec, inputs, SensorSpec:
 		default:
 			// Only a struct that embeds a TaskSpec or a TaskOption gets here.
 			panic(fmt.Sprintf(
@@ -447,6 +461,25 @@ func (d *DagRef) addTask(
 	}
 	if err := checkTeardownSpec(isTeardown, cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
+	}
+	if cfg.hasSensor && !sensor {
+		panic(fmt.Sprintf(
+			"%s: task %q of Dag %q is not a sensor, so it takes no airflow.SensorSpec; "+
+				"add the task with %s",
+			method, taskID, d.dagID, sensorMethodOf(group),
+		))
+	}
+	if sensor && slices.ContainsFunc(cfg.inputs, func(in Input) bool {
+		_, ok := in.(sourceInput)
+		return ok
+	}) {
+		panic(fmt.Sprintf(
+			"%s: task %q of Dag %q has an airflow.Expand among its inputs, so it is a mapped task; "+
+				"a sensor cannot be mapped",
+			method,
+			taskID,
+			d.dagID,
+		))
 	}
 	if _, exists := d.tasksByID[taskID]; exists {
 		panic(fmt.Sprintf(
@@ -516,8 +549,9 @@ func (d *DagRef) addTask(
 				method, taskID, group, decider, isSetup, isTeardown, mapped, cfg.inputs,
 			), decoded,
 		)
-		// newTaskFunction has checked that fn returns either error or (result, error).
-		if fnType.NumOut() == 2 {
+		// newTaskFunction has checked that fn returns either error or (result, error), and the
+		// poke of a sensor (bool, error) or (result, bool, error).
+		if (!sensor && fnType.NumOut() == 2) || (sensor && fnType.NumOut() == 3) {
 			resultType = fnType.Out(0)
 		}
 		d.checkResultType(method, taskID, resultType)
@@ -536,6 +570,12 @@ func (d *DagRef) addTask(
 			d.checkMappedSpec(method, taskID, cfg.spec, taskInputs)
 			wrapped = newMappedTask(wrapped, taskInputs)
 		}
+	}
+	var sensorSettings *bundle.SensorSettings
+	if sensor {
+		settings := cfg.sensor
+		sensorSettings = &settings
+		wrapped = wrapped.(*bundle.SensorFunction).WithSettings(settings)
 	}
 	spec := copySpec(cfg.spec)
 	if spec.MapIndexTemplate != "" {
@@ -561,6 +601,7 @@ func (d *DagRef) addTask(
 		isSetup:       isSetup,
 		isTeardown:    isTeardown,
 		mapped:        mapped,
+		sensor:        sensorSettings,
 	}
 	if isOperator {
 		task.operator = operator
@@ -838,4 +879,13 @@ func taskIDFromFuncName(name string) (string, bool) {
 		return "", false
 	}
 	return name, true
+}
+
+// sensorMethodOf names the method that adds a sensor where the task would go: that of the task
+// group when the task is added through one, and that of the Dag otherwise.
+func sensorMethodOf(group *TaskGroupRef) string {
+	if group != nil {
+		return "airflow.TaskGroupRef.Sensor"
+	}
+	return "airflow.DagRef.Sensor"
 }

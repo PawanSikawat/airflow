@@ -17,11 +17,17 @@
 
 package airflow
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/apache/airflow/go-sdk/internal/bundle"
+)
 
 // TaskOption is an option to [DagRef.Task], [DagRef.If], [DagRef.Switch] and the methods of the
-// same names on [TaskGroupRef]. There are two kinds: a [TaskSpec] sets the attributes of the task
-// that the method adds, and [Inputs] passes the results of other tasks to that task.
+// same names on [TaskGroupRef]. There are three kinds: a [TaskSpec] sets the attributes of the task
+// that the method adds, [Inputs] passes the results of other tasks to that task, and a
+// [SensorSpec] sets the settings of a sensor, which only [DagRef.Sensor] and
+// [TaskGroupRef.Sensor] take.
 //
 // Its only method is unexported, so a type outside this package cannot declare it.
 // A struct that embeds a TaskSpec or a TaskOption still satisfies the interface, but the methods
@@ -36,6 +42,9 @@ type taskConfig struct {
 	// because TaskSpec{} leaves spec at its zero value and Inputs() leaves inputs nil.
 	hasSpec   bool
 	hasInputs bool
+	// sensor holds the settings of the SensorSpec, and hasSensor says that one was applied.
+	sensor    bundle.SensorSettings
+	hasSensor bool
 }
 
 func (s TaskSpec) applyTask(c *taskConfig) error {
@@ -45,5 +54,19 @@ func (s TaskSpec) applyTask(c *taskConfig) error {
 		)
 	}
 	c.spec, c.hasSpec = s, true
+	return nil
+}
+
+func (s SensorSpec) applyTask(c *taskConfig) error {
+	if c.hasSensor {
+		return errors.New(
+			"got more than one airflow.SensorSpec; set all of the sensor's settings in one SensorSpec",
+		)
+	}
+	settings := s.settings()
+	if err := settings.Check(); err != nil {
+		return err
+	}
+	c.sensor, c.hasSensor = settings, true
 	return nil
 }

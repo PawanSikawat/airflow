@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"runtime/debug"
 	"slices"
 	"time"
@@ -98,6 +99,7 @@ func RunTask(
 		RescheduleCount: details.TIContext.TaskRescheduleCount,
 		FirstStart:      utcPtr(details.TIContext.FirstTaskRescheduleStartDate),
 		FetchFirstStart: client.getTaskRescheduleStartDate,
+		Getenv:          os.Getenv,
 	})
 	ctx = context.WithValue(ctx, sdkcontext.XComSequenceKey, sdkcontext.XComSequenceFunc(
 		func(ctx context.Context, taskID, key string) sdk.XComSequence {

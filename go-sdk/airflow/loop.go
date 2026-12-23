@@ -210,7 +210,7 @@ func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 			panic(r)
 		}
 	}()
-	d.addTask(method, g, gateFn, gateOpts, loop, false, false, false)
+	d.addTask(method, g, gateFn, gateOpts, loop, false, false, false, false)
 
 	d.mu.Lock()
 	defer d.mu.Unlock()

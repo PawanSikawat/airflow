@@ -124,7 +124,7 @@ func (g *TaskGroupRef) TaskGroup(groupID string, spec ...TaskGroupSpec) *TaskGro
 // TaskGroupRef.TaskGroup returned, for example a copy of it.
 func (g *TaskGroupRef) Task(fn any, opts ...TaskOption) *TaskRef {
 	const method = "airflow.TaskGroupRef.Task"
-	return g.groupDag(method).addTask(method, g, fn, opts, nil, false, false, false)
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, false, false, false, false)
 }
 
 // MappedTask adds a mapped task to the Dag of g, inside g, and returns it. It is
@@ -132,7 +132,7 @@ func (g *TaskGroupRef) Task(fn any, opts ...TaskOption) *TaskRef {
 // [TaskGroupRef.Task] describes.
 func (g *TaskGroupRef) MappedTask(fn any, opts ...TaskOption) *TaskRef {
 	const method = "airflow.TaskGroupRef.MappedTask"
-	return g.groupDag(method).addTask(method, g, fn, opts, nil, false, false, true)
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, false, false, true, false)
 }
 
 // Setup adds a setup task to the Dag of g, inside g, and returns it. It is [DagRef.Setup] for a
@@ -142,7 +142,7 @@ func (g *TaskGroupRef) MappedTask(fn any, opts ...TaskOption) *TaskRef {
 // Setup panics for the reasons that DagRef.Setup and TaskGroupRef.Task list.
 func (g *TaskGroupRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 	const method = "airflow.TaskGroupRef.Setup"
-	return g.groupDag(method).addTask(method, g, fn, opts, nil, true, false, false)
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, true, false, false, false)
 }
 
 // Teardown adds a teardown task to the Dag of g, inside g, and returns it. It is
@@ -155,7 +155,7 @@ func (g *TaskGroupRef) Setup(fn any, opts ...TaskOption) *TaskRef {
 // Teardown panics for the reasons that DagRef.Teardown and TaskGroupRef.Task list.
 func (g *TaskGroupRef) Teardown(fn any, opts ...TaskOption) *TaskRef {
 	const method = "airflow.TaskGroupRef.Teardown"
-	return g.groupDag(method).addTask(method, g, fn, opts, nil, false, true, false)
+	return g.groupDag(method).addTask(method, g, fn, opts, nil, false, true, false, false)
 }
 
 // If adds a condition to the Dag of g, inside g, and returns it. It is [DagRef.If] for a

@@ -55,6 +55,9 @@ type SensorRun struct {
 	// FetchFirstStart asks the supervisor for that date, for a context that has a count and no
 	// date. It returns nil when the supervisor has none.
 	FetchFirstStart func(ctx context.Context) (*time.Time, error)
+	// Getenv reads the environment, for AIRFLOW__SENSORS__DEFAULT_TIMEOUT. The runtime passes
+	// os.Getenv. A nil Getenv reads nothing, so the default timeout is Python's.
+	Getenv func(string) string
 }
 
 type sensorRunKey struct{}

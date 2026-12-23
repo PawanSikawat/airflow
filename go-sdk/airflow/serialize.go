@@ -27,6 +27,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/apache/airflow/go-sdk/internal/bundle"
 )
 
 // A serialized Dag is the Dag JSON that Airflow stores for a Dag and that its scheduler reads.
@@ -465,6 +467,9 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 	if spec.Queue == "" {
 		spec.Queue = d.spec.Queue
 	}
+	if task.sensor != nil {
+		writeSensor(data, task.sensor)
+	}
 	if task.isSetup {
 		data["is_setup"] = true
 	}
@@ -881,4 +886,19 @@ func (d *DagRef) collectGroupEdgesLocked() map[*TaskGroupRef]*groupEdgeIDs {
 		}
 	}
 	return edges
+}
+
+// sensorUIColor is the colour that Python's BaseSensorOperator gives a sensor in the Airflow UI.
+// Python serializes it as a class attribute, and the SDK writes it as the constant it is, with no
+// way for the author to change it.
+const sensorUIColor = "#e6f1f2"
+
+// writeSensor writes what makes a task a sensor, as Python writes it: _is_sensor, which Airflow
+// reads only when it is true, so that the scheduler holds the task for reschedule, reschedule, which
+// is always written, and the colour. Python writes none of the settings: the worker reads them from
+// the operator it builds, and a Go sensor reads them when it runs.
+func writeSensor(data map[string]any, settings *bundle.SensorSettings) {
+	data["_is_sensor"] = true
+	data["reschedule"] = settings.Mode != nil && *settings.Mode == bundle.SensorModeReschedule
+	data["ui_color"] = sensorUIColor
 }
