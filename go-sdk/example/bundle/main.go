@@ -27,6 +27,7 @@ import (
 	"github.com/apache/airflow/go-sdk/airflow"
 	"github.com/apache/airflow/go-sdk/example/bundle/concurrentxcom"
 	"github.com/apache/airflow/go-sdk/example/bundle/loopstub"
+	"github.com/apache/airflow/go-sdk/example/bundle/mappedstub"
 	"github.com/apache/airflow/go-sdk/example/bundle/taskflowbinding"
 	"github.com/apache/airflow/go-sdk/example/bundle/taskstate"
 	"github.com/apache/airflow/go-sdk/example/bundle/variablewrite"
@@ -50,6 +51,12 @@ func main() {
 
 		airflow.TaskHandler("go_loop_stub", "refine.improve", loopstub.Improve),
 		airflow.TaskHandler("go_loop_stub", "refine.evaluate", loopstub.Evaluate),
+
+		airflow.TaskHandler("go_mapped_stub", "shout", mappedstub.Shout),
+		airflow.TaskHandler("go_mapped_stub", "tag", mappedstub.Tag),
+		airflow.TaskHandler("go_mapped_stub", "pair", mappedstub.Pair),
+		airflow.TaskHandler("go_mapped_stub", "length", mappedstub.Length),
+		airflow.TaskHandler("go_mapped_stub", "total", mappedstub.Total),
 
 		airflow.TaskHandler("taskflow_binding_dag", "make_config", taskflowbinding.MakeConfig),
 		airflow.TaskHandler("taskflow_binding_dag", "make_numbers", taskflowbinding.MakeNumbers),

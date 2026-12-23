@@ -902,3 +902,71 @@ func TestAMappedTerminalTaskOfALoopIsMarkedAsExpanded(t *testing.T) {
 	loop := serializedGroup(t, got, "refine")["loop"].(map[string]any)
 	assert.Equal(t, "refine.takeStringArg", loop["terminal_task_id"])
 }
+
+func listOwners(Context) (map[string]int, error)         { return nil, nil }
+func sumSequence(Context, XComSequence) (int, error)     { return 0, nil }
+func labelEntry(Context, Entry[int]) (string, error)     { return "", nil }
+func pairUp(Context, []any) (string, error)              { return "", nil }
+func sizeOfFile(Context, string, string) (int, error)    { return 0, nil }
+func doubleAll(Context, int) (int, error)                { return 0, nil }
+func seedNumbers(Context) ([]int, error)                 { return nil, nil }
+func gateOnSequence(Context, XComSequence) (bool, error) { return true, nil }
+
+// mappedFixtureDag is the Dag that core's checks read through testdata/mapped-dag.json: every
+// shape of mapped input next to a task that reduces it.
+func mappedFixtureDag() *DagRef {
+	dag := Dag("go_mapped_fixture", DagSpec{Queue: "golang"})
+	files := dag.Task(listStrings, TaskSpec{TaskID: "files"})
+	more := dag.Task(listStrings, TaskSpec{TaskID: "more"})
+	owners := dag.Task(listOwners)
+	sizes := dag.MappedTask(sizeOfFile, Inputs(Literal("csv"), Expand(files).Map(trimString)),
+		TaskSpec{TaskID: "measure", Retries: 2, TaskDisplayName: "Measure files"})
+	dag.MappedTask(pairUp, Inputs(Expand(files).Zip(Expand(more)).FillValue([]any{"-"})),
+		TaskSpec{TaskID: "pair"})
+	dag.MappedTask(
+		takeStringArg,
+		Inputs(Expand(files).Concat(Expand(more))),
+		TaskSpec{TaskID: "chain"},
+	)
+	dag.MappedTask(labelEntry, Inputs(Expand(owners)), TaskSpec{TaskID: "label"})
+	dag.MappedTask(
+		takeStringArg,
+		Inputs(Expand(Literal([]string{"a", "b"}))),
+		TaskSpec{TaskID: "literal"},
+	)
+	dag.MappedTask(sizeOfFile, Inputs(Expand(files), Expand(more)), TaskSpec{TaskID: "grid"})
+	dag.Task(sumSequence, Inputs(sizes), TaskSpec{TaskID: "summarize"})
+	return dag
+}
+
+// mappedLoopFixtureDag has a mapped terminal task that feeds the gate, and a mapped body task that
+// a task outside the loop reads through a sequence.
+func mappedLoopFixtureDag() *DagRef {
+	dag := Dag("go_mapped_loop_fixture", DagSpec{Queue: "golang"})
+	rounds := dag.TaskGroup("rounds")
+	seed := rounds.Task(seedNumbers, TaskSpec{TaskID: "seed"})
+	doubled := rounds.MappedTask(doubleAll, Inputs(Expand(seed)), TaskSpec{TaskID: "double"})
+	rounds.Loop(3, Until(gateOnSequence, Inputs(doubled), TaskSpec{TaskID: "gate"}))
+	dag.Task(sumSequence, Inputs(doubled), TaskSpec{TaskID: "collect"})
+	return dag
+}
+
+func TestTheFixturesCoreChecksReadAreWhatTheSerializerWrites(t *testing.T) {
+	for name, dag := range map[string]*DagRef{
+		"mapped-dag":      mappedFixtureDag(),
+		"mapped-loop-dag": mappedLoopFixtureDag(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			Bundle().Register(dag)
+			raw, err := json.MarshalIndent(dag.serialize("mapped.go", "mapped.go"), "", "  ")
+			require.NoError(t, err)
+			path := "testdata/" + name + ".json"
+			if os.Getenv("UPDATE_GOLDEN") != "" {
+				require.NoError(t, os.WriteFile(path, append(raw, '\n'), 0o644))
+			}
+			want, err := os.ReadFile(path)
+			require.NoError(t, err, "run the test with UPDATE_GOLDEN=1 to write the file")
+			assert.JSONEq(t, string(want), string(raw))
+		})
+	}
+}

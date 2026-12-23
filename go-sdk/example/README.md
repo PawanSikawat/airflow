@@ -97,6 +97,9 @@ These Dags are declared entirely in Go:
 | `go_native_report`                             | `native/report.go`         | A Dag declared in its own file, which the Code view shows                              |
 | `go_native_loop`                               | `native/loop.go`           | A task loop that an until function stops, a fixed-count loop, and an `XComSequence`    |
 | `go_native_loop_capped`                        | `native/loop.go`           | A loop that reaches its bound without its gate saying stop, which fails the run        |
+| `go_native_mapped`                             | `native/mapped.go`         | Mapped tasks: `Expand`, `Map`, `Zip`, `Concat`, `Entry`, a struct, a skip, a reduce    |
+| `go_native_mapped_failures`                    | `native/mapped.go`         | A `Map` callable that fails and is retried, and one that skips every instance          |
+| `go_native_mapped_loop`                        | `native/mapped.go`         | A mapped terminal task of a loop body that feeds the gate                              |
 | `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml` | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of
@@ -122,6 +125,7 @@ The Python Dags in `go-sdk/dags/go_examples.py` declare stub tasks, and `bundle/
 | `go_loop_stub`         | Stub tasks in a task loop body, reading their iteration with `actx.Loop()`     |
 | `variable_write_dag`   | Writing and deleting Variables                                                 |
 | `task_state_dag`       | The task state store                                                           |
+| `go_mapped_stub`       | Mapped stub tasks: a Python `map`, a dict, a zip, a skip, and a reduce         |
 
 `simple_dag` reads one Variable:
 

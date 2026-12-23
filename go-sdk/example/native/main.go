@@ -56,6 +56,9 @@ func main() {
 		newTeardownFailureDag("go_native_teardown_fails_lenient", false),
 		newLoopDag(),
 		newCappedLoopDag(),
+		newMappedDag(),
+		newMappedFailuresDag(),
+		newMappedLoopDag(),
 	)
 
 	if err := bundle.Serve(); err != nil {

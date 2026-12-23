@@ -160,6 +160,13 @@ dags:
     tasks:
       - "refine.improve"
       - "refine.evaluate"
+  "go_mapped_stub":
+    tasks:
+      - "shout"
+      - "tag"
+      - "pair"
+      - "length"
+      - "total"
   "simple_dag":
     tasks:
       - "extract"
