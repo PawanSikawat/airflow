@@ -149,6 +149,12 @@ func Sensor(poke any, spec SensorSpec) SensorFunc {
 	if err != nil {
 		panic(fmt.Sprintf("airflow.Sensor: %v", err))
 	}
+	if pokeType := reflect.TypeOf(poke); pokeType.NumOut() == 3 &&
+		holdsPathByValue(pokeType.Out(0), false, map[pathVisit]bool{}) {
+		panic(fmt.Sprintf(
+			"airflow.Sensor: poke returns %s, which is or holds an airflow.ObjectStoragePathRef "+
+				"by value, %s", pokeType.Out(0), pathByValueHint))
+	}
 	settings := spec.settings()
 	if err := settings.Check(); err != nil {
 		panic(fmt.Sprintf("airflow.Sensor: %v", err))

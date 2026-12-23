@@ -105,10 +105,18 @@ func holdsEntry(t reflect.Type, seen map[reflect.Type]bool) (reflect.Type, bool)
 	return nil, false
 }
 
-// checkResultType panics for a task whose result is or holds an airflow.Entry, which only decodes.
+// checkResultType panics for a task whose result is or holds an airflow.Entry, which only decodes,
+// and for one that holds an airflow.ObjectStoragePathRef by value, which is written as {}.
 func (d *DagRef) checkResultType(method, taskID string, result reflect.Type) {
 	if result == nil {
 		return
+	}
+	if holdsPathByValue(result, false, map[pathVisit]bool{}) {
+		panic(fmt.Sprintf(
+			"%s: task %q of Dag %q returns %s, which is or holds an airflow.ObjectStoragePathRef "+
+				"by value, %s",
+			method, taskID, d.dagID, result, pathByValueHint,
+		))
 	}
 	if entry, ok := holdsEntry(result, map[reflect.Type]bool{}); ok {
 		panic(fmt.Sprintf(

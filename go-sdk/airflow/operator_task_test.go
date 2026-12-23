@@ -298,3 +298,63 @@ func TestAnOperatorTaskCannotReadALoopBodyFromOutsideTheLoop(t *testing.T) {
 		func() { airflow.Bundle().Register(dag) },
 	)
 }
+
+type pathResult struct{ P airflow.ObjectStoragePathRef }
+
+type pathOperator struct{}
+
+func (pathOperator) Execute(airflow.Context, echoArgs) (pathResult, error) {
+	return pathResult{}, nil
+}
+
+type pathPoker struct{}
+
+func (pathPoker) Poke(airflow.Context, echoArgs) (airflow.ObjectStoragePathRef, bool, error) {
+	return airflow.ObjectStoragePathRef{}, true, nil
+}
+
+// The result of an operator is pushed as the result of a function task is, so the Dag refuses a
+// path held by value for it too, which encoding/json writes as {}.
+func TestAnOperatorTaskWhoseResultHoldsAPathByValueIsRefused(t *testing.T) {
+	const hint = "which encoding/json writes as {} where it cannot take its address, and no error says so; " +
+		"hold it as a *airflow.ObjectStoragePathRef"
+	byValue := provider.Define(
+		provider.Meta{Module: "ops.path", ClassName: "Path"},
+		func() airflow.Operator[echoArgs, pathResult] { return pathOperator{} },
+	)
+	sensor := provider.Define(
+		provider.Meta{Module: "ops.path", ClassName: "PathSensor"},
+		func() airflow.Operator[echoArgs, airflow.ObjectStoragePathRef] {
+			return &airflow.BaseSensor[echoArgs, airflow.ObjectStoragePathRef]{Poker: pathPoker{}}
+		},
+	)
+	byPointer := provider.Define(
+		provider.Meta{Module: "ops.path", ClassName: "PathPointer"},
+		func() airflow.Operator[echoArgs, *airflow.ObjectStoragePathRef] {
+			return pointerOperator{}
+		},
+	)
+	args := echoArgs{Text: airflow.Of("t")}
+
+	assert.PanicsWithValue(
+		t,
+		`airflow.DagRef.Task: task "e" of Dag "d" returns airflow_test.pathResult, which is or holds an `+
+			"airflow.ObjectStoragePathRef by value, "+hint,
+		func() { airflow.Dag("d").Task(byValue(args), airflow.TaskSpec{TaskID: "e"}) },
+	)
+	assert.PanicsWithValue(
+		t,
+		`airflow.DagRef.Task: task "e" of Dag "d" returns airflow.ObjectStoragePathRef, which is or `+
+			"holds an airflow.ObjectStoragePathRef by value, "+hint,
+		func() { airflow.Dag("d").Task(sensor(args), airflow.TaskSpec{TaskID: "e"}) },
+	)
+	assert.NotPanics(t, func() {
+		airflow.Dag("d").Task(byPointer(args), airflow.TaskSpec{TaskID: "e"})
+	})
+}
+
+type pointerOperator struct{}
+
+func (pointerOperator) Execute(airflow.Context, echoArgs) (*airflow.ObjectStoragePathRef, error) {
+	return nil, nil
+}

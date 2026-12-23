@@ -526,6 +526,7 @@ func (d *DagRef) addTask(
 	}
 	if isOperator {
 		resultType = operator.ResultType()
+		d.checkResultType(method, taskID, resultType)
 		operatorUpstreams = d.operatorUpstreamsLocked(method, taskID, operator)
 	}
 	if isTrigger && mapped {

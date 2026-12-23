@@ -241,7 +241,7 @@ func copyStorageOptions(options map[string]any) (map[string]any, error) {
 // and a file URL that names a host. A bad URL is a mistake in the Dag, and the panic of a task
 // fails that try. A file path may hold "?" and "#", which are part of its name.
 func ObjectStoragePath(url string, opts ...ObjectStoragePathOption) *ObjectStoragePathRef {
-	p, err := parseObjectStoragePath(url)
+	p, _, err := parseObjectStoragePath(url)
 	if err != nil {
 		panic(err.Error())
 	}
@@ -251,33 +251,34 @@ func ObjectStoragePath(url string, opts ...ObjectStoragePathOption) *ObjectStora
 	return p
 }
 
-// parseObjectStoragePath reads a URL, or an absolute path, into a path with no connection
-// options. It returns the error that [ObjectStoragePath] panics with.
-func parseObjectStoragePath(raw string) (*ObjectStoragePathRef, error) {
+// parseObjectStoragePath reads a URL, or an absolute path, into a path with no storage options.
+// hasUserinfo says whether the authority of the URL had an "@", even an empty connection before
+// it. It returns the error that [ObjectStoragePath] panics with.
+func parseObjectStoragePath(raw string) (p *ObjectStoragePathRef, hasUserinfo bool, err error) {
 	notURL := fmt.Errorf(
 		"airflow.ObjectStoragePath: %q is not an object storage URL; "+
 			"use scheme://[conn_id@]container/key or an absolute path", raw)
 	if raw == "" {
-		return nil, notURL
+		return nil, false, notURL
 	}
 	if strings.ContainsAny(raw, "\t\r\n") {
-		return nil, fmt.Errorf(controlCharacterError, raw)
+		return nil, false, fmt.Errorf(controlCharacterError, raw)
 	}
 	if !utf8.ValidString(raw) {
-		return nil, fmt.Errorf(invalidUTF8Error, raw)
+		return nil, false, fmt.Errorf(invalidUTF8Error, raw)
 	}
-	p := &ObjectStoragePathRef{valid: true, options: map[string]any{}}
+	p = &ObjectStoragePathRef{valid: true, options: map[string]any{}}
 	if strings.HasPrefix(raw, "/") {
 		p.key = bareKey(raw[1:])
-		return p, nil
+		return p, false, nil
 	}
 	scheme, rest, found := strings.Cut(raw, "://")
 	if !found || !isScheme(scheme) {
-		return nil, notURL
+		return nil, false, notURL
 	}
 	p.protocol = strings.ToLower(scheme)
 	if isStoreScheme(p.protocol) && strings.ContainsAny(raw, "?#") {
-		return nil, fmt.Errorf(
+		return nil, false, fmt.Errorf(
 			"airflow.ObjectStoragePath: %q has a \"?\" or \"#\"; an object key cannot hold them",
 			raw,
 		)
@@ -286,6 +287,7 @@ func parseObjectStoragePath(raw string) (*ObjectStoragePathRef, error) {
 	if at := strings.LastIndex(authority, "@"); at >= 0 {
 		p.connID, authority = authority[:at], authority[at+1:]
 		p.hasConnID = p.connID != ""
+		hasUserinfo = true
 	}
 	p.container = authority
 	if p.protocol == "memory" && p.container == "" {
@@ -295,22 +297,22 @@ func parseObjectStoragePath(raw string) (*ObjectStoragePathRef, error) {
 	}
 	switch {
 	case isFileScheme(p.protocol) && p.container != "":
-		return nil, fmt.Errorf(
+		return nil, false, fmt.Errorf(
 			"airflow.ObjectStoragePath: %q names a host; write %s:///path for a file on this machine",
 			raw,
 			p.protocol,
 		)
 	case isFileScheme(p.protocol) && !hasPath:
-		return nil, fmt.Errorf(
+		return nil, false, fmt.Errorf(
 			"airflow.ObjectStoragePath: %q has no path; write %s:///path for a file on this machine",
 			raw,
 			p.protocol,
 		)
 	case !isFileScheme(p.protocol) && p.container == "":
-		return nil, fmt.Errorf("airflow.ObjectStoragePath: %q has no container", raw)
+		return nil, false, fmt.Errorf("airflow.ObjectStoragePath: %q has no container", raw)
 	}
 	p.key = p.cleanKey(path)
-	return p, nil
+	return p, hasUserinfo, nil
 }
 
 // keepsTrailingSlash reports whether Python keeps the slashes at the end of the key of a URL with

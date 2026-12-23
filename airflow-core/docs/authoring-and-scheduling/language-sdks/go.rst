@@ -1295,6 +1295,53 @@ cases: a path with no scheme, and an empty connection ID. Only the envelope has 
     A scheme that no backend serves, such as ``foo://x``, builds, and a read or a write of it fails with
     ``airflow.ErrNoStorageBackend``, where Python refuses the scheme when it builds the path.
 
+A path travels between tasks as an XCom, in the form that Python writes for an ``ObjectStoragePath``, so a Python
+task, a Go task and a stub task all read each other's paths. Return a ``*airflow.ObjectStoragePathRef`` from a
+task, put one in a ``[]``, a ``map`` or a struct that the task returns, or pass one with ``airflow.Literal``. A
+parameter of type ``*airflow.ObjectStoragePathRef``, or a struct, slice or map of them, takes the path from the
+result of another task, from a literal and from an argument of a stub task, and ``UnmarshalAt`` and
+``UnmarshalJSONValue`` read one into a pointer to it:
+
+.. code-block:: go
+
+    func extract(actx airflow.Context) (*airflow.ObjectStoragePathRef, error) {
+        return airflow.ObjectStoragePath("s3://aws_default@bucket/raw/data.json"), nil
+    }
+
+    func load(actx airflow.Context, source *airflow.ObjectStoragePathRef) error {
+        actx.Logger().Info("loading", "from", source.String())
+        return nil
+    }
+
+A read with no type, such as ``GetXCom`` or a parameter of type ``any``, returns the envelope as a
+``map[string]any``.
+
+.. note::
+
+    Keep a path in a struct field, a map or a slice as a ``*airflow.ObjectStoragePathRef``. A path held by value is
+    written by ``encoding/json`` as ``{}``, with no error, because ``MarshalJSON`` has a pointer receiver and
+    ``encoding/json`` calls such a method only for a value it can take the address of. So the Dag refuses it when it
+    is built: ``DagRef.Task``, ``DagRef.Sensor``, ``airflow.TaskHandler`` and ``airflow.Sensor`` panic for a task
+    whose result type is or holds an ``airflow.ObjectStoragePathRef`` by value, at any depth, and ``airflow.Literal``
+    fails for a value that holds one. The check looks where ``encoding/json`` looks: it goes into the exported fields
+    and into an embedded unexported struct, and it skips a field tagged ``json:"-"`` and a type that has its own
+    ``MarshalJSON`` or ``MarshalText``. The error says to use ``*airflow.ObjectStoragePathRef``. A path inside an
+    ``any`` cannot be checked before it is written, so keep to the pointer there too. A parameter may be a path by
+    value, which only decodes.
+
+.. note::
+
+    Python's serde writes ``kwargs``, the storage options, for every path, so the envelope always holds it and its
+    bytes are the ones that Python writes; a task reads an envelope without it, as Python's ``deserialize`` does. A
+    number in the options is stored as ``encoding/json`` writes it, so ``5.0`` arrives in Python as ``5``. A task reads
+    what Python's ``deserialize`` reads, except that the envelope must name its version as an integer, the ``conn_id``
+    must be a string or ``null``, and ``kwargs`` must not hold ``conn_id`` or ``protocol``, which Python's reader
+    takes as arguments of its own and refuses. A version above ``1`` fails with Python's text. The connection in the
+    URL wins over the ``conn_id`` field, as in Python. A ``conn_id`` that is used is held to what ``WithConnID`` is
+    held to: it must not hold a ``/``, a tab, a carriage return or a line feed, and for a store a ``?`` or a ``#``. A
+    ``conn_id`` of ``""`` is a connection of its own, as in Python, and the envelope of a path built with
+    ``WithConnID("")`` carries it, where the text of the path cannot.
+
 .. _go-sdk/logging:
 
 Logging

@@ -73,7 +73,8 @@ type Meta struct {
 // Define panics if newOperator is nil, if Meta has an empty field, if A is not a struct or a
 // pointer to one, if a field breaks the rules above or two fields take one name, or if R is a
 // func, a chan or an unsafe pointer. The function it returns does not panic: a task whose
-// arguments cannot be written makes the method that adds it panic.
+// arguments cannot be written makes the method that adds it panic, and so does one whose R is or
+// holds an airflow.ObjectStoragePathRef by value, as for the result of a function task.
 func Define[A, R any](
 	meta Meta,
 	newOperator func() airflow.Operator[A, R],

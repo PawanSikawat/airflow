@@ -73,9 +73,13 @@ func Literal(value any) Expandable {
 }
 
 // copyLiteral returns a copy of value made by way of JSON, with each number in the type that
-// copyConf gives it. It returns an error for a value that JSON cannot hold, and for a *TaskRef
-// anywhere in value.
+// copyConf gives it. It returns an error for a value that JSON cannot hold, for a *TaskRef
+// anywhere in value, and for an ObjectStoragePathRef held by value, which JSON writes as {}.
 func copyLiteral(value any) (any, error) {
+	if path, found := findPathByValue(reflect.ValueOf(value), "value", map[uintptr]bool{}); found {
+		return nil, fmt.Errorf("%s is an airflow.ObjectStoragePathRef held by value, %s",
+			path, pathByValueHint)
+	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return nil, err

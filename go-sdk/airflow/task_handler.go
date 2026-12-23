@@ -66,6 +66,14 @@ func TaskHandler(dagID, taskID string, fn any) Registerable {
 	if err != nil {
 		panic(fmt.Sprintf("airflow.TaskHandler(%q, %q): %v", dagID, taskID, err))
 	}
+	if fnType := reflect.TypeOf(fn); fnType.NumOut() == 2 &&
+		holdsPathByValue(fnType.Out(0), false, map[pathVisit]bool{}) {
+		panic(fmt.Sprintf(
+			"airflow.TaskHandler(%q, %q): fn returns %s, which is or holds an "+
+				"airflow.ObjectStoragePathRef by value, %s",
+			dagID, taskID, fnType.Out(0), pathByValueHint,
+		))
+	}
 	return &taskHandler{dagID: dagID, taskID: taskID, task: task}
 }
 
