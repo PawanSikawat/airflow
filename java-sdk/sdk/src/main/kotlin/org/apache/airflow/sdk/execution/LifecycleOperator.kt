@@ -43,6 +43,15 @@ internal interface LifecycleOperator {
     client: Client,
   )
 
+  /** The template fields to have Airflow render, by Python name, as the Dag recorded them: none for a task. */
+  fun templateValues(): Map<String, Any?>
+
+  /** Replaces a template field's value with the one Airflow rendered. */
+  fun setRendered(
+    name: String,
+    rendered: Any?,
+  )
+
   val hasPreExecute: Boolean
 
   fun preExecute(
@@ -78,6 +87,13 @@ internal class TaskOperator(
   override val returnsValue: Boolean get() = task is ValueTask && task.returnsValue()
   override val hasPreExecute: Boolean get() = false
   override val hasPostExecute: Boolean get() = false
+
+  override fun templateValues(): Map<String, Any?> = emptyMap()
+
+  override fun setRendered(
+    name: String,
+    rendered: Any?,
+  ) = throw IllegalStateException("A task has no template field '$name'")
 
   override fun construct(
     request: StartupDetails,
@@ -122,6 +138,9 @@ internal class OperatorRun(
 ) : LifecycleOperator {
   private val operator = operator as Operator<Any?>
 
+  /** The templated arguments whose binding is a literal, which are what Airflow renders; a result of another task is not. */
+  private val literals = linkedMapOf<String, Any?>()
+
   override val returnsValue: Boolean get() = spec.returnsValue
   override val hasPreExecute: Boolean get() = spec.hasPreExecute
   override val hasPostExecute: Boolean get() = spec.hasPostExecute
@@ -161,6 +180,24 @@ internal class OperatorRun(
         continue
       }
       set(param, client.resolveBinding(binding))
+      if (param.templated && binding is ArgBinding.Literal) literals[param.pythonName] = binding.value
+    }
+  }
+
+  override fun templateValues(): Map<String, Any?> = literals
+
+  override fun setRendered(
+    name: String,
+    rendered: Any?,
+  ) {
+    val param = spec.paramByPythonName(name) ?: error("operator ${spec.operatorClass.name} has no template field '$name'")
+    try {
+      param.javaField.set(operator, decodeParam(param, rendered))
+    } catch (e: IllegalArgumentException) {
+      throw IllegalArgumentException(
+        "template field \"$name\" (${param.label}): cannot decode the rendered value into ${param.type.typeName}: ${e.message}",
+        e,
+      )
     }
   }
 

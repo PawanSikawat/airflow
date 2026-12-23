@@ -190,6 +190,7 @@ internal fun resolveMappedArgs(
 internal object Steps {
   const val RESOLVE = "resolve"
   const val CONSTRUCT = "construct"
+  const val RENDER = "render"
   const val PRE_EXECUTE = "preExecute"
   const val EXECUTE = "execute"
   const val DECIDE = "decide"
@@ -282,6 +283,7 @@ internal object TaskRunner {
     context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
     operator.construct(request, taskDef, context, client)
     if (instance is StoppableTask) cancellation?.hold(instance, context)
+    renderTemplateFields(request, operator, client)
     if (operator.hasPreExecute) {
       step(request, Steps.PRE_EXECUTE)
       operator.preExecute(context, client)
@@ -312,6 +314,26 @@ internal object TaskRunner {
       client.setXCom(value = result)
     }
     return TaskResult.success()
+  }
+
+  /**
+   * Has Airflow render the template fields that the Dag passed as a literal, in one request, and sets each rendered value.
+   * Nothing is sent when there is none. Rendering is outside `execute`, as in Python, where only `execute` is timed.
+   */
+  private fun renderTemplateFields(
+    request: StartupDetails,
+    operator: LifecycleOperator,
+    client: Client,
+  ) {
+    val values = operator.templateValues()
+    if (values.isEmpty()) return
+    val names = values.keys.sorted()
+    logger.info("Operator step", mapOf("task_id" to request.ti.taskId, "step" to Steps.RENDER, "fields" to names))
+    val rendered = client.impl.renderTemplateFields(values)
+    for (name in names) {
+      check(name in rendered) { "the supervisor did not render the template field \"$name\"" }
+      operator.setRendered(name, rendered[name])
+    }
   }
 
   /** The single place every failure of a run leaves through, which says how the run ends. */

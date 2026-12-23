@@ -88,6 +88,45 @@ class OperatorRunTest {
     Assertions.assertEquals(listOf(false, false, true), hooks(OperatorFixtures.DerivedOperator::class.java))
     Assertions.assertEquals(listOf(false, false, true), hooks(OperatorFixtures.InheritingOperator::class.java))
     Assertions.assertEquals(listOf(false, false, false), hooks(OperatorFixtures.MistypedOperator::class.java))
+    // Kotlin gives a class a stub for each default method it does not override, which is no override.
+    Assertions.assertEquals(listOf(true, false, false), hooks(RenderTarget::class.java))
+    Assertions.assertEquals(listOf(true, true, true), hooks(KotlinOverridesAll::class.java))
+    Assertions.assertEquals(listOf(false, false, false), hooks(KotlinOverridesNothing::class.java))
+    // A concrete result type, in Java and in Kotlin, as the e2e's operators have.
+    Assertions.assertEquals(listOf(true, true, false), hooks(OperatorFixtures.Scripted::class.java))
+    Assertions.assertEquals(listOf(false, true, false), hooks(KotlinStringPost::class.java))
+    // A generic base, which erases its type variable, still overrides.
+    Assertions.assertEquals(listOf(false, true, false), hooks(OperatorFixtures.FromGenericBase::class.java))
+    // An interface between Operator and the class: Java and Kotlin agree that overriding nothing is overriding nothing.
+    Assertions.assertEquals(listOf(false, false, false), hooks(OperatorFixtures.JavaMidNothing::class.java))
+    Assertions.assertEquals(listOf(false, false, true), hooks(OperatorFixtures.JavaMidWithKill::class.java))
+    Assertions.assertEquals(listOf(false, false, false), hooks(KotlinMidNothing::class.java))
+    Assertions.assertEquals(listOf(false, false, true), hooks(KotlinMidWithKill::class.java))
+    // Kotlin gives postExecute(..., Int) a bridge; a Java int parameter has none, so it overrides nothing.
+    Assertions.assertEquals(listOf(false, true, false), hooks(KotlinIntPost::class.java))
+    Assertions.assertEquals(listOf(false, false, false), hooks(OperatorFixtures.JavaIntPost::class.java))
+    // A class that delegates the whole interface with `by` counts as overriding every method.
+    Assertions.assertEquals(listOf(true, true, true), hooks(KotlinDelegating::class.java))
+  }
+
+  @Test
+  @DisplayName("Should warn for a primitive postExecute of a Java class, and for none of the overrides that are right")
+  fun shouldWarnOnlyForWhatOverridesNothing() {
+    fun warnings(cls: Class<*>) =
+      org.apache.airflow.sdk.internal.OperatorSpec
+        .of(cls)
+        .mistypedHooks
+
+    Assertions.assertEquals(listOf("postExecute(Context, Client, int)"), warnings(OperatorFixtures.JavaIntPost::class.java))
+    for (cls in listOf(
+      OperatorFixtures.FromGenericBase::class.java,
+      KotlinIntPost::class.java,
+      KotlinStringPost::class.java,
+      OperatorFixtures.Scripted::class.java,
+      KotlinMidNothing::class.java,
+    )) {
+      Assertions.assertEquals(emptyList<String>(), warnings(cls), cls.simpleName)
+    }
   }
 
   @Test
@@ -409,4 +448,375 @@ class OperatorRunTest {
       Assertions.assertTrue(message.startsWith("argument '${bad.second["name"]}' (EchoOperator."), message)
     }
   }
+
+  /** One templated argument of each kind, which the test reads back in execute. */
+  @org.apache.airflow.sdk.provider.ProviderOperator(module = "ops.render", name = "RenderTarget")
+  class RenderTarget : Operator<String> {
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var text: String? = null
+
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var items: List<String>? = null
+
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var strings: Map<String, String>? = null
+
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var objects: Map<String, Any?>? = null
+
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var count: Int = 0
+
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var flag: Boolean = false
+
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var anything: Any? = null
+
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var wait: Duration? = null
+
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var at: Instant? = null
+
+    @JvmField
+    @org.apache.airflow.sdk.Airflow.Param(templated = true)
+    var point: OperatorFixtures.Point? = null
+
+    @JvmField @org.apache.airflow.sdk.Airflow.Param
+    var plain: String = "plain"
+
+    override fun preExecute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ) {
+      events += "preExecute"
+    }
+
+    override fun execute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ): String {
+      seen =
+        mapOf(
+          "text" to text,
+          "items" to items,
+          "strings" to strings,
+          "objects" to objects,
+          "count" to count,
+          "flag" to flag,
+          "anything" to anything,
+          "wait" to wait,
+          "at" to at,
+          "point" to point,
+          "plain" to plain,
+        )
+      return "ok"
+    }
+
+    companion object {
+      var seen: Map<String, Any?> = emptyMap()
+      val events = mutableListOf<String>()
+    }
+  }
+
+  private val everyKind =
+    listOf(
+      literalBinding("text", "run on {{ ds }}"),
+      literalBinding("items", listOf("{{ ds }}", "plain")),
+      literalBinding("strings", mapOf("k" to "{{ ds }}")),
+      literalBinding("objects", mapOf("n" to listOf(1L, "{{ ds }}"), "big" to 9007199254740993L)),
+      literalBinding("count", 3L),
+      literalBinding("flag", true),
+      literalBinding("anything", "{{ ds }}"),
+      literalBinding("wait", 1.5, mapOf("type" to "number", "format" to "duration-seconds")),
+      literalBinding("at", "2026-12-01T08:00:00Z", mapOf("type" to "string", "format" to "date-time")),
+      literalBinding("point", mapOf("x" to 1L, "y" to 2L)),
+      literalBinding("plain", "not templated"),
+    )
+
+  private fun renderTarget() = task("t", RenderTarget::class.java)
+
+  @Test
+  @DisplayName("Should send exactly the literal templated fields in one request, by Python name, and set what comes back")
+  fun shouldRenderEveryKindOfField() {
+    RenderTarget.events.clear()
+    val details = operatorDetails("t", everyKind)
+    val transport = OperatorTransport()
+    transport.render = { values -> values.mapValues { (name, value) -> if (name == "text") "run on 2026-12-01" else value } }
+    LogSender.messages.clear()
+
+    val result =
+      TaskRunner.runTask(
+        bundleOf(renderTarget()),
+        details,
+        org.apache.airflow.sdk
+          .Client(details, transport),
+      )
+
+    Assertions.assertInstanceOf(SucceedTask::class.java, result)
+    Assertions.assertEquals(1, transport.renders.size)
+    Assertions.assertEquals(
+      setOf("text", "items", "strings", "objects", "count", "flag", "anything", "wait", "at", "point"),
+      transport.renders.single().keys,
+      "the plain argument is not a template field",
+    )
+    Assertions.assertEquals(1.5, transport.renders.single()["wait"])
+    Assertions.assertEquals(9007199254740993L, (transport.renders.single()["objects"] as Map<*, *>)["big"])
+    val seen = RenderTarget.seen
+    Assertions.assertEquals("run on 2026-12-01", seen["text"])
+    Assertions.assertEquals(listOf("{{ ds }}", "plain"), seen["items"])
+    Assertions.assertEquals(mapOf("n" to listOf(1L, "{{ ds }}"), "big" to 9007199254740993L), seen["objects"])
+    Assertions.assertEquals(3, seen["count"])
+    Assertions.assertEquals(true, seen["flag"])
+    Assertions.assertEquals(Duration.ofMillis(1500), seen["wait"])
+    Assertions.assertEquals(Instant.parse("2026-12-01T08:00:00Z"), seen["at"])
+    Assertions.assertEquals("not templated", seen["plain"])
+    Assertions.assertEquals(listOf("resolve", "construct", "render", "preExecute", "execute", "push"), stepsLogged())
+    Assertions.assertEquals(
+      listOf("anything", "at", "count", "flag", "items", "objects", "point", "strings", "text", "wait"),
+      LogSender.messages.single { it.arguments["step"] == "render" }.arguments["fields"],
+    )
+  }
+
+  @Test
+  @DisplayName("Should send no request for an operator with no literal template field, one bound to a task result, or a task")
+  fun shouldSendNothingWhenThereIsNothingToRender() {
+    val cases =
+      listOf(
+        task("t", OperatorFixtures.MinimalOperator::class.java) to emptyList(),
+        task("t", RenderTarget::class.java) to listOf(literalBinding("plain", "x")),
+        task("t", RenderTarget::class.java) to listOf(xcomBinding("text", "produce")),
+      )
+    for ((operator, kwargs) in cases) {
+      val details = operatorDetails("t", kwargs)
+      val transport = OperatorTransport(mapOf("produce" to "{{ ds }}"))
+
+      val result =
+        TaskRunner.runTask(
+          bundleOf(operator),
+          details,
+          org.apache.airflow.sdk
+            .Client(details, transport),
+        )
+
+      Assertions.assertInstanceOf(SucceedTask::class.java, result)
+      Assertions.assertEquals(emptyList<Map<String, Any?>>(), transport.renders, "$kwargs")
+    }
+    Assertions.assertEquals("{{ ds }}", RenderTarget.seen["text"], "a result of another task is passed as it is, unrendered")
+    val details = operatorDetails("t")
+    val transport = OperatorTransport()
+    TaskRunner.runTask(
+      bundleOf(TaskDef("t", OperatorBuilder.of<Any?>(OperatorFixtures.PlainOperator::class.java, "PlainOperator").build())),
+      details,
+      org.apache.airflow.sdk
+        .Client(details, transport),
+    )
+    Assertions.assertEquals(emptyList<Map<String, Any?>>(), transport.renders)
+  }
+
+  @Test
+  @DisplayName("Should fail before preExecute with Airflow's own message when a template does not render, and retry")
+  fun shouldFailBeforeAnyHookWhenRenderingFails() {
+    RenderTarget.events.clear()
+    val details = operatorDetails("t", everyKind, shouldRetry = true)
+    val transport = OperatorTransport()
+    transport.render = { throw TemplateRenderException("Template field 'text' failed to render: UndefinedError: 'nope' is undefined") }
+    LogSender.messages.clear()
+
+    val result =
+      TaskRunner.runTask(
+        bundleOf(renderTarget()),
+        details,
+        org.apache.airflow.sdk
+          .Client(details, transport),
+      )
+
+    Assertions.assertInstanceOf(RetryTask::class.java, result)
+    Assertions.assertEquals(emptyList<String>(), RenderTarget.events)
+    Assertions.assertEquals(listOf("resolve", "construct", "render"), stepsLogged())
+    Assertions.assertEquals(
+      "Template field 'text' failed to render: UndefinedError: 'nope' is undefined",
+      (LogSender.messages.single { it.level == Level.ERROR }.arguments["error"] as Throwable).message,
+    )
+    Assertions.assertEquals(emptyList<Pair<String, Any?>>(), transport.xComs)
+  }
+
+  @Test
+  @DisplayName("Should fail when the reply leaves out a field, and ignore a field it adds")
+  fun shouldCheckTheReplyFields() {
+    val details = operatorDetails("t", everyKind)
+    val missing = OperatorTransport().also { t -> t.render = { values -> values - "items" } }
+    val (_, _) = LogSender.messages.clear() to 0
+
+    val failed =
+      TaskRunner.runTask(
+        bundleOf(renderTarget()),
+        details,
+        org.apache.airflow.sdk
+          .Client(details, missing),
+      )
+
+    Assertions.assertEquals(TaskState.State.FAILED, (failed as TaskState).state)
+    Assertions.assertEquals(
+      "the supervisor did not render the template field \"items\"",
+      (LogSender.messages.single { it.level == Level.ERROR }.arguments["error"] as Throwable).message,
+    )
+
+    val extra = OperatorTransport().also { t -> t.render = { values -> values + ("surplus" to "x") } }
+    val details2 = operatorDetails("t", everyKind)
+    val ok =
+      TaskRunner.runTask(
+        bundleOf(renderTarget()),
+        details2,
+        org.apache.airflow.sdk
+          .Client(details2, extra),
+      )
+    Assertions.assertInstanceOf(SucceedTask::class.java, ok)
+  }
+
+  @Test
+  @DisplayName("Should fail naming the field when a rendered value does not decode into its type")
+  fun shouldFailWhenARenderedValueDoesNotDecode() {
+    val details = operatorDetails("t", everyKind)
+    val transport = OperatorTransport().also { t -> t.render = { values -> values + ("count" to "three") } }
+    LogSender.messages.clear()
+
+    val result =
+      TaskRunner.runTask(
+        bundleOf(renderTarget()),
+        details,
+        org.apache.airflow.sdk
+          .Client(details, transport),
+      )
+
+    Assertions.assertInstanceOf(TaskState::class.java, result)
+    val message = (LogSender.messages.single { it.level == Level.ERROR }.arguments["error"] as Throwable).message!!
+    Assertions.assertTrue(
+      message.startsWith("template field \"count\" (RenderTarget.count): cannot decode the rendered value into int: "),
+      message,
+    )
+  }
+
+  @Test
+  @DisplayName("Should render again on a second run of the same task, and keep the author's own values unchanged")
+  fun shouldRenderEachRunOnItsOwn() {
+    val argument = linkedMapOf<String, Any?>("n" to arrayListOf<Any?>("{{ ds }}"))
+    val builder = OperatorBuilder.of<Any?>(RenderTarget::class.java, "RenderTarget").literal("objects", argument)
+    val taskDef = TaskDef("t", builder.build())
+    val bundle = bundleOf(taskDef)
+    val kwargs = listOf(literalBinding("objects", argument))
+    for (run in 1..2) {
+      val details = operatorDetails("t", kwargs)
+      val transport = OperatorTransport()
+      transport.render = { values -> mapOf("objects" to mapOf("n" to listOf("rendered $run"))) }
+      TaskRunner.runTask(
+        bundle,
+        details,
+        org.apache.airflow.sdk
+          .Client(details, transport),
+      )
+      Assertions.assertEquals(mapOf("n" to listOf("rendered $run")), RenderTarget.seen["objects"])
+    }
+    Assertions.assertEquals(linkedMapOf<String, Any?>("n" to arrayListOf<Any?>("{{ ds }}")), argument)
+  }
+
+  @org.apache.airflow.sdk.provider.ProviderOperator(module = "ops.k", name = "KotlinAll")
+  class KotlinOverridesAll : Operator<List<String>> {
+    override fun execute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ): List<String> = emptyList()
+
+    override fun preExecute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ) = Unit
+
+    override fun postExecute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+      result: List<String>,
+    ) = Unit
+
+    override fun onKill(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ) = Unit
+  }
+
+  @org.apache.airflow.sdk.provider.ProviderOperator(module = "ops.k", name = "KotlinNothing")
+  class KotlinOverridesNothing : Operator<Int> {
+    override fun execute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ): Int = 1
+  }
+
+  @org.apache.airflow.sdk.provider.ProviderOperator(module = "ops.k", name = "KotlinStringPost")
+  class KotlinStringPost : Operator<String> {
+    override fun execute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ): String = "x"
+
+    override fun postExecute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+      result: String,
+    ) = Unit
+  }
+
+  @org.apache.airflow.sdk.provider.ProviderOperator(module = "ops.k", name = "KotlinIntPost")
+  class KotlinIntPost : Operator<Int> {
+    override fun execute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ): Int = 1
+
+    override fun postExecute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+      result: Int,
+    ) = Unit
+  }
+
+  interface KotlinMid : Operator<String>
+
+  interface KotlinMidKill : Operator<String> {
+    override fun onKill(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ) = Unit
+  }
+
+  @org.apache.airflow.sdk.provider.ProviderOperator(module = "ops.k", name = "KotlinMidNothing")
+  class KotlinMidNothing : KotlinMid {
+    override fun execute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ): String = "x"
+  }
+
+  @org.apache.airflow.sdk.provider.ProviderOperator(module = "ops.k", name = "KotlinMidWithKill")
+  class KotlinMidWithKill : KotlinMidKill {
+    override fun execute(
+      context: org.apache.airflow.sdk.Context,
+      client: org.apache.airflow.sdk.Client,
+    ): String = "x"
+  }
+
+  @org.apache.airflow.sdk.provider.ProviderOperator(module = "ops.k", name = "KotlinDelegating")
+  class KotlinDelegating(
+    delegate: Operator<String> = KotlinMidNothing(),
+  ) : Operator<String> by delegate
 }

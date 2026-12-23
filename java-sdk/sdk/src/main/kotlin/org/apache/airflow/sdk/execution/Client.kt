@@ -43,6 +43,8 @@ import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
 import org.apache.airflow.sdk.execution.comm.OKResponse
 import org.apache.airflow.sdk.execution.comm.PrevSuccessfulDagRunResult
 import org.apache.airflow.sdk.execution.comm.PutVariable
+import org.apache.airflow.sdk.execution.comm.RenderTemplateFields
+import org.apache.airflow.sdk.execution.comm.RenderedTemplateFieldsResult
 import org.apache.airflow.sdk.execution.comm.SetRenderedMapIndex
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.SetXCom
@@ -57,6 +59,11 @@ import org.apache.airflow.sdk.execution.comm.XComSequenceIndexResult
 import org.apache.airflow.sdk.execution.comm.XComSequenceSliceResult
 import java.time.OffsetDateTime
 import java.util.UUID
+
+/** Airflow could not render a template field, and says why in its own words. */
+internal class TemplateRenderException(
+  message: String,
+) : RuntimeException(message)
 
 /** What Airflow answers to [Client.resolveArgBindings]. */
 sealed class ArgBindingsReply {
@@ -241,6 +248,15 @@ interface Client {
   ): Unit = throw UnsupportedOperationException("UpdateDagRunNote")
 
   /**
+   * Has Airflow render the template fields in [values], by Python name, with the built-in Jinja context of the run, and
+   * returns the rendered values by the same names. Airflow stores them for the Rendered Template tab. The call can take as
+   * long as starting a Python process and rendering, and has no time limit of its own.
+   *
+   * @throws TemplateRenderException with Airflow's own message when a template does not render.
+   */
+  fun renderTemplateFields(values: Map<String, Any?>): Map<String, Any?> = throw UnsupportedOperationException("renderTemplateFields")
+
+  /**
    * The value task [taskId] stored under [key] in the loop iteration before the
    * caller's, or `null` when it stored none. The server works the iteration out
    * from the caller's token.
@@ -413,6 +429,19 @@ class CoordinatorClient(
       is ArgBindingsResult -> ArgBindingsReply.Resolved(reply.bindings.toList())
       is ArgBindingsFailed -> ArgBindingsReply.Failed(reply.outcome, reply.error)
       is ErrorResponse -> throw ApiError("[${reply.error}] ${reply.detail}")
+      else -> throw ApiError("Unexpected response type ${reply::class.java}")
+    }
+  }
+
+  override fun renderTemplateFields(values: Map<String, Any?>): Map<String, Any?> {
+    val message = RenderTemplateFields().also { it.values = values }
+    return when (val reply = runBlocking { exec.communicateImpl(message) }) {
+      is RenderedTemplateFieldsResult -> reply.values
+      // The detail's message is what Airflow's render job said, for example that a template names an undefined variable.
+      is ErrorResponse ->
+        throw TemplateRenderException(
+          (reply.detail as? Map<*, *>)?.get("message") as? String ?: "[${reply.error}] ${reply.detail}",
+        )
       else -> throw ApiError("Unexpected response type ${reply::class.java}")
     }
   }

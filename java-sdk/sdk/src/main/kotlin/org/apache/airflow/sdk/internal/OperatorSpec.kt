@@ -99,15 +99,31 @@ internal class OperatorSpec private constructor(
 
   fun paramByFieldName(name: String): ParamField? = params.firstOrNull { it.javaField.name == name }
 
+  /**
+   * Whether the class overrides the optional method [name] of [Operator]: it declares a method with that signature that
+   * is not a forwarding stub, or inherits one from a type that overrides it. Kotlin gives a class that overrides none a stub
+   * that calls the interface's method, which is no override.
+   */
   private fun overrides(
     name: String,
     vararg types: Class<*>,
-  ): Boolean =
-    try {
-      operatorClass.getMethod(name, *types).declaringClass != Operator::class.java
-    } catch (e: NoSuchMethodException) {
-      false
-    }
+  ): Boolean {
+    val found =
+      try {
+        operatorClass.getMethod(name, *types)
+      } catch (e: NoSuchMethodException) {
+        return false
+      }
+    if (found.declaringClass == Operator::class.java) return false
+    // A generic result gives the class a synthetic bridge and the method with its own type: the method is the one to look at.
+    // Kotlin marks its forwarding stubs as bridges, which are not synthetic.
+    val declared =
+      generateSequence<Class<*>>(operatorClass) { it.superclass }
+        .takeWhile { it != Any::class.java }
+        .flatMap { it.declaredMethods.asSequence() }
+        .firstOrNull { it.name == name && !it.isSynthetic && it.parameterCount == types.size && isOverride(it) }
+    return declared == null || !ForwardingStubs.isStub(declared, Operator::class.java)
+  }
 
   private fun findMistypedHooks(): List<String> {
     val hooks = setOf("preExecute", "postExecute", "onKill")
@@ -115,7 +131,7 @@ internal class OperatorSpec private constructor(
     var current: Class<*>? = operatorClass
     while (current != null && current != Any::class.java) {
       current.declaredMethods
-        .filter { it.name in hooks && !it.isBridge && !it.isSynthetic && !isOverride(it) }
+        .filter { it.name in hooks && !it.isSynthetic && !isOverride(it) }
         .forEach { found += "${it.name}(${it.parameterTypes.joinToString { type -> type.simpleName }})" }
       current = current.superclass
     }
@@ -127,9 +143,29 @@ internal class OperatorSpec private constructor(
     val types = method.parameterTypes
     val shape =
       types.size == (if (method.name == "postExecute") 3 else 2) && types[0] == Context::class.java && types[1] == Client::class.java
-    // A result the class leaves open is any reference type.
-    val result = method.name != "postExecute" || (resultClass?.let { types[2] == it } ?: !types[2].isPrimitive)
+    val result = method.name != "postExecute" || resultFits(method, types[2])
     return shape && result && Modifier.isPublic(method.modifiers) && !Modifier.isStatic(method.modifiers)
+  }
+
+  /**
+   * Whether [type], the result parameter of a `postExecute` that [method] declares, is what the interface method has for this
+   * class: `R` itself, or what a generic base class erases its own type variable to, which `R` is assignable to. A primitive
+   * counts only for a Kotlin class, which gives `postExecute(..., Int)` a synthetic bridge to the `Object` signature; a Java
+   * class with an `int` parameter has none, and overrides nothing.
+   */
+  private fun resultFits(
+    method: java.lang.reflect.Method,
+    type: Class<*>,
+  ): Boolean {
+    val result = resultClass
+    if (type.isPrimitive) {
+      val bridged =
+        method.declaringClass.declaredMethods.any {
+          it.isSynthetic && it.name == method.name && it.parameterCount == 3 && it.parameterTypes[2] == Any::class.java
+        }
+      return bridged && (result == null || type == result.kotlin.javaPrimitiveType)
+    }
+    return result?.let { type.isAssignableFrom(it) } ?: true
   }
 
   companion object {

@@ -44,6 +44,18 @@ internal class OperatorTransport(
   val xComs = mutableListOf<Pair<String, Any?>>()
   val events = mutableListOf<String>()
 
+  /** What each render request carried. */
+  val renders = mutableListOf<Map<String, Any?>>()
+
+  /** What Airflow answers to a render request: the values as they are, unless a test says otherwise. */
+  var render: (Map<String, Any?>) -> Map<String, Any?> = { it }
+
+  override fun renderTemplateFields(values: Map<String, Any?>): Map<String, Any?> {
+    renders += values
+    events += "render"
+    return render(values)
+  }
+
   override fun setXCom(
     key: String,
     value: Any?,

@@ -1189,6 +1189,74 @@ class CommsTest {
   }
 
   @Test
+  @DisplayName("renderTemplateFields sends the values as they are and answers with the rendered ones")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun renderTemplateFieldsRoundTrip() {
+    val values = mapOf("bash_command" to "echo {{ ds }}", "items" to listOf("a", "{{ ds }}"), "big" to 9007199254740993L, "none" to null)
+    val rendered =
+      ValueFactory.newMap(
+        newString("bash_command"),
+        newString("echo 2026-12-01"),
+        newString("items"),
+        newArray(newString("a"), newString("2026-12-01")),
+        newString("big"),
+        newInteger(9007199254740993L),
+        newString("none"),
+        ValueFactory.newNil(),
+      )
+
+    val (request, reply, failure) =
+      transportRoundTrip(bodyFrame("RenderedTemplateFieldsResult", "values" to rendered)) { it.renderTemplateFields(values) }
+
+    Assertions.assertNull(failure, "renderTemplateFields failed: $failure")
+    Assertions.assertEquals("RenderTemplateFields", request["type"])
+    Assertions.assertEquals(values, request["values"])
+    Assertions.assertEquals(
+      mapOf("bash_command" to "echo 2026-12-01", "items" to listOf("a", "2026-12-01"), "big" to 9007199254740993L, "none" to null),
+      reply,
+    )
+  }
+
+  @Test
+  @DisplayName("renderTemplateFields fails with Airflow's own message when it has one, and with the error otherwise")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun renderTemplateFieldsErrors() {
+    val (_, _, withMessage) =
+      transportRoundTrip(
+        typedErrorFrame("GENERIC_ERROR", "message", "Template field 'x' failed to render: UndefinedError: 'nope' is undefined"),
+      ) {
+        it.renderTemplateFields(mapOf("x" to "{{ nope }}"))
+      }
+    Assertions.assertInstanceOf(TemplateRenderException::class.java, withMessage)
+    Assertions.assertEquals("Template field 'x' failed to render: UndefinedError: 'nope' is undefined", withMessage!!.message)
+
+    val (_, _, withoutMessage) =
+      transportRoundTrip(typedErrorFrame("GENERIC_ERROR", "status_code", "500")) {
+        it.renderTemplateFields(
+          mapOf(
+            "x" to "y",
+          ),
+        )
+      }
+    Assertions.assertInstanceOf(TemplateRenderException::class.java, withoutMessage)
+    Assertions.assertTrue(withoutMessage!!.message!!.startsWith("[GENERIC_ERROR] "), withoutMessage.message)
+  }
+
+  @Test
+  @DisplayName("renderTemplateFields fails with an ApiError when the comm closes before the answer")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun renderTemplateFieldsOnAClosedComm() {
+    val toClient = ByteChannel(autoFlush = true)
+    val fromClient = ByteChannel(autoFlush = true)
+    val comm = CoordinatorComm(toClient, fromClient)
+    comm.close()
+
+    val failure = runCatching { CoordinatorClient(comm).renderTemplateFields(mapOf("x" to "y")) }.exceptionOrNull()
+
+    Assertions.assertInstanceOf(ApiError::class.java, failure)
+  }
+
+  @Test
   @DisplayName("a slice read sends its bounds and leaves step to the supervisor")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun sliceReadSendsItsBounds() {

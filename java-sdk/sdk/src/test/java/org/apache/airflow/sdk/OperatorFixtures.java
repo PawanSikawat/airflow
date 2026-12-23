@@ -241,4 +241,55 @@ public final class OperatorFixtures {
       return "x";
     }
   }
+
+  /** An interface between Operator and the class, which overrides nothing, and one that overrides onKill. */
+  public interface JavaMid extends Operator<String> {}
+
+  public interface JavaMidKill extends Operator<String> {
+    @Override
+    default void onKill(Context context, Client client) {}
+  }
+
+  @ProviderOperator(module = "ops.mid", name = "JavaMidNothing")
+  public static class JavaMidNothing implements JavaMid {
+    @Override
+    public String execute(Context context, Client client) {
+      return "x";
+    }
+  }
+
+  @ProviderOperator(module = "ops.mid", name = "JavaMidWithKill")
+  public static class JavaMidWithKill implements JavaMidKill {
+    @Override
+    public String execute(Context context, Client client) {
+      return "x";
+    }
+  }
+
+  /** A generic base whose postExecute takes its own type variable, which erases to Object. */
+  public abstract static class GenericBase<T> implements Operator<T> {
+    @Override
+    public void postExecute(Context context, Client client, T result) {
+      seenResult = result;
+    }
+  }
+
+  @ProviderOperator(module = "ops.generic", name = "FromGenericBase")
+  public static class FromGenericBase extends GenericBase<String> {
+    @Override
+    public String execute(Context context, Client client) {
+      return "generic";
+    }
+  }
+
+  /** postExecute with a primitive parameter overrides nothing in Java: javac does not bridge it. */
+  @ProviderOperator(module = "ops.primitive", name = "JavaIntPost")
+  public static class JavaIntPost implements Operator<Integer> {
+    @Override
+    public Integer execute(Context context, Client client) {
+      return 1;
+    }
+
+    public void postExecute(Context context, Client client, int result) {}
+  }
 }
