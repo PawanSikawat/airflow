@@ -31,11 +31,13 @@ import (
 // The steps of one task run, in the order the runner takes them. Each logs "Operator step" with
 // its name, so that a log shows how far a run got.
 const (
-	stepResolve   = "resolve"
-	stepConstruct = "construct"
-	stepExecute   = "execute"
-	stepDecide    = "decide"
-	stepPush      = "push"
+	stepResolve     = "resolve"
+	stepConstruct   = "construct"
+	stepPreExecute  = "preExecute"
+	stepExecute     = "execute"
+	stepDecide      = "decide"
+	stepPostExecute = "postExecute"
+	stepPush        = "push"
 )
 
 // runLifecycle runs task through the steps that every task of a bundle takes: resolve the
@@ -44,6 +46,10 @@ const (
 //
 // pushesReturnValue is false for a task whose do_xcom_push is false: it pushes no return_value XCom,
 // and a condition still skips its tasks.
+//
+// An operator with hooks also takes the preExecute step before execute and the postExecute step
+// after decide. A failed hook, or a hook that panics, ends the run as a failed execute does, and
+// nothing is pushed.
 //
 // Every failure leaves through endFailed, and a panic in any step through failPanickedTask.
 func runLifecycle(
@@ -77,6 +83,13 @@ func runLifecycle(
 		return endFailed(ctx, logger, shouldRetry, err)
 	}
 
+	if hooks, ok := operator.(bundle.PreExecuter); ok && hooks.HasPreExecute() {
+		step(stepPreExecute)
+		if err := hooks.PreExecute(ctx, logger); err != nil {
+			return endFailed(ctx, logger, shouldRetry, err)
+		}
+	}
+
 	step(stepExecute)
 	var out struct {
 		result any
@@ -97,6 +110,13 @@ func runLifecycle(
 	if decides {
 		step(stepDecide)
 		if value, skipped, err = decider.Decide(ctx, logger, value); err != nil {
+			return endFailed(ctx, logger, shouldRetry, err)
+		}
+	}
+
+	if hooks, ok := operator.(bundle.PostExecuter); ok && hooks.HasPostExecute() {
+		step(stepPostExecute)
+		if err := hooks.PostExecute(ctx, logger, value); err != nil {
 			return endFailed(ctx, logger, shouldRetry, err)
 		}
 	}

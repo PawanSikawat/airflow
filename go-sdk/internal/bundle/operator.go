@@ -53,6 +53,26 @@ type Decider interface {
 	SkipDownstream(ctx context.Context, logger *slog.Logger, skipped []string) error
 }
 
+// PreExecuter is an optional interface of an [Operator]: the runtime calls PreExecute after
+// construct, before execute, when HasPreExecute is true.
+type PreExecuter interface {
+	HasPreExecute() bool
+	PreExecute(ctx context.Context, logger *slog.Logger) error
+}
+
+// PostExecuter is an optional interface of an [Operator]: the runtime calls PostExecute with the
+// result after execute and before it pushes the result, when HasPostExecute is true.
+type PostExecuter interface {
+	HasPostExecute() bool
+	PostExecute(ctx context.Context, logger *slog.Logger, result any) error
+}
+
+// KwargsTask marks an [OperatorTask] whose arguments are the bindings of ti_context.provider_operator
+// instead of ti_context.arg_bindings.
+type KwargsTask interface {
+	ReadsOperatorKwargs()
+}
+
 // OperatorTask is a [Task] that the runtime runs through the lifecycle steps. Its Execute method
 // fails: the runtime does not call it.
 type OperatorTask interface {

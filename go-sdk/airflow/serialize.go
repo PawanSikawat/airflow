@@ -432,6 +432,8 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 	spec := task.spec
 	if task.triggerDagRun != nil {
 		writeTriggerDagRun(data, *task.triggerDagRun)
+	} else if task.operator != nil {
+		writeOperatorTask(data, task)
 	} else {
 		data["task_type"] = goTaskType
 		if _, ok := task.decider.(*LoopRef); ok {
@@ -483,6 +485,33 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		data["downstream_task_ids"] = downstreams
 	}
 	return map[string]any{"__type": "operator", "__var": data}
+}
+
+// writeOperatorTask writes a task from provider.Define as Python writes the operator of that class:
+// its class path, its template fields, and its arguments in _operator_kwargs, as the argument
+// bindings that every language SDK writes for an operator. It writes no _arg_bindings and no
+// provider_operator marker. The runtime reads the arguments from the provider_operator that Airflow
+// builds from _operator_kwargs, and the task has a bundle, so Dag parsing looks up no handler.
+func writeOperatorTask(data map[string]any, task *TaskRef) {
+	module, name := task.operator.Class()
+	data["task_type"] = name
+	data["_task_module"] = module
+	data["language"] = goLanguage
+	data["template_fields"] = task.operator.Schema().TemplateFields()
+	kwargs := make([]any, len(task.operatorArgs))
+	for i, arg := range task.operatorArgs {
+		entry := map[string]any{"name": arg.Name, "kind": arg.Kind}
+		if arg.Kind == "xcom" {
+			entry["task_id"] = arg.TaskID
+		} else {
+			entry["value"] = copyJSON(arg.Value)
+			if arg.ValueSchema != nil {
+				entry["value_schema"] = copyJSON(arg.ValueSchema)
+			}
+		}
+		kwargs[i] = entry
+	}
+	data["_operator_kwargs"] = kwargs
 }
 
 // serializeArgBindings returns the arg bindings for what Inputs passed. When the task runs, the API

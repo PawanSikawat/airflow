@@ -171,7 +171,11 @@ func runTask(
 	}
 
 	args, err := resolved, error(nil)
-	if !isResolved {
+	switch {
+	case isResolved:
+	case isKwargsTask(task):
+		args, err = operatorKwargs(details)
+	default:
 		args, err = convertArgBindings(details.TIContext.ArgBindings)
 	}
 	if err != nil {
@@ -200,6 +204,24 @@ func runTask(
 		)
 	}
 	return executeTask(ctx, task, args, timeout, details.TIContext.ShouldRetry, logger)
+}
+
+func isKwargsTask(task bundle.Task) bool {
+	_, ok := task.(bundle.KwargsTask)
+	return ok
+}
+
+// operatorKwargs reads the arguments of an operator task from ti_context.provider_operator, which
+// Airflow builds from the _operator_kwargs of the serialized task. Its absence fails the task
+// without a retry, since the same context arrives on every try.
+func operatorKwargs(details *genmodels.StartupDetails) ([]binding.Arg, error) {
+	operator := details.TIContext.ProviderOperator
+	if operator == nil {
+		return nil, &unbindableError{msg: "the run context has no provider_operator; " +
+			"this operator needs an Airflow with Execution API 2027-02-28 or later"}
+	}
+	kwargs := genmodels.ArgBindings(operator.Kwargs)
+	return convertArgBindings(&kwargs)
 }
 
 func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {

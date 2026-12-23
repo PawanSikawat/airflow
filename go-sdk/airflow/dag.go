@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/internal/operatorargs"
 )
 
 // DagRef is a Dag authored in Go. [Dag] returns a new one.
@@ -184,6 +185,10 @@ type TaskRef struct {
 	// isSetup is true for a task from Setup, and isTeardown for a task from Teardown, as Python
 	// keeps is_setup and is_teardown on an operator.
 	isSetup, isTeardown bool
+	// operator is the operator task that a task from provider.Define is, and operatorArgs the
+	// arguments of its call, read when it was added. Both are nil for another task.
+	operator     operatorargs.Task
+	operatorArgs []operatorargs.Argument
 	// mapped is true for a task that runs once per element of its expanded inputs, which are the
 	// inputs with an expand source.
 	mapped bool
@@ -212,12 +217,19 @@ type TaskRef struct {
 // task_id in the run history, in clears and in the UI, so to Airflow the renamed function runs
 // a new task. Set TaskID when the task_id has to stay the same through such a rename.
 //
+// fn can also be the operator task that the function from provider.Define returns. It runs an
+// operator of a Python class path, and holds its own arguments: a TaskSpec has to set the TaskID,
+// no Inputs can follow, and an argument made with [ResultOf] adds an edge from the task it names.
+//
 // Task panics if:
 //   - fn is not a valid task function
 //   - fn has no name that Task can read and no TaskSpec sets a TaskID
 //   - fn comes from TriggerDagRun and no TaskSpec sets a TaskID
 //   - fn comes from TriggerDagRun and its TriggerDagRunSpec is not valid
 //   - fn comes from TriggerDagRun and opts holds an Inputs
+//   - fn is an operator task and no TaskSpec sets a TaskID, or opts holds an Inputs, or an argument
+//     cannot be written as JSON, or a ResultOf argument names a task of another Dag, a mapped task
+//     or a task that returns no result
 //   - an option is nil or is not one that package airflow defines
 //   - opts holds more than one TaskSpec or more than one Inputs
 //   - the TaskSpec sets TriggerRule to a value that is not a TriggerRule constant
@@ -316,6 +328,7 @@ func (d *DagRef) addTask(
 	isSetup, isTeardown, mapped bool,
 ) *TaskRef {
 	trigger, isTrigger := fn.(TriggerDagRunTask)
+	operator, isOperator := fn.(OperatorTask)
 	var triggerSpec *TriggerDagRunSpec
 	var triggerErr error
 	if isTrigger {
@@ -350,7 +363,10 @@ func (d *DagRef) addTask(
 		panic(closedLoopMessage(method, d.dagID, loop))
 	}
 	var wrapped bundle.Task
-	if !isTrigger {
+	if isOperator {
+		wrapped = operator
+	}
+	if !isTrigger && !isOperator {
 		wrap := bundle.NewPositionalTaskFunction
 		if decider != nil {
 			wrap = decider.wrap
@@ -384,7 +400,7 @@ func (d *DagRef) addTask(
 			// A task from TriggerDagRun takes no Inputs at all, and the check after this loop
 			// reports that. err says to merge the Inputs into one, which would not fix a task from
 			// TriggerDagRun.
-			if _, ok := opt.(inputs); ok && isTrigger {
+			if _, ok := opt.(inputs); ok && (isTrigger || isOperator) {
 				continue
 			}
 			panic(fmt.Sprintf(
@@ -399,6 +415,13 @@ func (d *DagRef) addTask(
 			"%s: Dag %q: a task from airflow.TriggerDagRun with DagID %q has no "+
 				"Go function to take a task_id from; set one with airflow.TaskSpec{TaskID: ...}",
 			method, d.dagID, trigger.spec.DagID,
+		))
+	}
+	if taskID == "" && isOperator {
+		panic(fmt.Sprintf(
+			"%s: Dag %q: an operator task has no Go function to take a task_id from; "+
+				"set one with airflow.TaskSpec{TaskID: ...}",
+			method, d.dagID,
 		))
 	}
 	if taskID == "" {
@@ -441,6 +464,25 @@ func (d *DagRef) addTask(
 	}
 	var taskInputs []taskInput
 	var resultType reflect.Type
+	var operatorUpstreams []*TaskRef
+	if isOperator && mapped {
+		panic(fmt.Sprintf(
+			"%s: task %q of Dag %q is an operator task, which cannot be mapped",
+			method, taskID, d.dagID,
+		))
+	}
+	if isOperator && cfg.hasInputs {
+		panic(fmt.Sprintf(
+			"%s: task %q of Dag %q takes no airflow.Inputs, because its operator holds its arguments",
+			method,
+			taskID,
+			d.dagID,
+		))
+	}
+	if isOperator {
+		resultType = operator.ResultType()
+		operatorUpstreams = d.operatorUpstreamsLocked(method, taskID, operator)
+	}
 	if isTrigger && mapped {
 		panic(fmt.Sprintf(
 			"%s: task %q of Dag %q comes from airflow.TriggerDagRun and takes no airflow.Inputs, "+
@@ -456,7 +498,7 @@ func (d *DagRef) addTask(
 				method, taskID, d.dagID,
 			))
 		}
-	} else {
+	} else if !isOperator {
 		fnType := reflect.TypeOf(fn)
 		if mapped && !slices.ContainsFunc(cfg.inputs, func(in Input) bool {
 			_, ok := in.(sourceInput)
@@ -520,6 +562,10 @@ func (d *DagRef) addTask(
 		isTeardown:    isTeardown,
 		mapped:        mapped,
 	}
+	if isOperator {
+		task.operator = operator
+		task.operatorArgs = operator.Arguments()
+	}
 	if decider != nil {
 		decider.bind(task)
 	}
@@ -530,6 +576,9 @@ func (d *DagRef) addTask(
 	d.tasks = append(d.tasks, task)
 	if group != nil {
 		group.children = append(group.children, task)
+	}
+	for _, up := range operatorUpstreams {
+		d.addEdgeLocked(up, task, "")
 	}
 	// Inputs passes a task once per parameter it fills, so the same task can arrive twice. The
 	// edge is one either way, and the task is new, so no edge to it carries a label to settle.
@@ -704,6 +753,9 @@ func findTaskName(group *TaskGroupRef, fn any, opts []TaskOption) string {
 	}
 	if _, ok := fn.(TriggerDagRunTask); ok {
 		return "airflow.TriggerDagRun"
+	}
+	if _, ok := fn.(OperatorTask); ok {
+		return "an operator task"
 	}
 	if taskID, ok := taskIDFromFuncName(funcName(fn)); ok {
 		return group.childID(taskID)

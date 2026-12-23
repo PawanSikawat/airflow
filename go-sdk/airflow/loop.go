@@ -676,6 +676,25 @@ func (d *DagRef) checkLoopReadsLocked() {
 		if task.group != nil {
 			readerLoop = task.group.enclosingLoop()
 		}
+		for _, arg := range task.operatorArgs {
+			up, ok := arg.Ref.(*TaskRef)
+			if !ok || up.group == nil {
+				continue
+			}
+			if producerLoop := up.group.enclosingLoop(); producerLoop != nil &&
+				producerLoop != readerLoop {
+				panic(fmt.Sprintf(
+					"airflow.BundleRef.Register: task %q of Dag %q: argument %q takes the result of task "+
+						"%q of loop %q, which runs more than once, from outside the loop; read every "+
+						"iteration with an airflow.XComSequence parameter of a task function",
+					task.taskID,
+					d.dagID,
+					arg.Name,
+					up.taskID,
+					producerLoop.group.groupID,
+				))
+			}
+		}
 		for i, input := range task.inputs {
 			// An expanded input has a source and no ref of its own. The method that adds the task
 			// checks an expand over a loop body task, because an edge from the body to a task
