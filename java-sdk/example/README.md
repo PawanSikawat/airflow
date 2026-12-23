@@ -72,6 +72,7 @@ These Dags are declared entirely in Java, in `src/java/org/apache/airflow/exampl
 | `java_native_loop_capped_example` | `CappedLoopExample.java` | A loop that reaches its bound without its gate saying stop, which fails the run                       |
 | `java_native_mapped_example`     | `MappedExample.java`     | A mapped task with `map`, a label, a skipped instance, and a reduce into an `XComSequence`             |
 | `java_native_task_context_example` | `TaskContextExample.java` | `context.ti` and `context.dagRun`, `getPreviousSuccessfulDagRun`, and `updateDagRunNote`          |
+| `java_native_operator_example`   | `OperatorExample.java`   | An `Operator` with a templated argument, `preExecute`, `postExecute` and `onKill`, added to a Dag      |
 
 ```bash
 airflow dags trigger java_native_annotation_example

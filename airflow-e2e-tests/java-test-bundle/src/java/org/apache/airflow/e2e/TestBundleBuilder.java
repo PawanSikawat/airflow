@@ -179,6 +179,14 @@ public class TestBundleBuilder implements BundleBuilder {
     }
   }
 
+  /** A handler of a Python Dag's stub, which the runner runs with no hook and no template field. */
+  public static class OperatorHandlers {
+    @Airflow.TaskHandler(dag = "java_operator_stub", task = "plain_stub")
+    public String plainStub() {
+      return "handled";
+    }
+  }
+
   /** The handler of {@code java_task_context_stub}: reports the task context as plain values. */
   public static class TaskContextHandlers {
     private static String format(OffsetDateTime time) {
@@ -246,7 +254,8 @@ public class TestBundleBuilder implements BundleBuilder {
             .build()
             .register(OnKillHandlers.class)
             .register(MappedHandlers.class)
-            .register(TaskContextHandlers.class);
+            .register(TaskContextHandlers.class)
+            .register(OperatorHandlers.class);
     Server.create(args).serve(bundle);
   }
 }

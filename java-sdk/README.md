@@ -174,7 +174,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `if-else-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagDef.If or @Airflow.If |
 | capability: `switch-case-branching` | SHOULD † | ✓ | 3.4.0 | 1.0.0 | DagDef.Switch or @Airflow.Switch |
 | capability: `trigger-dag-run` | MAY † | ✓ | 3.4.0 | 1.0.0 | TriggerDagRun |
-| capability: `operator-interface` | MAY † | ✗ | – | – |  |
+| capability: `operator-interface` | MAY † | ✓ | 3.5.0 | 1.1.0 | Operator, @ProviderOperator, onKill and template rendering |
 | capability: `dynamic-dag-generation` | MAY † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `human-in-the-loop` | MAY † | ✗ | – | – |  |
 | capability: `task-test` | SHOULD † | ✗ | – | – | no local task runner yet; the "airflow tasks test" command does not take a Java Dag |

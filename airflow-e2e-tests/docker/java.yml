@@ -38,6 +38,10 @@ services:
 
   airflow-worker:
     image: airflow-java-worker
+    environment:
+      # A Java task that runs past its execution_timeout is stopped by the supervisor at the timeout plus
+      # this, so the timeout test waits seconds and not a minute.
+      AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME: '10'
     volumes:
       - ./java-jars:/opt/airflow/java-jars:ro
       - ./scala-jars:/opt/airflow/scala-jars:ro

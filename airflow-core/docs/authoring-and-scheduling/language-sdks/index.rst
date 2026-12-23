@@ -377,7 +377,9 @@ task, and drops one that comes from the Dag's ``default_args`` with a warning, s
 
 A stub task that sets no ``execution_timeout`` uses the
 :ref:`[core] default_task_execution_timeout <config:core__default_task_execution_timeout>` of the worker that
-runs it, as a Python task does. Set ``execution_timeout=None`` for no timeout.
+runs it, as a Python task does. Set ``execution_timeout=None`` for no timeout. A Java handler has no timer for the
+timeout, so the supervisor stops it with ``SIGTERM`` once the timeout plus
+:ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` has passed.
 
 XCom values produced by a stub task are visible to downstream Python tasks and vice-versa. However, although
 XCom references should be defined inside the Python Dag (they are task dependencies), you still need to
@@ -631,7 +633,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
    * - ``operator-interface`` (MAY †)
      - ✗
-     - ✗
+     - ✓ 1.1.0
      - ✗
    * - ``dynamic-dag-generation`` (MAY †)
      - ✓ 1.0.0

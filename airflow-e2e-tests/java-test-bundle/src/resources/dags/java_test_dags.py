@@ -139,3 +139,16 @@ def java_task_context_stub():
 
 
 java_task_context_stub()
+
+
+@task.stub(queue="java-test")
+def plain_stub(): ...
+
+
+@dag(dag_id="java_operator_stub")
+def java_operator_stub():
+    """Run a Java handler through the same runner as an operator, with no hooks and no template."""
+    plain_stub()
+
+
+java_operator_stub()

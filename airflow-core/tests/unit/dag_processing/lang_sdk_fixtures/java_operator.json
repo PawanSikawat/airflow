@@ -1,0 +1,104 @@
+{
+  "java_operator" : {
+    "__version" : 3,
+    "dag" : {
+      "allowed_run_types" : null,
+      "dag_dependencies" : [ ],
+      "dag_id" : "java_operator",
+      "deadline" : null,
+      "edge_info" : { },
+      "fileloc" : "/bundles/app/operators.jar",
+      "params" : [ ],
+      "relative_fileloc" : "operators.jar",
+      "task_group" : {
+        "_group_id" : null,
+        "children" : {
+          "echo" : [ "operator", "echo" ],
+          "plain" : [ "operator", "plain" ],
+          "produce" : [ "operator", "produce" ]
+        },
+        "downstream_group_ids" : [ ],
+        "downstream_task_ids" : [ ],
+        "group_display_name" : "",
+        "prefix_group_id" : true,
+        "tooltip" : "",
+        "ui_color" : "CornflowerBlue",
+        "ui_fgcolor" : "#000",
+        "upstream_group_ids" : [ ],
+        "upstream_task_ids" : [ ]
+      },
+      "tasks" : [ {
+        "__type" : "operator",
+        "__var" : {
+          "_needs_expansion" : false,
+          "_operator_kwargs" : [ ],
+          "_task_module" : "ops.minimal",
+          "downstream_task_ids" : [ "echo", "plain" ],
+          "is_stub" : true,
+          "language" : "java",
+          "queue" : "java",
+          "task_id" : "produce",
+          "task_type" : "Minimal",
+          "template_fields" : [ ]
+        }
+      }, {
+        "__type" : "operator",
+        "__var" : {
+          "_needs_expansion" : false,
+          "_operator_kwargs" : [ {
+            "kind" : "xcom",
+            "name" : "text",
+            "task_id" : "produce"
+          }, {
+            "kind" : "literal",
+            "name" : "wait",
+            "value" : 1.5,
+            "value_schema" : {
+              "format" : "duration-seconds",
+              "type" : "number"
+            }
+          }, {
+            "kind" : "literal",
+            "name" : "since_time",
+            "value" : "2026-12-01T08:00:00Z",
+            "value_schema" : {
+              "format" : "date-time",
+              "type" : "string"
+            }
+          }, {
+            "kind" : "literal",
+            "name" : "labels",
+            "value" : {
+              "a" : "{{ ds }}"
+            }
+          } ],
+          "_task_module" : "ops.echo",
+          "is_stub" : true,
+          "language" : "java",
+          "queue" : "java",
+          "task_id" : "echo",
+          "task_type" : "Echo",
+          "template_fields" : [ "text", "items", "anything" ]
+        }
+      }, {
+        "__type" : "operator",
+        "__var" : {
+          "_needs_expansion" : false,
+          "_operator_kwargs" : [ ],
+          "_task_module" : "ops.minimal",
+          "is_stub" : true,
+          "language" : "java",
+          "queue" : "java",
+          "task_id" : "plain",
+          "task_type" : "Minimal",
+          "template_fields" : [ ]
+        }
+      } ],
+      "timetable" : {
+        "__type" : "airflow.timetables.simple.NullTimetable",
+        "__var" : { }
+      },
+      "timezone" : "UTC"
+    }
+  }
+}

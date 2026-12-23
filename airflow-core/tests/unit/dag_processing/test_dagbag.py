@@ -1884,6 +1884,31 @@ def test_recorded_provider_operator_task_keeps_its_operator_kwargs():
     get_arg_bindings_adapter().validate_python(operator_kwargs)
 
 
+def test_recorded_java_operator_task_keeps_its_operator_kwargs_and_builds_its_provider_operator():
+    from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import get_arg_bindings_adapter
+    from airflow.api_fastapi.execution_api.services.task_instances import get_provider_operator
+
+    (data,) = _read_payloads(LANG_SDK_FIXTURES / "java_operator.json")
+
+    dag = DagSerialization.from_dict(data)
+
+    echo = dag.task_dict["echo"]
+    assert [binding["name"] for binding in echo.operator_kwargs] == ["text", "wait", "since_time", "labels"]
+    get_arg_bindings_adapter().validate_python(echo.operator_kwargs)
+    assert echo.operator_kwargs[0] == {"name": "text", "kind": "xcom", "task_id": "produce"}
+    assert echo.operator_kwargs[1]["value_schema"] == {"type": "number", "format": "duration-seconds"}
+    assert echo.operator_kwargs[2]["value_schema"] == {"type": "string", "format": "date-time"}
+    assert dag.task_dict["produce"].operator_kwargs == []
+    assert echo.arg_bindings is None
+    assert get_provider_operator(echo) == {
+        "classpath": "ops.echo.Echo",
+        "kwargs": echo.operator_kwargs,
+        "downstream_task_ids": {"produce": ["echo", "plain"], "echo": [], "plain": []},
+    }
+    # An operator with no argument set still builds its provider operator, with no argument.
+    assert get_provider_operator(dag.task_dict["plain"])["kwargs"] == []
+
+
 def _serialize_native_dag(dag_id: str, fileloc: str, relative_fileloc: str) -> dict:
     with DAG(dag_id, schedule=None) as dag:
         BaseOperator(task_id="extract")

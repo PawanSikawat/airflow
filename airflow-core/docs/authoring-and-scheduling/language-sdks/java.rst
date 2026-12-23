@@ -898,6 +898,103 @@ that instance's arguments already resolved, whatever ``map()``, ``zip()`` or ``e
 that reads every instance of a mapped task, or every iteration of a loop task, arrives in an ``XComSequence``
 parameter. An item of a dict arrives in a ``Map.Entry`` parameter, and a zipped element in a ``List<Object>``.
 
+Writing operators
+-----------------
+
+An operator is a class with the shape of Python's ``BaseOperator``: one object for each task run, the arguments of
+the Python operator it stands for as fields, and four methods. ``execute`` is required. ``preExecute``,
+``postExecute`` and ``onKill`` do nothing unless the class overrides them.
+
+.. code-block:: java
+
+    @ProviderOperator(module = "airflow.providers.example", name = "RunJobOperator")
+    public class RunJob implements Operator<String> {
+      @Airflow.Param(required = true, templated = true)
+      public String jobName;
+
+      @Airflow.Param
+      public Duration pollInterval = Duration.ofSeconds(30);
+
+      @Override
+      public String execute(Context context, Client client) throws Exception {
+        return jobName;
+      }
+    }
+
+``@ProviderOperator`` names the Python class the operator stands for, and the annotation processor generates a
+binding named after it. Its ``builder()`` has one method for each ``@Airflow.Param`` field, and its ``build()``
+returns the ``OperatorTask`` to add to a Dag:
+
+.. code-block:: java
+
+    var run = dag.task("run", RunJobOperator.builder().jobName("report for {{ ds }}").build());
+    dag.task("announce", AnnounceOperator.builder().text(run).build());
+
+An ``@Airflow.Task`` method that returns an ``OperatorTask`` does the same in the annotation style. It runs when
+the Dag is built, takes no parameter, and throws no checked exception, so it cannot take the result of another
+task: use ``dag.task`` for that. ``@Airflow.Setup`` and ``@Airflow.Teardown`` methods can return one too, and keep
+their role.
+
+A run takes these steps, and logs each as ``Operator step``:
+
+#. ``resolve``: create the object with its public no-argument constructor.
+#. ``construct``: set the ``@Airflow.Param`` fields from the arguments of the Dag. A field the Dag leaves out keeps
+   its initializer, as a Python argument keeps its default, and a ``required`` field it leaves out fails the task
+   without a retry, as does an unknown argument, a literal that does not decode into its field, and a run context
+   with no ``provider_operator``: a retry would read the same Dag.
+#. ``render``: have Airflow render the templated fields that the Dag set to a value, and set the rendered values.
+#. ``preExecute``, ``execute``, ``postExecute``: the methods. The runner takes a step for a hook only when the class
+   overrides it, and ``postExecute`` gets the result of ``execute``, which Python's ``post_execute`` does not.
+#. ``push``: push the result as ``return_value``. A ``null`` result is pushed, as for a task method.
+   ``Operator<Void>`` has no result and pushes nothing, and neither does a task with ``doXcomPush`` set to
+   ``false``.
+
+An exception from any step ends the run: no later step runs and nothing is pushed. ``onKill`` runs beside the
+steps, on a stop. A failed run retries as any task does.
+
+The ``@Airflow.Param`` field is public, not static and not final. The Python name of the argument is ``name``, or
+the field's name in snake_case. Only a ``templated`` argument can take another task's result, which the builder
+accepts as a ``TaskRef`` of a type the field takes. A ``Duration`` field is written as a number of seconds, and an
+``Instant`` or an ``OffsetDateTime`` field as an RFC 3339 string in UTC, so that a Python operator gets a
+``timedelta`` or a ``datetime``. Any other argument is JSON, and is checked and copied when the builder method is
+called, so changing a list later does not change the Dag.
+
+.. note::
+
+    Every ``java.time`` value and ``java.util.Date`` is refused unless it is a whole argument of a field declared
+    as ``Duration``, ``Instant`` or ``OffsetDateTime``, nested or as a map key: JSON has no form for one. That is
+    stricter than Python, which accepts a ``datetime`` argument as a whole. An ``Instant`` or a ``Duration``
+    outside what Python holds (years 1 to 9999, 999999999 days) is refused, and so are NaN and the infinities, a
+    byte array or ``ByteBuffer``, a map key that is not a string, and nesting more than 1000 levels deep. A set is
+    written as a list in the order Python's ``sorted(items, key=repr)`` gives, so ``[10, 2, 9]`` stays in that
+    order.
+
+.. note::
+
+    Airflow renders the templated fields in Python, with the built-in Jinja context of the run: no
+    ``user_defined_macros``, no ``template_ext`` files, and the output is a string. A value with no string in it,
+    such as a number, comes back as it was. ``{{ params.name }}`` reads the run's conf only, not the defaults of
+    the Dag's params. An argument bound to another task's result is passed as it is, and is not rendered. The
+    rendered fields show in the Rendered Template tab.
+
+.. note::
+
+    The runtime reads the arguments from the run context's ``provider_operator``, so the operator needs an Airflow
+    that sends it, with Execution API 2027-02-28 or later. On an older one the task fails without a retry. The Java
+    SDK has no timer for ``execution_timeout``: see :ref:`Stopping when Airflow asks <java-sdk/cancellation>`.
+
+.. note::
+
+    The runner finds which optional methods a class overrides by reflection. A Kotlin class that delegates
+    ``Operator`` with ``by`` counts as overriding all three, because the compiler writes each method into the
+    class.
+
+.. note::
+
+    A method that has the name of an optional method and another signature, such as ``onKill(Context)`` where the
+    operator takes ``onKill(Context, Client)``, overrides nothing. The runner logs a warning for it, once for each
+    run, and does not call it.
+
 Writing tasks
 -------------
 
@@ -1157,16 +1254,21 @@ can leave ``onKill``, or its ``@Airflow.OnKill`` method, empty. In that loop, it
 `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__ explains when the SDK calls ``onKill`` and
 what ``onKill`` must handle.
 
+An ``Operator`` that overrides ``onKill`` is stopped in the same way. Its stop signal is caught from before the
+construct step until the run ends, so a stop during ``render``, ``preExecute``, ``postExecute`` or the push calls
+``onKill`` too, and it can run before ``execute`` stored what it needs. The runner waits for ``onKill`` to return
+before it reports. A stop after the run has ended does not call it.
+
 Two things differ from ``on_kill`` in Python. ``on_kill`` runs on the task's own thread. ``onKill`` runs on a
 separate thread while the task keeps running. And Python calls ``on_kill`` as soon as ``execution_timeout``
 passes, while the Java SDK has no timer for ``execution_timeout``. ``onKill`` runs when the supervisor sends
 ``SIGTERM``, which is ``killed_task_cleanup_time`` seconds after the timeout.
 
 If the SDK can catch neither ``SIGTERM`` nor ``SIGINT``, for example because the JVM runs with ``-Xrs``, the SDK
-fails a ``StoppableTask`` before the task starts. Airflow does not retry the task. If the SDK let the task start
-anyway, the task could begin work that ``onKill`` would never get the chance to stop. To run a ``StoppableTask``,
-remove ``-Xrs`` from the JVM options. A runtime image built with ``jlink`` also needs the ``jdk.unsupported``
-module.
+fails a ``StoppableTask``, and an operator that overrides ``onKill``, before the arguments are set. Airflow does
+not retry the task. If the SDK let the task start anyway, the task could begin work that ``onKill`` would never get
+the chance to stop. To run one, remove ``-Xrs`` from the JVM options. A runtime image built with ``jlink`` also
+needs the ``jdk.unsupported`` module.
 
 .. _java-sdk/task-state-store:
 
@@ -1613,4 +1715,7 @@ Limitations
   the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Java.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
+* **An operator's template fields are rendered in Python.** With the built-in context only, as a string, and without
+  ``template_ext`` files, ``user_defined_macros`` or the defaults of the Dag's params, which differs from a Python
+  operator.
 * **One JVM per task instance.** Tasks cannot share in-process state; use XComs or an external store.

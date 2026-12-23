@@ -253,6 +253,13 @@ class AirflowClient:
             endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances",
         )
 
+    def get_task_instance(self, dag_id: str, run_id: str, task_id: str):
+        """Get one task instance, with its rendered template fields."""
+        return self._make_request(
+            method="GET",
+            endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}",
+        )
+
     def set_task_instance_state(self, dag_id: str, run_id: str, task_id: str, state: str):
         """Set the state of a task instance, as marking it in the UI does."""
         return self._make_request(
@@ -302,6 +309,19 @@ class AirflowClient:
             method="GET",
             endpoint=endpoint,
         )
+
+    def get_task_log_records(
+        self, dag_id: str, run_id: str, task_id: str, try_number: int = 1, map_index: int | None = None
+    ) -> list[dict]:
+        """
+        List the structured records of a task log, oldest first.
+
+        A test that asserts on a record's fields reads what the task logged, where a substring of the
+        rendered log can also match a line that the runner writes about the same event.
+        """
+        log = self.get_task_logs(dag_id, run_id, task_id, try_number=try_number, map_index=map_index)
+        content = log.get("content", []) if isinstance(log, dict) else []
+        return [entry for entry in content if isinstance(entry, dict)]
 
     def get_event_logs(self, dag_id: str, run_id: str, task_id: str | None = None) -> list[dict]:
         """List the audit log events of a Dag run, or of one of its tasks, oldest first."""
