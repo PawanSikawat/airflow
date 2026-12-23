@@ -53,6 +53,17 @@ type Decider interface {
 	SkipDownstream(ctx context.Context, logger *slog.Logger, skipped []string) error
 }
 
+// Renderer is an optional interface of an [Operator] that has template fields: the runtime asks
+// the supervisor to render TemplateValues after construct and before PreExecute, and hands each
+// rendered value to SetRendered.
+type Renderer interface {
+	// TemplateValues returns the template fields that the call passed as a literal, by Python
+	// name, with the value to render. A field bound to another task's result is not in it.
+	TemplateValues() map[string]any
+	// SetRendered replaces the value of a template field with the rendered one.
+	SetRendered(name string, rendered any) error
+}
+
 // PreExecuter is an optional interface of an [Operator]: the runtime calls PreExecute after
 // construct, before execute, when HasPreExecute is true.
 type PreExecuter interface {

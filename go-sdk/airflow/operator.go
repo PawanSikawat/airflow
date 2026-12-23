@@ -31,8 +31,9 @@ import (
 // pushes nothing when R is struct{}.
 //
 // The runtime runs the steps of a run in this order: it fills A from the arguments of the call,
-// calls [PreExecuter.PreExecute], then Execute, then [PostExecuter.PostExecute], and pushes the
-// result. A method of the optional interfaces with another signature is ignored, and the runtime
+// renders the template fields (see [Templated]), calls [PreExecuter.PreExecute], then Execute,
+// then [PostExecuter.PostExecute], and pushes the result. Only Execute counts against
+// execution_timeout. A method of the optional interfaces with another signature is ignored, and the runtime
 // logs a warning for it. Assert the interface at compile time to catch that:
 //
 //	var _ airflow.PreExecuter[Args] = (*SubmitJob)(nil)
@@ -55,6 +56,13 @@ type PostExecuter[A, R any] interface {
 
 // Templated is an operator argument. Airflow renders a string in it, as a Jinja template, before
 // PreExecute. Make one with [Of] or [ResultOf], and read it with Value inside the operator.
+//
+// A Python process renders every template field of a run in one request, with the context of a
+// Python task. It differs from Python's own rendering: only the built-in macros and filters exist
+// (no user_defined_macros and no template_ext files), the result of a template is a string, the
+// Dag's params defaults are not in the context (only the run conf is), and the value of a
+// [ResultOf] argument is passed as it is and not rendered. A value that holds no string comes back
+// unchanged, so a Templated[int] is never rendered. A rendered string must decode into T.
 //
 // Value returns the value of the argument: the rendered value in the operator's methods. The method
 // is declared on the aliased type, so it may not show in a generated listing of this one.

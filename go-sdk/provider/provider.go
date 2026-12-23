@@ -216,6 +216,14 @@ func (r *operatorRun[A, R]) context(ctx context.Context, logger *slog.Logger) ai
 	return airflow.NewContext(ctx, logger, client, ti, dagRun)
 }
 
+// TemplateValues returns the template fields that the call passed as a literal.
+func (r *operatorRun[A, R]) TemplateValues() map[string]any { return r.literals }
+
+// SetRendered sets a template field to its rendered value.
+func (r *operatorRun[A, R]) SetRendered(name string, rendered any) error {
+	return r.task.schema.SetRendered(r.holder, name, rendered)
+}
+
 func (r *operatorRun[A, R]) HasPreExecute() bool  { return r.pre != nil }
 func (r *operatorRun[A, R]) HasPostExecute() bool { return r.post != nil }
 

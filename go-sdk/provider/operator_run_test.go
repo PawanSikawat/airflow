@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -115,9 +116,24 @@ type runOutcome struct {
 	log      *recorder
 }
 
+// echoRender renders every template field to itself.
+func echoRender(request map[string]any) (map[string]any, map[string]any) {
+	if request["type"] == "RenderTemplateFields" {
+		return map[string]any{
+			"type":   "RenderedTemplateFieldsResult",
+			"values": request["values"],
+		}, nil
+	}
+	return nil, nil
+}
+
+// requestTypes returns the types of the requests, without the render request.
 func (o runOutcome) requestTypes() []string {
 	types := []string{}
 	for _, request := range o.requests {
+		if request["type"] == "RenderTemplateFields" {
+			continue
+		}
 		kind := request["type"].(string)
 		if kind == "SetXCom" {
 			kind += ":" + request["key"].(string)
@@ -134,7 +150,11 @@ func literalBinding(name string, value any) genmodels.TaskArgBinding {
 // run runs the operator task as the task "op" through the real runner.
 func run(t *testing.T, task airflow.OperatorTask, opts runOptions) runOutcome {
 	t.Helper()
-	supervisor := &fakesupervisor.Supervisor{Reply: opts.reply}
+	reply := opts.reply
+	if reply == nil {
+		reply = echoRender
+	}
+	supervisor := &fakesupervisor.Supervisor{Reply: reply}
 	comm := supervisor.Comm(t)
 	b := operatorBundle{
 		tasks:  map[string]bundle.Task{"op": task},
@@ -300,7 +320,7 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"no hooks",
 			"none",
 			failures{},
-			[]string{"resolve", "construct", "execute", "push"},
+			[]string{"resolve", "construct", "render", "execute", "push"},
 			false,
 			ok,
 		},
@@ -308,7 +328,7 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"pre",
 			"pre",
 			failures{},
-			[]string{"resolve", "construct", "preExecute", "execute", "push"},
+			[]string{"resolve", "construct", "render", "preExecute", "execute", "push"},
 			false,
 			ok,
 		},
@@ -316,7 +336,7 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"post",
 			"post",
 			failures{},
-			[]string{"resolve", "construct", "execute", "postExecute", "push"},
+			[]string{"resolve", "construct", "render", "execute", "postExecute", "push"},
 			false,
 			ok,
 		},
@@ -324,7 +344,15 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"both",
 			"both",
 			failures{},
-			[]string{"resolve", "construct", "preExecute", "execute", "postExecute", "push"},
+			[]string{
+				"resolve",
+				"construct",
+				"render",
+				"preExecute",
+				"execute",
+				"postExecute",
+				"push",
+			},
 			false,
 			ok,
 		},
@@ -332,7 +360,7 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"pre error",
 			"both",
 			failures{pre: "error"},
-			[]string{"resolve", "construct", "preExecute"},
+			[]string{"resolve", "construct", "render", "preExecute"},
 			true,
 			nil,
 		},
@@ -340,7 +368,7 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"pre panic",
 			"both",
 			failures{pre: "panic"},
-			[]string{"resolve", "construct", "preExecute"},
+			[]string{"resolve", "construct", "render", "preExecute"},
 			true,
 			nil,
 		},
@@ -348,7 +376,7 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"execute error",
 			"both",
 			failures{exec: "error"},
-			[]string{"resolve", "construct", "preExecute", "execute"},
+			[]string{"resolve", "construct", "render", "preExecute", "execute"},
 			true,
 			nil,
 		},
@@ -356,7 +384,7 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"execute panic",
 			"both",
 			failures{exec: "panic"},
-			[]string{"resolve", "construct", "preExecute", "execute"},
+			[]string{"resolve", "construct", "render", "preExecute", "execute"},
 			true,
 			nil,
 		},
@@ -364,7 +392,7 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"post error",
 			"both",
 			failures{post: "error"},
-			[]string{"resolve", "construct", "preExecute", "execute", "postExecute"},
+			[]string{"resolve", "construct", "render", "preExecute", "execute", "postExecute"},
 			true,
 			nil,
 		},
@@ -372,7 +400,7 @@ func TestOperatorStepsAndOutcomes(t *testing.T) {
 			"post panic",
 			"both",
 			failures{post: "panic"},
-			[]string{"resolve", "construct", "preExecute", "execute", "postExecute"},
+			[]string{"resolve", "construct", "render", "preExecute", "execute", "postExecute"},
 			true,
 			nil,
 		},
@@ -423,8 +451,9 @@ func TestPostExecuteGetsTheTypedResultAndTheResultIsPushed(t *testing.T) {
 
 	assertSucceeded(t, got.terminal)
 	assert.Equal(t, []string{"result of hello"}, c.post)
-	require.Len(t, got.requests, 1)
-	assert.Equal(t, "result of hello", got.requests[0]["value"])
+	require.Len(t, got.requests, 2)
+	assert.Equal(t, "RenderTemplateFields", got.requests[0]["type"])
+	assert.Equal(t, "result of hello", got.requests[1]["value"])
 	assert.Equal(t, []string{"execute", "post"}, c.order)
 }
 
@@ -642,4 +671,256 @@ func TestAnOperatorNeedsTheProviderOperatorOfTheRunContext(t *testing.T) {
 	}
 	assert.Equal(t, []any{"the run context has no provider_operator; this operator needs an " +
 		"Airflow with Execution API 2027-02-28 or later"}, reasons)
+}
+
+// renderArgs has a template field of each shape that matters.
+type renderArgs struct {
+	Text  airflow.Templated[string]            `airflow:"text,required"`
+	List  airflow.Templated[[]string]          `airflow:"list,required"`
+	Count airflow.Templated[int]               `airflow:"count,required"`
+	Up    airflow.Templated[string]            `airflow:"up,required"`
+	Env   airflow.Templated[map[string]string] `airflow:"env,required"`
+	Plain string                               `airflow:"plain,required"`
+}
+
+type renderOperator struct{ seen *[]renderArgs }
+
+func (o renderOperator) PreExecute(_ airflow.Context, args renderArgs) error {
+	*o.seen = append(*o.seen, args)
+	return nil
+}
+
+func (o renderOperator) Execute(_ airflow.Context, args renderArgs) (string, error) {
+	*o.seen = append(*o.seen, args)
+	return "", nil
+}
+
+func (o renderOperator) PostExecute(_ airflow.Context, args renderArgs, _ string) error {
+	*o.seen = append(*o.seen, args)
+	return nil
+}
+
+func renderKwargs() []genmodels.TaskArgBinding {
+	return []genmodels.TaskArgBinding{
+		literalBinding("text", "echo {{ ds }}"),
+		literalBinding("list", []any{"{{ ds }}", "plain"}),
+		literalBinding("count", 3),
+		map[string]any{"name": "up", "kind": "xcom", "task_id": "producer"},
+		literalBinding("env", map[string]any{"K": "{{ var.value.x }}"}),
+		literalBinding("plain", "{{ not rendered }}"),
+	}
+}
+
+func renderTask(seen *[]renderArgs) airflow.OperatorTask {
+	return provider.Define(provider.Meta{Module: "m", ClassName: "Op"},
+		func() airflow.Operator[renderArgs, string] { return renderOperator{seen} },
+	)(renderArgs{
+		Text: airflow.Of(""), List: airflow.Of([]string(nil)), Count: airflow.Of(0),
+		Up: airflow.Of(""), Env: airflow.Of(map[string]string(nil)),
+	})
+}
+
+// renderReply renders {{ ds }} in a string, answers the pull of the upstream result, and leaves
+// everything else to the test.
+func renderReply(request map[string]any) (map[string]any, map[string]any) {
+	switch request["type"] {
+	case "GetXCom":
+		return map[string]any{
+			"type":  "XComResult",
+			"key":   "return_value",
+			"value": "{{ ds }} from up",
+		}, nil
+	case "RenderTemplateFields":
+		values := request["values"].(map[string]any)
+		out := map[string]any{}
+		for name, value := range values {
+			out[name] = renderValue(value)
+		}
+		return map[string]any{"type": "RenderedTemplateFieldsResult", "values": out}, nil
+	}
+	return nil, nil
+}
+
+func renderValue(value any) any {
+	switch v := value.(type) {
+	case string:
+		return strings.ReplaceAll(v, "{{ ds }}", "2026-12-23")
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = renderValue(item)
+		}
+		return out
+	case map[string]any:
+		out := map[string]any{}
+		for key, item := range v {
+			out[key] = strings.ReplaceAll(renderValue(item).(string), "{{ var.value.x }}", "X")
+		}
+		return out
+	}
+	return value
+}
+
+func TestTemplateFieldsAreRenderedOnceBeforeEveryHook(t *testing.T) {
+	var seen []renderArgs
+
+	got := run(t, renderTask(&seen), runOptions{kwargs: renderKwargs(), reply: renderReply})
+
+	assertSucceeded(t, got.terminal)
+	assert.Equal(
+		t,
+		[]string{"resolve", "construct", "render", "preExecute", "execute", "postExecute", "push"},
+		got.steps,
+	)
+	require.Len(t, seen, 3, "PreExecute, Execute and PostExecute")
+	for _, args := range seen {
+		assert.Equal(t, "echo 2026-12-23", args.Text.Value())
+		assert.Equal(t, []string{"2026-12-23", "plain"}, args.List.Value())
+		assert.Equal(t, 3, args.Count.Value())
+		assert.Equal(t, map[string]string{"K": "X"}, args.Env.Value())
+		assert.Equal(t, "{{ not rendered }}", args.Plain, "only a Templated field is rendered")
+		assert.Equal(t, "{{ ds }} from up", args.Up.Value(), "an upstream result is not rendered")
+	}
+	var renders []map[string]any
+	for _, request := range got.requests {
+		if request["type"] == "RenderTemplateFields" {
+			renders = append(renders, request["values"].(map[string]any))
+		}
+	}
+	require.Len(t, renders, 1, "one request for all fields")
+	assert.Equal(t, map[string]any{
+		"text": "echo {{ ds }}", "list": []any{"{{ ds }}", "plain"}, "count": int8(3),
+		"env": map[string]any{"K": "{{ var.value.x }}"},
+	}, renders[0], "the literal template fields by Python name; the upstream result and the plain field are not sent")
+	var logged []any
+	for _, record := range got.log.records(t) {
+		if record["step"] == "render" {
+			logged = record["fields"].([]any)
+		}
+	}
+	assert.Equal(t, []any{"count", "env", "list", "text"}, logged)
+}
+
+type upArgs struct {
+	Up    airflow.Templated[string] `airflow:"up,required"`
+	Plain string                    `airflow:"plain,required"`
+}
+
+type upOperator struct{}
+
+func (upOperator) Execute(airflow.Context, upArgs) (string, error) { return "", nil }
+
+func TestNoRenderRequestWithoutALiteralTemplateField(t *testing.T) {
+	task := provider.Define(provider.Meta{Module: "m", ClassName: "Op"},
+		func() airflow.Operator[upArgs, string] { return upOperator{} },
+	)(upArgs{Up: airflow.Of("")})
+	kwargs := []genmodels.TaskArgBinding{
+		map[string]any{"name": "up", "kind": "xcom", "task_id": "producer"},
+		literalBinding("plain", "{{ ds }}"),
+	}
+	reply := func(request map[string]any) (map[string]any, map[string]any) {
+		if request["type"] == "GetXCom" {
+			return map[string]any{"type": "XComResult", "value": "v"}, nil
+		}
+		return nil, nil
+	}
+
+	got := run(t, task, runOptions{kwargs: kwargs, reply: reply})
+
+	assertSucceeded(t, got.terminal)
+	assert.Equal(t, []string{"resolve", "construct", "execute", "push"}, got.steps)
+	for _, request := range got.requests {
+		assert.NotEqual(t, "RenderTemplateFields", request["type"])
+	}
+}
+
+func TestRenderFailures(t *testing.T) {
+	tests := []struct {
+		name   string
+		reply  func(map[string]any) (map[string]any, map[string]any)
+		reason string
+	}{
+		{"the supervisor refuses", func(request map[string]any) (map[string]any, map[string]any) {
+			if request["type"] == "RenderTemplateFields" {
+				return nil, map[string]any{
+					"type": "ErrorResponse", "error": "GENERIC_ERROR",
+					"detail": map[string]any{
+						"message": "Template field 'text' failed to render: UndefinedError: 'nope' is undefined",
+					},
+				}
+			}
+			return renderReply(request)
+		}, "Template field 'text' failed to render: UndefinedError: 'nope' is undefined"},
+		{
+			"a field is missing from the reply",
+			func(request map[string]any) (map[string]any, map[string]any) {
+				if request["type"] == "RenderTemplateFields" {
+					return map[string]any{
+						"type": "RenderedTemplateFieldsResult",
+						"values": map[string]any{
+							"text": "t",
+							"list": []any{},
+							"env":  map[string]any{},
+						},
+					}, nil
+				}
+				return renderReply(request)
+			},
+			`the supervisor did not render the template field "count"`,
+		},
+		{
+			"a rendered value does not decode",
+			func(request map[string]any) (map[string]any, map[string]any) {
+				if request["type"] == "RenderTemplateFields" {
+					return map[string]any{
+						"type": "RenderedTemplateFieldsResult",
+						"values": map[string]any{
+							"text":  "t",
+							"list":  []any{},
+							"env":   map[string]any{},
+							"count": "three",
+						},
+					}, nil
+				}
+				return renderReply(request)
+			},
+			`template field "count" (Count): cannot decode the rendered value into int: ` +
+				`json: cannot unmarshal string into Go value of type int`,
+		},
+	}
+	for _, tt := range tests {
+		for _, shouldRetry := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/retry=%t", tt.name, shouldRetry), func(t *testing.T) {
+				var seen []renderArgs
+
+				got := run(t, renderTask(&seen), runOptions{
+					kwargs: renderKwargs(), reply: tt.reply, shouldRetry: shouldRetry,
+				})
+
+				assertFailed(t, got.terminal, shouldRetry)
+				assert.Empty(t, seen, "no hook runs when rendering fails")
+				assert.Equal(t, []string{"resolve", "construct", "render"}, got.steps)
+				var reasons []any
+				for _, record := range got.log.records(t) {
+					if record["msg"] == "Task failed" {
+						reasons = append(reasons, record["error"])
+					}
+				}
+				assert.Equal(t, []any{tt.reason}, reasons)
+			})
+		}
+	}
+}
+
+func TestTwoRunsOfOneTaskRenderIndependently(t *testing.T) {
+	var seen []renderArgs
+	task := renderTask(&seen)
+
+	run(t, task, runOptions{kwargs: renderKwargs(), reply: renderReply})
+	first := len(seen)
+	run(t, task, runOptions{kwargs: renderKwargs(), reply: renderReply})
+
+	assert.Equal(t, first*2, len(seen))
+	assert.Equal(t, "echo 2026-12-23", seen[len(seen)-1].Text.Value())
+	assert.Equal(t, seen[0], seen[len(seen)-1])
 }

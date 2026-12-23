@@ -20,7 +20,10 @@ package execution
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
@@ -33,6 +36,7 @@ import (
 const (
 	stepResolve     = "resolve"
 	stepConstruct   = "construct"
+	stepRender      = "render"
 	stepPreExecute  = "preExecute"
 	stepExecute     = "execute"
 	stepDecide      = "decide"
@@ -47,7 +51,8 @@ const (
 // pushesReturnValue is false for a task whose do_xcom_push is false: it pushes no return_value XCom,
 // and a condition still skips its tasks.
 //
-// An operator with hooks also takes the preExecute step before execute and the postExecute step
+// An operator with template fields takes the render step after construct, which asks the supervisor
+// to render them. An operator with hooks also takes the preExecute step before execute and the postExecute step
 // after decide. A failed hook, or a hook that panics, ends the run as a failed execute does, and
 // nothing is pushed.
 //
@@ -81,6 +86,12 @@ func runLifecycle(
 	step(stepConstruct)
 	if err := operator.Bind(ctx, logger, args); err != nil {
 		return endFailed(ctx, logger, shouldRetry, err)
+	}
+
+	if renderer, ok := operator.(bundle.Renderer); ok {
+		if err := renderTemplateFields(ctx, logger, details, client, renderer); err != nil {
+			return endFailed(ctx, logger, shouldRetry, err)
+		}
 	}
 
 	if hooks, ok := operator.(bundle.PreExecuter); ok && hooks.HasPreExecute() {
@@ -146,4 +157,37 @@ func endFailed(ctx context.Context, logger *slog.Logger, shouldRetry bool, err e
 		return skipTask(ctx, logger, err)
 	}
 	return failTaskWithError(ctx, logger, shouldRetry, err)
+}
+
+// renderTemplateFields asks the supervisor to render the template fields that the call passed as a
+// literal, in one request, and sets each rendered value. It makes no request when there is none.
+// Rendering is not under execution_timeout, as in Python, where only execute is timed.
+func renderTemplateFields(
+	ctx context.Context,
+	logger *slog.Logger,
+	details *genmodels.StartupDetails,
+	client *CoordinatorClient,
+	renderer bundle.Renderer,
+) error {
+	values := renderer.TemplateValues()
+	if len(values) == 0 {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(values))
+	logger.InfoContext(ctx, "Operator step",
+		"task_id", details.TI.TaskID, "step", stepRender, "fields", names)
+	rendered, err := client.RenderTemplateFields(ctx, values)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		value, ok := rendered[name]
+		if !ok {
+			return fmt.Errorf("the supervisor did not render the template field %q", name)
+		}
+		if err := renderer.SetRendered(name, value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
