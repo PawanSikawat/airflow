@@ -27,6 +27,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/apache/airflow/go-sdk/internal/ctxvalues"
 	"github.com/apache/airflow/go-sdk/pkg/sdkcontext"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
@@ -38,7 +39,6 @@ type Context struct {
 	logger *slog.Logger
 	client sdk.Client
 	ti     sdk.TaskInstance
-	dagRun sdk.DagRun
 }
 
 // New has the same signature as airflow.NewContext.
@@ -49,15 +49,26 @@ func New(
 	ti sdk.TaskInstance,
 	dagRun sdk.DagRun,
 ) Context {
-	return Context{Context: ctx, logger: logger, client: client, ti: ti, dagRun: dagRun}
+	// Like airflow.Context, it keeps one task instance with the Dag run nested in it.
+	return Context{
+		Context: ctx, logger: logger, client: client,
+		ti: ctxvalues.Stored("contexttest.New", ti, dagRun),
+	}
 }
 
 func (c Context) Logger() *slog.Logger { return c.logger }
 
 func (c Context) Client() sdk.Client { return c.client }
 
-func (c Context) TaskInstance() sdk.TaskInstance { return c.ti }
+func (c Context) TaskInstance() sdk.TaskInstance {
+	return ctxvalues.OwnDagRun(c.ti)
+}
 
-func (c Context) DagRun() sdk.DagRun { return c.dagRun }
+func (c Context) DagRun() sdk.DagRun {
+	if c.ti.DagRun == nil {
+		return sdk.DagRun{}
+	}
+	return *c.ti.DagRun
+}
 
 func (c Context) Loop() (sdk.Loop, error) { return sdkcontext.ReadLoop(c, c.ti.TaskID) }

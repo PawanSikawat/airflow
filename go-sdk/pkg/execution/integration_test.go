@@ -37,6 +37,7 @@ import (
 	"github.com/apache/airflow/go-sdk/internal/contexttest"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
+	"github.com/apache/airflow/go-sdk/pkg/sdkcontext"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
 
@@ -561,6 +562,31 @@ func TestRunTaskInjectsAirflowContext(t *testing.T) {
 	assert.Equal(t, runAfter, dagRun.RunAfter)
 	assert.Equal(t, genmodels.DagRunTypeManual, dagRun.RunType)
 	assert.Equal(t, map[string]any(conf), dagRun.Conf)
+}
+
+// The runtime records one task instance on the task's context, with the Dag run nested in it.
+func TestRunTaskRecordsTheDagRunOnTheTaskInstance(t *testing.T) {
+	var stored sdk.TIRunContext
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("grab", func(actx contexttest.Context) error {
+			var ok bool
+			stored, ok = actx.Value(sdkcontext.RuntimeContextKey).(sdk.TIRunContext)
+			require.True(t, ok)
+			return nil
+		})
+	})
+	details := newStartupDetails("grab")
+	details.TIContext.DagRun.RunType = genmodels.DagRunTypeManual
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	comm := NewCoordinatorComm(bytes.NewReader(nil), io.Discard, logger)
+
+	assertSucceedTask(t, RunTask(context.Background(), bundle, details, comm, logger))
+
+	require.NotNil(t, stored.TaskInstance().DagRun)
+	assert.Equal(t, stored.DagRun(), *stored.TaskInstance().DagRun)
+	assert.Equal(t, "test_dag", stored.TaskInstance().DagRun.DagID)
+	assert.Equal(t, "run1", stored.TaskInstance().DagRun.RunID)
+	assert.Equal(t, genmodels.DagRunTypeManual, stored.TaskInstance().DagRun.RunType)
 }
 
 // Guards against the runtime binding the task state store to an empty task instance id.

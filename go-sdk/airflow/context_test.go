@@ -49,6 +49,12 @@ func testValues() (*slog.Logger, *fakeClient, TaskInstance, DagRun) {
 	return logger, client, ti, dagRun
 }
 
+// withDagRun is what a Context hands back for ti: the same task instance with its Dag run nested.
+func withDagRun(ti TaskInstance, dagRun DagRun) TaskInstance {
+	ti.DagRun = &dagRun
+	return ti
+}
+
 func TestNewContextAccessors(t *testing.T) {
 	logger, client, ti, dagRun := testValues()
 
@@ -57,7 +63,7 @@ func TestNewContextAccessors(t *testing.T) {
 
 	assert.Same(t, logger, actx.Logger())
 	assert.Same(t, client, actx.Client())
-	assert.Equal(t, ti, actx.TaskInstance())
+	assert.Equal(t, withDagRun(ti, dagRun), actx.TaskInstance())
 	assert.Equal(t, dagRun, actx.DagRun())
 	assert.Equal(
 		t,
@@ -123,7 +129,7 @@ func TestFromContextOnTaskContext(t *testing.T) {
 	require.True(t, ok, "the Context a handler is given must carry itself")
 	assert.Same(t, logger, got.Logger())
 	assert.Same(t, client, got.Client())
-	assert.Equal(t, ti, got.TaskInstance())
+	assert.Equal(t, withDagRun(ti, dagRun), got.TaskInstance())
 	assert.Equal(t, dagRun, got.DagRun())
 }
 
@@ -143,7 +149,7 @@ func TestFromContextOnDerivedContext(t *testing.T) {
 			require.True(t, ok)
 			assert.Same(t, logger, got.Logger())
 			assert.Same(t, client, got.Client())
-			assert.Equal(t, ti, got.TaskInstance())
+			assert.Equal(t, withDagRun(ti, dagRun), got.TaskInstance())
 			assert.Equal(t, dagRun, got.DagRun())
 		})
 	}
@@ -238,4 +244,150 @@ func TestSetRenderedMapIndex(t *testing.T) {
 		assert.Contains(t, logs.String(), "level=WARN")
 		assert.Contains(t, logs.String(), "this client cannot label a task instance")
 	})
+}
+
+func TestNewContextStoresTheDagRunOnce(t *testing.T) {
+	logger, client, ti, dagRun := testValues()
+
+	t.Run("DagRun is the Dag run nested in the task instance", func(t *testing.T) {
+		actx := NewContext(context.Background(), logger, client, ti, dagRun)
+
+		require.NotNil(t, actx.TaskInstance().DagRun)
+		assert.Equal(t, actx.DagRun(), *actx.TaskInstance().DagRun)
+	})
+	t.Run(
+		"a v1.0.0 caller's flat ids are kept as passed and are not filled across",
+		func(t *testing.T) {
+			actx := NewContext(
+				context.Background(), logger, client, TaskInstance{TaskID: "transform"}, dagRun,
+			)
+
+			assert.Equal(t, "", actx.TaskInstance().DagID)
+			assert.Equal(t, "", actx.TaskInstance().RunID)
+			assert.Equal(t, dagRun, actx.DagRun())
+		},
+	)
+	t.Run(
+		"a v1.0.0 caller whose ids disagree does not panic and sees what it passed",
+		func(t *testing.T) {
+			v1 := TaskInstance{DagID: "a", RunID: "r1", TaskID: "t"}
+			v1Run := DagRun{DagID: "b", RunID: "r2"}
+
+			var actx Context
+			require.NotPanics(t, func() {
+				actx = NewContext(context.Background(), logger, client, v1, v1Run)
+			})
+
+			assert.Equal(t, v1Run, actx.DagRun())
+			assert.Equal(t, withDagRun(v1, v1Run), actx.TaskInstance())
+		},
+	)
+	t.Run("a v1.0.0 caller's zero DagRun stays zero", func(t *testing.T) {
+		actx := NewContext(context.Background(), logger, client, ti, DagRun{})
+
+		assert.Equal(t, DagRun{}, actx.DagRun())
+		assert.Equal(t, DagRun{}, *actx.TaskInstance().DagRun)
+		assert.Equal(t, "py_etl", actx.TaskInstance().DagID)
+	})
+	t.Run("a nested Dag run with a zero dagRun is used as it is", func(t *testing.T) {
+		nested := ti
+		nested.DagRun = &DagRun{DagID: "py_etl", RunID: "run1", Conf: map[string]any{"k": 2}}
+
+		actx := NewContext(context.Background(), logger, client, nested, DagRun{})
+
+		assert.Equal(
+			t,
+			DagRun{DagID: "py_etl", RunID: "run1", Conf: map[string]any{"k": 2}},
+			actx.DagRun(),
+		)
+	})
+	t.Run(
+		"a Dag run nested in the task instance that equals dagRun is accepted",
+		func(t *testing.T) {
+			nested := ti
+			nested.DagRun = &DagRun{DagID: "py_etl", RunID: "run1"}
+
+			actx := NewContext(context.Background(), logger, client, nested, dagRun)
+
+			assert.Equal(t, dagRun, actx.DagRun())
+			assert.NotSame(t, nested.DagRun, actx.TaskInstance().DagRun)
+		},
+	)
+	t.Run("writing to the value actx.TaskInstance returns changes nothing", func(t *testing.T) {
+		actx := NewContext(context.Background(), logger, client, ti, dagRun)
+
+		got := actx.TaskInstance()
+		got.DagRun.RunID = "x"
+		got.DagRun.Conf = map[string]any{"k": "v"}
+		got.RunID = "y"
+
+		assert.Equal(t, dagRun, actx.DagRun())
+		assert.Equal(t, withDagRun(ti, dagRun), actx.TaskInstance())
+		fromCtx, ok := FromContext(actx)
+		require.True(t, ok)
+		assert.Equal(t, dagRun, fromCtx.DagRun())
+		assert.Equal(t, withDagRun(ti, dagRun), fromCtx.TaskInstance())
+	})
+	t.Run(
+		"writing to the caller's own values after NewContext changes nothing",
+		func(t *testing.T) {
+			own := ti
+			own.DagRun = &DagRun{DagID: "py_etl", RunID: "run1"}
+			actx := NewContext(context.Background(), logger, client, own, dagRun)
+
+			own.DagRun.RunID = "x"
+
+			assert.Equal(t, dagRun, actx.DagRun())
+		},
+	)
+	t.Run("the zero Context reports zero values", func(t *testing.T) {
+		assert.Equal(t, TaskInstance{}, Context{}.TaskInstance())
+		assert.Equal(t, DagRun{}, Context{}.DagRun())
+	})
+}
+
+// Only a TaskInstance that sets DagRun is new-style input. It must agree with itself and with dagRun.
+func TestNewContextPanicsWhenANestedDagRunDisagrees(t *testing.T) {
+	logger, client, _, _ := testValues()
+
+	cases := map[string]struct {
+		ti     TaskInstance
+		dagRun DagRun
+		want   string
+	}{
+		"nested run id differs from dagRun": {
+			ti:     TaskInstance{DagRun: &DagRun{DagID: "a", RunID: "r1"}},
+			dagRun: DagRun{DagID: "a", RunID: "r2"},
+			want:   `airflow.NewContext: ti.DagRun.RunID "r1" and dagRun.RunID "r2" differ`,
+		},
+		"nested run type differs from dagRun": {
+			ti: TaskInstance{
+				DagRun: &DagRun{DagID: "a", RunID: "r", RunType: DagRunTypeManual},
+			},
+			dagRun: DagRun{DagID: "a", RunID: "r", RunType: DagRunTypeScheduled},
+			want:   `airflow.NewContext: ti.DagRun.RunType "manual" and dagRun.RunType "scheduled" differ`,
+		},
+		"nested map field differs from dagRun": {
+			ti:     TaskInstance{DagRun: &DagRun{DagID: "a", Conf: map[string]any{"k": 1}}},
+			dagRun: DagRun{DagID: "a", Conf: map[string]any{"k": 2}},
+			want:   `airflow.NewContext: ti.DagRun.Conf map[k:1] and dagRun.Conf map[k:2] differ`,
+		},
+		"flat dag id differs from the nested one": {
+			ti:     TaskInstance{DagID: "x", DagRun: &DagRun{DagID: "y"}},
+			dagRun: DagRun{},
+			want:   `airflow.NewContext: ti.DagID "x" and ti.DagRun.DagID "y" disagree`,
+		},
+		"flat run id differs from the nested one": {
+			ti:     TaskInstance{RunID: "x", DagRun: &DagRun{RunID: "y"}},
+			dagRun: DagRun{},
+			want:   `airflow.NewContext: ti.RunID "x" and ti.DagRun.RunID "y" disagree`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			assert.PanicsWithValue(t, tc.want, func() {
+				NewContext(context.Background(), logger, client, tc.ti, tc.dagRun)
+			})
+		})
+	}
 }

@@ -159,7 +159,9 @@ func (s *TaskSuite) TestExecuteBindsAirflowContext() {
 
 	s.Same(logger, got.Logger())
 	s.Equal(ctx.Value(sdkcontext.SdkClientContextKey), got.Client())
-	s.Equal(ti, got.TaskInstance())
+	wantTI := ti
+	wantTI.DagRun = &dagRun
+	s.Equal(wantTI, got.TaskInstance())
 	s.Equal(dagRun, got.DagRun())
 	s.Equal(
 		"probe-value",

@@ -305,12 +305,22 @@ func (c *CoordinatorClient) PushXCom(
 		return fmt.Errorf("cannot push XCom %q: %w", key, err)
 	}
 
+	// A v1.0.0 caller sets only the flat ids, and a new-style one may set only DagRun.
+	dagID, runID := ti.DagID, ti.RunID
+	if ti.DagRun != nil {
+		if dagID == "" {
+			dagID = ti.DagRun.DagID
+		}
+		if runID == "" {
+			runID = ti.DagRun.RunID
+		}
+	}
 	msg := genmodels.SetXCom{
 		Key:    key,
 		Value:  encoded,
-		DagID:  ti.DagID,
+		DagID:  dagID,
 		TaskID: ti.TaskID,
-		RunID:  ti.RunID,
+		RunID:  runID,
 	}
 	msg.MapIndex = omittedMapIndex(ti.MapIndex)
 

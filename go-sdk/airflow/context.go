@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/apache/airflow/go-sdk/internal/ctxvalues"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
@@ -82,8 +83,8 @@ type Context struct {
 type taskValues struct {
 	logger *slog.Logger
 	client sdk.Client
-	ti     TaskInstance
-	dagRun DagRun
+	// ti is the one stored copy. Its DagRun is the Dag run, so the two cannot disagree.
+	ti TaskInstance
 }
 
 type contextKey struct{}
@@ -91,12 +92,24 @@ type contextKey struct{}
 // NewContext returns a [Context] backed by ctx.
 // It panics if ctx, logger or client is nil, so every accessor on the returned Context is safe.
 //
+// The Context stores one TaskInstance, with the Dag run nested in its DagRun field. Pass the same
+// Dag run in both ti.DagRun and dagRun, or leave ti.DagRun nil, as code written against go-sdk
+// v1.0.0 does. With a nil ti.DagRun, NewContext stores dagRun as it is and ti as it is, so
+// DagRun returns exactly what was passed, the flat DagID and RunID of ti are not filled from
+// dagRun, and nothing panics. With ti.DagRun set, NewContext panics, naming the field, when it
+// differs from a dagRun that is not the zero value, or when ti.DagID or ti.RunID differs from
+// the one in ti.DagRun. A zero dagRun leaves ti.DagRun as it is.
+//
+// The TaskInstance of the returned Context is not equal to ti, because its DagRun is a pointer to
+// the stored Dag run. A test that compares it with the ti it passed sees the difference in DagRun
+// only: set ti.DagRun to the Dag run it passed, or compare the fields.
+//
 // The runtime calls it when it binds a handler's first parameter.
 // Call it directly to unit-test a handler:
 //
 //	actx := airflow.NewContext(
 //		t.Context(), slog.Default(), fakeClient,
-//		airflow.TaskInstance{DagID: "py_etl", TaskID: "transform", TryNumber: 1},
+//		airflow.TaskInstance{TaskID: "transform", TryNumber: 1},
 //		airflow.DagRun{DagID: "py_etl", RunID: "run1"},
 //	)
 //	require.NoError(t, transform(actx, "US"))
@@ -115,7 +128,11 @@ func NewContext(
 	case client == nil:
 		panic("airflow.NewContext: nil client")
 	}
-	values := taskValues{logger: logger, client: client, ti: ti, dagRun: dagRun}
+	values := taskValues{
+		logger: logger,
+		client: client,
+		ti:     ctxvalues.Stored("airflow.NewContext", ti, dagRun),
+	}
 	return Context{Context: context.WithValue(ctx, contextKey{}, values), values: values}
 }
 
@@ -147,8 +164,19 @@ func (c Context) Logger() *slog.Logger { return c.values.logger }
 // Its calls take a context, so pass the same Context: actx.Client().GetVariable(actx, "name").
 func (c Context) Client() sdk.Client { return c.values.client }
 
-// TaskInstance identifies the task instance that is executing.
-func (c Context) TaskInstance() TaskInstance { return c.values.ti }
+// TaskInstance identifies the task instance that is executing. Its DagRun is a copy: writing to
+// it changes nothing that DagRun or a later call returns. It is not equal to the TaskInstance
+// that NewContext was given unless that one had the same Dag run in DagRun, because DagRun is a
+// pointer to the stored Dag run.
+func (c Context) TaskInstance() TaskInstance {
+	return ctxvalues.OwnDagRun(c.values.ti)
+}
 
-// DagRun identifies the Dag run the task instance belongs to.
-func (c Context) DagRun() DagRun { return c.values.dagRun }
+// DagRun identifies the Dag run the task instance belongs to. It is the Dag run of
+// [Context.TaskInstance], as a copy. Its Conf map is shared: do not write to it.
+func (c Context) DagRun() DagRun {
+	if c.values.ti.DagRun == nil {
+		return DagRun{}
+	}
+	return *c.values.ti.DagRun
+}

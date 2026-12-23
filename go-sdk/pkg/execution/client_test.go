@@ -404,6 +404,46 @@ func TestCoordinatorClientPushXComMapIndex(t *testing.T) {
 	}
 }
 
+// A task instance built the new way carries its ids on DagRun. The flat ids are read first, as a
+// v1.0.0 caller sets only them, and DagRun fills in for whichever is empty.
+func TestCoordinatorClientPushXComTakesTheIDsFromTheDagRunWhenTheFlatOnesAreEmpty(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ti             sdk.TaskInstance
+		wantDag, wantR string
+	}{
+		"flat ids only": {
+			ti:      sdk.TaskInstance{DagID: "d", RunID: "r", TaskID: "t"},
+			wantDag: "d", wantR: "r",
+		},
+		"nested ids only": {
+			ti:      sdk.TaskInstance{TaskID: "t", DagRun: &sdk.DagRun{DagID: "nd", RunID: "nr"}},
+			wantDag: "nd", wantR: "nr",
+		},
+		"flat ids win over nested ones": {
+			ti: sdk.TaskInstance{
+				DagID: "d", RunID: "r", TaskID: "t", DagRun: &sdk.DagRun{DagID: "nd", RunID: "nr"},
+			},
+			wantDag: "d", wantR: "r",
+		},
+		"a flat dag id with a nested run id": {
+			ti:      sdk.TaskInstance{DagID: "d", TaskID: "t", DagRun: &sdk.DagRun{RunID: "nr"}},
+			wantDag: "d", wantR: "nr",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, requests := clientWithReply(t, map[string]any{"type": "OKResponse"}, nil)
+
+			require.NoError(t, client.PushXCom(context.Background(), tc.ti, "k", "v"))
+
+			sent, err := readFrame(requests)
+			require.NoError(t, err)
+			body := rawToMap(t, sent.Body)
+			assert.Equal(t, tc.wantDag, body["dag_id"])
+			assert.Equal(t, tc.wantR, body["run_id"])
+		})
+	}
+}
+
 // The supervisor drops a SetXCom it cannot decode without replying, so a value
 // that is not JSON must be rejected before it is sent or the task hangs.
 func TestCoordinatorClientPushXComRejectsNonJSONValues(t *testing.T) {

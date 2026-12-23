@@ -52,3 +52,18 @@ func TestNewTIRunContextNilBase(t *testing.T) {
 		NewTIRunContext(nilBase, TaskInstance{}, DagRun{})
 	})
 }
+
+// A caller that writes to what TaskInstance returns must not change what DagRun or a later
+// TaskInstance call returns.
+func TestTIRunContextHandsOutACopyOfTheNestedDagRun(t *testing.T) {
+	dagRun := DagRun{DagID: "dag1", RunID: "run1"}
+	ti := TaskInstance{DagID: "dag1", RunID: "run1", TaskID: "task1", DagRun: &dagRun}
+	ctx := NewTIRunContext(context.Background(), ti, dagRun)
+
+	got := ctx.TaskInstance()
+	got.DagRun.RunID = "x"
+	dagRun.RunID = "z"
+
+	assert.Equal(t, "run1", ctx.TaskInstance().DagRun.RunID)
+	assert.Equal(t, DagRun{DagID: "dag1", RunID: "run1"}, ctx.DagRun())
+}

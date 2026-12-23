@@ -636,14 +636,16 @@ Its first parameter is an ``airflow.Context``, which gives it what Airflow provi
      - An ``sdk.Client`` for Airflow Variables, Connections, XComs and the task state store. See
        :ref:`go-sdk/client`.
    * - ``actx.TaskInstance()``
-     - ``DagID``, ``RunID``, ``TaskID`` (including any task group prefix), ``MapIndex`` (``nil`` for an unmapped
-       task), ``ExpandedTICount`` (how many instances a mapped task expanded into, ``nil`` for an unmapped task)
-       and ``TryNumber``.
+     - ``TaskID`` (including any task group prefix), ``MapIndex`` (``nil`` for an unmapped task),
+       ``ExpandedTICount`` (how many instances a mapped task expanded into, ``nil`` for an unmapped task),
+       ``TryNumber`` and ``DagRun``, the same Dag run as ``actx.DagRun()``. ``DagID`` and ``RunID`` are
+       deprecated: read them from ``DagRun``, where the Dag run is stored once. The two flat fields stay until
+       the next major release.
    * - ``actx.DagRun()``
-     - ``DagID``, ``RunID``, ``RunAfter``, ``RunType`` (an ``airflow.DagRunType`` such as
-       ``airflow.DagRunTypeManual``), ``Conf`` (empty when no configuration was supplied), and
-       the ``*time.Time`` fields ``LogicalDate``, ``DataIntervalStart`` and ``DataIntervalEnd`` (``nil`` when the
-       run has no such value, such as a manual run).
+     - The Dag run of ``actx.TaskInstance().DagRun``. ``DagID``, ``RunID``, ``RunAfter``, ``RunType`` (an
+       ``airflow.DagRunType`` such as ``airflow.DagRunTypeManual``), ``Conf`` (empty when no configuration was
+       supplied), and the ``*time.Time`` fields ``LogicalDate``, ``DataIntervalStart`` and ``DataIntervalEnd``
+       (``nil`` when the run has no such value, such as a manual run).
 
 ``airflow.Context`` is a ``context.Context``, so pass it to a client call or to ``http.NewRequestWithContext``. Its
 ``Done()`` fires when Airflow stops the task, so long-running work can stop cleanly. Cleanup that must outlive
@@ -679,13 +681,23 @@ as Python's ``map_index_template`` does. The server refuses an empty label, and 
 ``TaskSpec.MapIndexTemplate`` is deprecated and has no effect, because nothing renders its Jinja template for a Go
 task. Any method that adds a task logs a warning for it and drops the value.
 
-``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function:
+The Context stores the Dag run once, as ``TaskInstance().DagRun``. ``actx.DagRun()`` and ``actx.TaskInstance()``
+return copies, so writing to one changes nothing the other returns, except the shared ``Conf`` map, which a task
+must not write to.
+
+``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function. Pass the same Dag
+run in the ``DagRun`` field of the task instance and as the last argument, or leave the field ``nil`` as code
+written for the 1.0.0 release does. With ``nil``, ``DagRun()`` returns exactly what was passed, and the flat
+``DagID`` and ``RunID`` stay as passed. With the field set, ``NewContext`` panics, naming the field, when it
+differs from a last argument that is not the zero value. The ``TaskInstance()`` of the Context is not equal to
+the task instance passed in, because its ``DagRun`` points at the stored Dag run, so a test that compares them
+sets ``DagRun`` on the expected value:
 
 .. code-block:: go
 
     actx := airflow.NewContext(
         t.Context(), slog.Default(), fakeClient,
-        airflow.TaskInstance{DagID: "simple_dag", TaskID: "transform", TryNumber: 1},
+        airflow.TaskInstance{TaskID: "transform", TryNumber: 1},
         airflow.DagRun{DagID: "simple_dag", RunID: "run1"},
     )
     require.NoError(t, transform(actx, "uk", map[string]any{"rows": 42}))

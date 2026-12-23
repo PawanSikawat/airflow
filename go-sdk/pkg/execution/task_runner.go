@@ -85,20 +85,18 @@ func RunTask(
 	if dagRun.Conf != nil {
 		conf = *dagRun.Conf
 	}
-	runtimeContext := sdk.NewTIRunContext(
-		context.Background(),
-		ti,
-		sdk.DagRun{
-			DagID:             details.TI.DagID,
-			RunID:             details.TI.RunID,
-			LogicalDate:       (*time.Time)(dagRun.LogicalDate),
-			DataIntervalStart: (*time.Time)(dagRun.DataIntervalStart),
-			DataIntervalEnd:   (*time.Time)(dagRun.DataIntervalEnd),
-			RunAfter:          time.Time(dagRun.RunAfter),
-			RunType:           dagRun.RunType,
-			Conf:              conf,
-		},
-	)
+	sdkDagRun := sdk.DagRun{
+		DagID:             details.TI.DagID,
+		RunID:             details.TI.RunID,
+		LogicalDate:       (*time.Time)(dagRun.LogicalDate),
+		DataIntervalStart: (*time.Time)(dagRun.DataIntervalStart),
+		DataIntervalEnd:   (*time.Time)(dagRun.DataIntervalEnd),
+		RunAfter:          time.Time(dagRun.RunAfter),
+		RunType:           dagRun.RunType,
+		Conf:              conf,
+	}
+	ti.DagRun = &sdkDagRun
+	runtimeContext := sdk.NewTIRunContext(context.Background(), ti, sdkDagRun)
 
 	ctx = context.WithValue(ctx, sdkcontext.SdkClientContextKey, sdk.Client(client))
 	ctx = context.WithValue(ctx, sdkcontext.RuntimeContextKey, runtimeContext)

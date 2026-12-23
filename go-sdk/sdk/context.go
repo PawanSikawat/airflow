@@ -60,7 +60,7 @@ func NewTIRunContext(ctx context.Context, ti TaskInstance, dagRun DagRun) TIRunC
 		// fail loudly instead of masking it.
 		panic("sdk.NewTIRunContext: cannot create TIRunContext from nil context.Context")
 	}
-	return tiRunContext{Context: ctx, ti: ti, dagRun: dagRun}
+	return tiRunContext{Context: ctx, ti: ti.withOwnDagRun(), dagRun: dagRun}
 }
 
 // tiRunContext is the runtime implementation of TIRunContext.
@@ -71,13 +71,23 @@ type tiRunContext struct {
 	dagRun DagRun
 }
 
-func (c tiRunContext) TaskInstance() TaskInstance { return c.ti }
+// TaskInstance returns the task instance with its own copy of the nested Dag run, so a caller that
+// writes to it changes nothing the context hands out later.
+func (c tiRunContext) TaskInstance() TaskInstance { return c.ti.withOwnDagRun() }
 
 func (c tiRunContext) DagRun() DagRun { return c.dagRun }
 
 // TaskInstance identifies the currently executing task instance.
 type TaskInstance struct {
-	DagID  string
+	// DagID is the Dag's id.
+	//
+	// Deprecated: read DagRun.DagID. A Context stores the Dag run once, under the task instance,
+	// and keeps this field only until the next major release.
+	DagID string
+	// RunID is the Dag run's id.
+	//
+	// Deprecated: read DagRun.RunID. A Context stores the Dag run once, under the task instance,
+	// and keeps this field only until the next major release.
 	RunID  string
 	TaskID string
 	// MapIndex is the index within a dynamically mapped task, or nil for an
@@ -88,6 +98,18 @@ type TaskInstance struct {
 	// unmapped task. It is for display and arithmetic; it never says which element an instance
 	// reads, because the runtime resolves an instance's arguments through the supervisor.
 	ExpandedTICount *int
+	// DagRun is the Dag run this task instance belongs to. It is set for every task the runtime
+	// starts. It is nil only on a TaskInstance that code built by hand without one.
+	DagRun *DagRun
+}
+
+// withOwnDagRun returns ti with DagRun pointing at a fresh copy of the Dag run, or nil if it was nil.
+func (ti TaskInstance) withOwnDagRun() TaskInstance {
+	if ti.DagRun != nil {
+		own := *ti.DagRun
+		ti.DagRun = &own
+	}
+	return ti
 }
 
 // DagRunType identifies how a Dag run was created.
