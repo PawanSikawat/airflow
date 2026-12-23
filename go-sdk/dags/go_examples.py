@@ -346,3 +346,18 @@ def go_sensors_stub():
 
 
 go_sensors_stub()
+
+
+# The Go handler runs a job on the mock job server of the e2e stack and kills its own process on the first
+# try, so the retry has to find the job again through the stored ID.
+@task.stub(queue="golang", retries=1, retry_delay=timedelta(seconds=1))
+def job_reconnect_stub(): ...
+
+
+@dag(dag_id="go_resumable_stub")
+def go_resumable_stub():
+    """Run a resumable job as the body of a stub task, which a retry reconnects to after its process is killed."""
+    job_reconnect_stub()
+
+
+go_resumable_stub()

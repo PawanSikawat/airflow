@@ -111,6 +111,7 @@ These Dags are declared entirely in Go:
 | `go_sensors`                                   | `native/sensors.go`        | Sensors: both modes, backoff, timeouts, the three failure flags, and a retry           |
 | `go_sensors_default_timeout`                   | `native/sensors.go`        | A sensor with no timeout, which ends at `[sensors] default_timeout`                    |
 | `go_sensors_class`                             | `native/sensors.go`        | `airflow.BaseSensor` operators: one done with a value, one with a nil value            |
+| `go_resumable`                                 | `native/resumable.go`      | `ExecuteResumable`: a retry reconnects to, resumes or replaces a job after a kill      |
 | `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml` | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of
@@ -139,6 +140,12 @@ The Python Dags in `go-sdk/dags/go_examples.py` declare stub tasks, and `bundle/
 | `go_mapped_stub`       | Mapped stub tasks: a Python `map`, a dict, a zip, a skip, and a reduce         |
 | `go_task_context_stub` | A stub task that reports its task context                                      |
 | `go_sensors_stub`      | A stub task whose body is a Go sensor in reschedule mode                       |
+| `go_resumable_stub`    | A stub task whose body is a resumable job that a retry reconnects to           |
+
+`go_resumable` and `go_resumable_stub` run their jobs on a mock job server,
+`airflow-e2e-tests/docker/mock-job-server.mjs`, whose address the Dags read from `MOCK_JOB_SERVER_URL`. Each task kills
+its own process on a try that its job names, so the retry has to find the job again through the stored ID. Run them
+with the e2e stack.
 
 `simple_dag` reads one Variable:
 

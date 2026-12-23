@@ -167,6 +167,9 @@ dags:
       - "pair"
       - "length"
       - "total"
+  "go_resumable_stub":
+    tasks:
+      - "job_reconnect_stub"
   "go_sensors_stub":
     tasks:
       - "wait_for_report"

@@ -70,6 +70,7 @@ func main() {
 		newSensorsDag(),
 		newSensorsDefaultTimeoutDag(),
 		newSensorsClassDag(),
+		newResumableDag(),
 	)
 
 	if err := bundle.Serve(); err != nil {
