@@ -420,7 +420,7 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
         "['asset_watchers', 'assets', 'branch', 'derived_gate_names', 'edge_labels', 'group_options', "
-        "'literal_inputs', 'loops', 'map_index_template', 'params', 'retry_policy', 'setup_teardown', "
+        "'literal_inputs', 'loops', 'map_index_template', 'params', 'retry_policy', 'sensors', 'setup_teardown', "
         "'switch', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
@@ -505,6 +505,7 @@ KEY_FEATURES = {
     "trigger_dag_run": {"trigger_dag_run"},
     "literals": {"literal_inputs"},
     "retry_policy": {"retry_policy"},
+    "sensor": {"sensors"},
 }
 
 
@@ -544,6 +545,16 @@ def test_test_dags_without_the_retry_policy_feature_leave_out_every_dag_that_set
         assert "retry_policy" not in cases[dag_id], dag_id
         assert not any("retry_policy" in task for task in cases[dag_id]["tasks"]), dag_id
     assert len(dag_ids) < len(cases)
+
+
+def test_test_dags_without_the_sensors_feature_leave_out_every_dag_that_has_a_sensor():
+    cases = {case["dag_id"]: case for case in load_test_dags()}
+    _, dag_ids = filter_cases(TEST_DAGS.read_text(), FEATURES - {"sensors"})
+
+    for dag_id in dag_ids:
+        assert not any("sensor" in task for task in cases[dag_id]["tasks"]), dag_id
+    assert len(dag_ids) < len(cases)
+    assert any("sensor" in task for task in cases["conformance_sensors"]["tasks"])
 
 
 def test_test_dags_name_only_the_assets_they_declare():

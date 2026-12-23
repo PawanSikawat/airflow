@@ -65,6 +65,11 @@
 #   every task that sets none of its own has, a loop's gate among them. compare.py ignores the value,
 #   since each side builds a policy of its own kind. Only the `has_retry_policy` flag that a task with
 #   a policy writes is compared.
+# - sensors: a task's `sensor` makes it a sensor, and its keys are the settings of Python's
+#   BaseSensorOperator: `mode`, `poke_interval`, `timeout`, `max_wait`, `exponential_backoff`,
+#   `soft_fail`, `never_fail` and `silent_fail`, each optional. `sensor: {}` is a sensor with every
+#   default. Python writes only `_is_sensor`, `reschedule` and `ui_color` for a sensor, so the Dag
+#   shows that a setting is never written as a key of the task. A sensor takes no `branch`.
 # - assets: an entry of a Dag's `assets` maps a key to an asset, written with the keywords of Python's
 #   `Asset`, or to an alias, as `{alias: <name>, group: <group>}`. A name or URI the author may leave out
 #   is left out, and a URI is written as typed, for Airflow to normalize. A task's `inlets` and `outlets`
@@ -724,3 +729,42 @@ dags:
       - task_id: consume
         spec:
           inlets: [incoming]
+
+  # A sensor with every default, one in reschedule mode with every setting set, one that sets the task
+  # options of any task, and one in a group behind an upstream. Python writes _is_sensor, reschedule and
+  # the sensor's ui_color for each, and none of the settings, so the case shows that no setting is
+  # written as a key.
+  - dag_id: conformance_sensors
+    requires: [sensors]
+    groups: [waiting]
+    tasks:
+      - task_id: prepare
+      - task_id: poke_mode
+        sensor: {}
+        upstream: [prepare]
+      - task_id: reschedule_mode
+        sensor:
+          mode: reschedule
+          poke_interval: !timedelta 5
+          timeout: !timedelta 300
+          max_wait: !timedelta 8
+          exponential_backoff: true
+          soft_fail: true
+          silent_fail: true
+      - task_id: never_fails
+        sensor:
+          mode: poke
+          timeout: !timedelta 0
+          never_fail: true
+      - task_id: with_task_options
+        sensor: {mode: reschedule}
+        spec:
+          retries: 2
+          retry_delay: !timedelta 30
+          execution_timeout: !timedelta 120
+      - task_id: grouped
+        group: waiting
+        sensor: {mode: reschedule}
+        upstream: [prepare]
+      - task_id: after
+        upstream: [poke_mode, reschedule_mode, with_task_options, waiting.grouped]
