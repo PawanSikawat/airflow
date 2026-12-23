@@ -45,11 +45,23 @@ func (*taskHandler) registerable() {}
 // pushes nothing. A TaskHandler always pushes: the runtime
 // does not read the do_xcom_push of a task of a Python Dag.
 //
+// fn can also be the body of a sensor that [Sensor] returns, which polls until it is done.
+//
 // TaskHandler checks the signature of fn and panics if the check fails, for example when fn is
 // not a function, does not take a Context first, or does not return an error.
 // main calls TaskHandler before Serve, so a handler that fails the check stops the executable as
 // soon as it starts instead of when the task first runs.
 func TaskHandler(dagID, taskID string, fn any) Registerable {
+	if sensor, ok := fn.(SensorFunc); ok {
+		if sensor.task == nil {
+			panic(fmt.Sprintf(
+				"airflow.TaskHandler(%q, %q): fn is an empty airflow.SensorFunc; make one with airflow.Sensor",
+				dagID,
+				taskID,
+			))
+		}
+		return &taskHandler{dagID: dagID, taskID: taskID, task: sensor.task}
+	}
 	task, err := newTaskFunction(fn, bundle.NewTaskFunction)
 	if err != nil {
 		panic(fmt.Sprintf("airflow.TaskHandler(%q, %q): %v", dagID, taskID, err))

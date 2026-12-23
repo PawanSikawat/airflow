@@ -329,6 +329,17 @@ func (d *DagRef) addTask(
 	method string, group *TaskGroupRef, fn any, opts []TaskOption, decider decider,
 	isSetup, isTeardown, mapped, sensor bool,
 ) *TaskRef {
+	if _, ok := fn.(SensorFunc); ok {
+		what, hint := "fn", "add a sensor to a Dag with "+sensorMethodOf(group)
+		if sensor {
+			// The method that adds a sensor takes the poke function itself.
+			what, hint = "poke", "pass the poke function itself"
+		}
+		panic(fmt.Sprintf(
+			"%s: Dag %q: %s is an airflow.SensorFunc, which only airflow.TaskHandler takes; %s",
+			method, d.dagID, what, hint,
+		))
+	}
 	trigger, isTrigger := fn.(TriggerDagRunTask)
 	operator, isOperator := fn.(OperatorTask)
 	var triggerSpec *TriggerDagRunSpec

@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/apache/airflow/go-sdk/internal/fakesupervisor"
 	"github.com/apache/airflow/go-sdk/pkg/execution"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 )
@@ -37,6 +38,7 @@ func waitForFile(Context) (bool, error)               { return true, nil }
 func waitForRows(Context, string) (int, bool, error)  { return 3, true, nil }
 func tallyRows(Context, int) error                    { return nil }
 func waitForInput(Context, string, int) (bool, error) { return true, nil }
+func waitForReport(Context) (string, bool, error)     { return "report", true, nil }
 
 func sensorKeysOf(task map[string]any) map[string]any {
 	keys := map[string]any{}
@@ -248,6 +250,57 @@ func TestOnlyASensorTakesASensorSpec(t *testing.T) {
 	}
 }
 
+func TestASensorFuncOnlyGoesToTaskHandler(t *testing.T) {
+	sensor := Sensor(waitForFile, SensorSpec{})
+	dag := Dag("d")
+	group := dag.TaskGroup("g")
+	const only = "fn is an airflow.SensorFunc, which only airflow.TaskHandler takes; "
+	for method, c := range map[string]struct {
+		call func()
+		want string
+	}{
+		"airflow.DagRef.Task": {
+			func() { dag.Task(sensor) }, only + "add a sensor to a Dag with airflow.DagRef.Sensor",
+		},
+		"airflow.DagRef.Setup": {
+			func() { dag.Setup(sensor) }, only + "add a sensor to a Dag with airflow.DagRef.Sensor",
+		},
+		"airflow.DagRef.Teardown": {
+			func() { dag.Teardown(sensor) }, only + "add a sensor to a Dag with airflow.DagRef.Sensor",
+		},
+		"airflow.DagRef.MappedTask": {
+			func() { dag.MappedTask(sensor) }, only + "add a sensor to a Dag with airflow.DagRef.Sensor",
+		},
+		"airflow.DagRef.If": {
+			func() { dag.If(sensor) }, only + "add a sensor to a Dag with airflow.DagRef.Sensor",
+		},
+		"airflow.DagRef.Switch": {
+			func() { dag.Switch(sensor) }, only + "add a sensor to a Dag with airflow.DagRef.Sensor",
+		},
+		"airflow.TaskGroupRef.Task": {
+			func() { group.Task(sensor) }, only + "add a sensor to a Dag with airflow.TaskGroupRef.Sensor",
+		},
+		// The method that adds a sensor already takes the poke function, so the hint says that.
+		"airflow.DagRef.Sensor": {
+			func() { dag.Sensor(sensor) }, "poke is an airflow.SensorFunc, which only airflow.TaskHandler takes; " +
+				"pass the poke function itself",
+		},
+		"airflow.TaskGroupRef.Sensor": {
+			func() { group.Sensor(sensor) }, "poke is an airflow.SensorFunc, which only airflow.TaskHandler takes; " +
+				"pass the poke function itself",
+		},
+	} {
+		call, want := c.call, c.want
+		t.Run(method, func(t *testing.T) {
+			assert.Contains(
+				t,
+				panicMessage(t, call),
+				method+`: Dag "d": `+want,
+			)
+		})
+	}
+}
+
 func TestASensorCannotBeMapped(t *testing.T) {
 	dag := Dag("d")
 	src := dag.Task(func(Context) ([]string, error) { return nil, nil }, TaskSpec{TaskID: "src"})
@@ -287,11 +340,24 @@ func TestAPokeThatIsNotAPokePanicsAtTheCall(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dagMsg := panicMessage(t, func() { dag.Sensor(tt.poke, TaskSpec{TaskID: "s"}) })
+			funcMsg := panicMessage(t, func() { Sensor(tt.poke, SensorSpec{}) })
 
 			assert.Contains(t, dagMsg, `airflow.DagRef.Sensor: Dag "d": `)
 			assert.Contains(t, dagMsg, tt.want)
+			assert.Contains(t, funcMsg, "airflow.Sensor: ")
+			assert.Contains(t, funcMsg, tt.want)
 		})
 	}
+}
+
+func TestSensorChecksItsSpecAtTheCall(t *testing.T) {
+	msg := panicMessage(
+		t,
+		func() { Sensor(waitForFile, SensorSpec{PokeInterval: ptr(-time.Second)}) },
+	)
+
+	assert.Equal(t, "airflow.Sensor: airflow.SensorSpec.PokeInterval is -1s, which is negative; "+
+		"set a duration of zero or more", msg)
 }
 
 func TestASensorCanBeALoopBodyTask(t *testing.T) {
@@ -432,6 +498,81 @@ func TestASensorIsNeverWrittenAsNotASensor(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.NotContains(t, string(raw), `"_is_sensor":false`)
+}
+
+// H: the body of a stub task.
+
+func TestASensorFuncIsATaskHandler(t *testing.T) {
+	b := Bundle()
+	require.NotPanics(t, func() {
+		b.Register(TaskHandler("stub_dag", "wait_for_report", Sensor(waitForReport, SensorSpec{})))
+	})
+	assert.Panics(t, func() {
+		b.Register(TaskHandler("stub_dag", "wait_for_report", Sensor(waitForReport, SensorSpec{})))
+	}, "a second registration of the same task keeps the existing error")
+}
+
+func TestATaskHandlerRefusesAnEmptySensorFunc(t *testing.T) {
+	msg := panicMessage(t, func() { TaskHandler("d", "t", SensorFunc{}) })
+
+	assert.Equal(
+		t,
+		`airflow.TaskHandler("d", "t"): fn is an empty airflow.SensorFunc; make one with airflow.Sensor`,
+		msg,
+	)
+}
+
+func TestAStubSensorTakesItsArgumentsByName(t *testing.T) {
+	var seen string
+	b := Bundle()
+	b.Register(TaskHandler("stub_sensor_dag", "wait", Sensor(
+		func(_ Context, name string) (bool, error) { seen = name; return false, nil },
+		SensorSpec{Mode: ptr(SensorModeReschedule), PokeInterval: ptr(7 * time.Second)},
+	)))
+	details := startupDetails("stub_sensor_dag", "wait", literalArg("name", "string", "orders"))
+
+	// A stub sensor that lost its settings would sleep the default 60 seconds in poke mode. The deadline
+	// ends it within seconds, so the failure is a plain assertion.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	result := runTask(ctx, b, discardLogger(), details)
+
+	assert.Equal(t, "orders", seen)
+	reschedule, ok := result.(genmodels.RescheduleTask)
+	require.True(t, ok, "a stub sensor reschedules, got %T", result)
+	assert.WithinDuration(
+		t,
+		time.Now().Add(7*time.Second),
+		time.Time(reschedule.RescheduleDate),
+		5*time.Second,
+	)
+}
+
+// TestAStubSensorHasATimerOnlyWhenTheContextHasAnExecutionTimeout pins what the stub task of a Python
+// Dag gets: the runtime asks the supervisor to time the task only when ti_context.execution_timeout
+// says so, which the Python task does not set by default.
+func TestAStubSensorHasATimerOnlyWhenTheContextHasAnExecutionTimeout(t *testing.T) {
+	b := Bundle()
+	b.Register(TaskHandler("stub_sensor_dag2", "wait", Sensor(waitForFile, SensorSpec{})))
+	run := func(timeout float64) []map[string]any {
+		details := startupDetails("stub_sensor_dag2", "wait")
+		details.TIContext.ExecutionTimeout = timeout
+		supervisor := &fakesupervisor.Supervisor{}
+
+		result := execution.RunTask(
+			context.Background(), &b.taskHandlers, details, supervisor.Comm(t), discardLogger(),
+		)
+
+		_, ok := result.(genmodels.SucceedTask)
+		assert.True(t, ok, "got %T", result)
+		return supervisor.Requests()
+	}
+
+	assert.Empty(t, run(0), "no timeout in the context, so no request to the supervisor")
+	requests := run(30)
+	require.Len(t, requests, 1)
+	assert.Equal(t, "SetExecutionTimeout", requests[0]["type"])
 }
 
 func notYet(Context) (bool, error) { return false, nil }

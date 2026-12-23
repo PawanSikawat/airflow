@@ -132,6 +132,29 @@ func (g *TaskGroupRef) Sensor(poke any, opts ...TaskOption) *TaskRef {
 	return g.groupDag(method).addTask(method, g, poke, opts, nil, false, false, false, true)
 }
 
+// SensorFunc is the body of a sensor for [TaskHandler]. Make one with [Sensor].
+type SensorFunc struct {
+	task *bundle.SensorFunction
+}
+
+// Sensor makes the body of a sensor for a stub task of a Python Dag: pass it to [TaskHandler].
+// poke has the form that [DagRef.Sensor] describes, and its parameters after the Context take the
+// arguments of the stub by name, as the function of a TaskHandler does. spec sets the settings.
+//
+// Sensor panics if poke is not a valid poke function, or spec holds a negative duration, a mode
+// that is not one of the constants, or both SoftFail and NeverFail.
+func Sensor(poke any, spec SensorSpec) SensorFunc {
+	task, err := newSensorFunction(poke, bundle.NewSensorFunction)
+	if err != nil {
+		panic(fmt.Sprintf("airflow.Sensor: %v", err))
+	}
+	settings := spec.settings()
+	if err := settings.Check(); err != nil {
+		panic(fmt.Sprintf("airflow.Sensor: %v", err))
+	}
+	return SensorFunc{task: task.WithSettings(settings)}
+}
+
 // newSensorFunction checks poke before wrap does, so that the error names the Go type of a value
 // that is not a function, and rejects a nil function.
 func newSensorFunction(
