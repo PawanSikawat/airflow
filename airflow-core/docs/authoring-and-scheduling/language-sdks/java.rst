@@ -909,6 +909,16 @@ running task, such as ``context.ti.taskId``, ``context.ti.tryNumber`` and ``cont
 task, ``context.ti.mapIndex`` is the instance's index and ``context.ti.getExpandedTiCount()`` how many instances the
 task has; for any other task the count is ``null``.
 
+The Dag run is stored once, under the task instance: ``context.ti.dagRun`` and ``context.dagRun`` are the same object,
+unless another context is built with the same ``ti``. ``context.ti.dagId`` and ``context.ti.runId`` are deprecated for
+that reason. They stay until the next major release removes them, so read ``context.dagRun.dagId`` and
+``context.dagRun.runId``. A context that a unit test builds with ``new Context(dagRun, ti)`` sets ``ti.dagRun`` to the
+``dagRun`` it was given and leaves the ids of ``ti`` as passed. A ``TaskInstance`` that more than one context holds,
+which includes one that ``context.copy(...)`` shares, holds the Dag run of the context built last: copying a
+``TaskInstance`` is not possible because the context takes it as a constructor parameter. The runtime builds one
+context for each task and never shares one. ``TaskInstance`` keeps its 1.0.0 constructor, ``copy`` and ``equals``,
+which ignore ``dagRun``, so a copy has none until a context holds it.
+
 A value a method returns, or a ``Task`` class passes to ``client.setXCom``, becomes the task's ``return_value``
 XCom, and is what a downstream task receives. A ``void`` method pushes nothing. Any other method's result is
 pushed, so returning ``null`` stores a null XCom. An uncaught exception fails the task, and retries it if the

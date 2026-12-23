@@ -166,21 +166,37 @@ data class DagRun(
 /**
  * Identifies the task instance that is currently executing.
  *
- * @property dagId ID of the parent Dag.
- * @property runId ID of the Dag run that triggered this instance.
+ * @property dagId ID of the parent Dag. Deprecated: the Dag run is stored once, under the task instance, so read
+ *    `dagRun.dagId`. The field stays until the next major release removes it.
+ * @property runId ID of the Dag run that triggered this instance. Deprecated for the same reason: read `dagRun.runId`.
+ *    The field stays until the next major release removes it.
  * @property taskId ID of the task within the Dag.
  * @property mapIndex Index of a mapped task.
  * @property tryNumber How many times this task instance has been attempted.
  * @property expandedTiCount How many instances the task's expansion has, for "instance 3 of 10"; `null` for a task that
  *    is not mapped. Airflow knows it only once the task is expanded, so it is never used to resolve the task's arguments.
+ * @property dagRun The Dag run this task instance belongs to. For a task the SDK runs it is the same object as
+ *    [Context.dagRun]: the runtime builds one context for the task. Building a [Context] sets it, so it is also set for a
+ *    context built by hand, and it is `null` only on a task instance that no [Context] was built with. A task instance
+ *    that more than one context holds, which includes a context made with `copy`, holds the Dag run of the context built
+ *    last. Java reads it with `getDagRun()`.
  */
 data class TaskInstance(
+  @Deprecated("Read dagRun.dagId. The next major release removes this field.", ReplaceWith("dagRun!!.dagId"))
   @JvmField val dagId: String,
+  @Deprecated("Read dagRun.runId. The next major release removes this field.", ReplaceWith("dagRun!!.runId"))
   @JvmField val runId: String,
   @JvmField val taskId: String,
   @JvmField val mapIndex: Int?,
   @JvmField val tryNumber: Int,
 ) {
+  // A body property for the reason `expandedTiCount` is one, so the 1.0.0 constructor, `copy` and `equals` stay. The two
+  // deprecated members above stay constructor parameters, because a 1.0.0 caller passes them. The SDK never reads them.
+  // Volatile, so that a task that hands its context to another thread sees the Dag run the last context set.
+  @Volatile
+  var dagRun: DagRun? = null
+    internal set
+
   // A property of the body and not a `@JvmField` constructor parameter like the fields above: TaskInstance is a data
   // class that shipped in 1.0.0, so a new constructor parameter would change its constructor, `copy` and `equals`, and
   // a field cannot have the internal setter the runtime sets it through after the object is built, which keeps a task
@@ -195,6 +211,13 @@ data class TaskInstance(
  * Provides metadata about the current Dag run and task instance. Use [Client]
  * to interact with Airflow at runtime.
  *
+ * The context stores the Dag run once under the task instance: building it sets `ti.dagRun` to [dagRun], so a unit test
+ * that builds `Context(dagRun, ti)` gets it too, and the two are one object until another context is built with the same
+ * `ti`. The task instance cannot be copied, because it is a constructor parameter of a 1.0.0 data class, so a task
+ * instance shared by two contexts, which includes one made with `copy`, holds the Dag run of the context built last. The
+ * runtime builds one context per task and never shares one. The deprecated `ti.dagId` and `ti.runId` stay as the caller
+ * passed them, and nothing fills them from the Dag run or compares them.
+ *
  * @property dagRun Dag run the currently executing task instance belongs to.
  * @property ti Currently executing task instance.
  */
@@ -202,6 +225,11 @@ data class Context(
   @JvmField val dagRun: DagRun,
   @JvmField val ti: TaskInstance,
 ) {
+  init {
+    // Whatever the flat ids of `ti` say stays as passed: a 1.0.0 caller built them, and nothing compares them.
+    ti.dagRun = dagRun
+  }
+
   /** Registration of the executing task; resolves wired data inputs. */
   internal var taskDef: TaskDef? = null
 

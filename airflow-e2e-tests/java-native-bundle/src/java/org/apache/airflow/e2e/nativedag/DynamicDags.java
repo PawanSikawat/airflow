@@ -48,7 +48,7 @@ public class DynamicDags {
   public static class Greet implements Task {
     @Override
     public void execute(Context context, Client client) {
-      client.setXCom(GREETINGS.get(context.ti.dagId));
+      client.setXCom(GREETINGS.get(context.dagRun.dagId));
     }
   }
 
