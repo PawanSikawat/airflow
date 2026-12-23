@@ -20,6 +20,7 @@ package airflow
 import (
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/apache/airflow/go-sdk/sdk"
 )
@@ -113,11 +114,32 @@ func ExecuteResumable[ID any](
 	job ResumableJob[ID],
 	opts ...ResumableOption,
 ) (any, error) {
+	return executeResumable(actx, job, resumableEnv{now: time.Now}, opts...)
+}
+
+// resumableEnv is what a test replaces to run ExecuteResumable without the real clock.
+type resumableEnv struct {
+	now func() time.Time
+}
+
+func executeResumable[ID any](
+	actx Context,
+	job ResumableJob[ID],
+	env resumableEnv,
+	opts ...ResumableOption,
+) (any, error) {
+	// A task that was stopped before it began starts no job. The durable path would stop at its
+	// first call to the store, and the path that is not durable makes none.
+	if err := actx.Err(); err != nil {
+		return nil, err
+	}
 	options := defaultResumableOptions()
 	for _, apply := range opts {
 		apply(&options)
 	}
-	engine := resumableEngine[ID]{actx: actx, job: job, options: options, log: actx.Logger()}
+	engine := resumableEngine[ID]{
+		actx: actx, job: job, options: options, env: env, log: actx.Logger(),
+	}
 	if options.notDurable {
 		return engine.runNotDurable()
 	}
@@ -130,6 +152,7 @@ type resumableEngine[ID any] struct {
 	actx    Context
 	job     ResumableJob[ID]
 	options resumableOptions
+	env     resumableEnv
 	store   sdk.TaskStateStore
 	log     *slog.Logger
 }
@@ -151,7 +174,7 @@ func (e *resumableEngine[ID]) runDurable() (any, error) {
 	case err == nil:
 		return e.retry(stored)
 	case errors.Is(err, sdk.TaskStateNotFound):
-		return e.submit()
+		return e.submit(nil)
 	default:
 		// The store could not be read, or its value is not an ID. A guess could start a second job.
 		return nil, err
@@ -168,13 +191,15 @@ func (e *resumableEngine[ID]) retry(stored ID) (any, error) {
 	switch {
 	case e.job.IsJobActive(status):
 		e.log.InfoContext(e.actx, "Reconnecting to existing job", e.attrs(stored, status)...)
-		return e.wait(stored)
+		e.record(decisionReconnected, stored, recordRunning, nil)
+		return e.watch(decisionReconnected, stored)
 	case e.job.IsJobSucceeded(status):
 		e.log.InfoContext(
 			e.actx,
 			"Job already completed successfully, skipping resubmission",
 			e.attrs(stored, status)...,
 		)
+		e.record(decisionAlreadySucceeded, stored, recordSuccess, nil)
 		return e.job.JobResult(e.actx, stored)
 	}
 	e.log.WarnContext(
@@ -182,11 +207,12 @@ func (e *resumableEngine[ID]) retry(stored ID) (any, error) {
 		"Prior job in terminal state, resubmitting fresh",
 		e.attrs(stored, status)...,
 	)
-	return e.submit()
+	return e.submit(&stored)
 }
 
-// submit starts a job, stores its ID and waits for it.
-func (e *resumableEngine[ID]) submit() (any, error) {
+// submit starts a job, stores its ID, records the try and waits for the job. replaced is the ID
+// of the failed job that the new one replaces, or nil when there was none.
+func (e *resumableEngine[ID]) submit(replaced *ID) (any, error) {
 	id, err := e.job.SubmitJob(e.actx)
 	if err != nil {
 		return nil, err
@@ -199,7 +225,59 @@ func (e *resumableEngine[ID]) submit() (any, error) {
 		)
 		return nil, err
 	}
+	if replaced == nil {
+		e.record(decisionSubmitted, id, "", nil)
+	} else {
+		e.record(decisionResubmitted, id, "", replaced)
+	}
 	return e.wait(id)
+}
+
+// watch waits for a job that an earlier try submitted, and records how the wait ended. A poll that
+// fails is recorded as failed only when the job is not active and has not succeeded, and not at all
+// when the task was stopped: Python's poll is interrupted by an exception that its record skips,
+// so the entry stays as it was, running.
+func (e *resumableEngine[ID]) watch(decision durableDecision, id ID) (any, error) {
+	if err := e.job.PollUntilComplete(e.actx, id); err != nil {
+		if e.actx.Err() == nil {
+			e.recordPollFailure(decision, id)
+		}
+		return nil, err
+	}
+	e.recordPollOutcome(decision, id)
+	return e.job.JobResult(e.actx, id)
+}
+
+// recordPollOutcome marks the entry of the try as succeeded when the job is no longer active.
+func (e *resumableEngine[ID]) recordPollOutcome(decision durableDecision, id ID) {
+	status, ok := e.statusForRecord(id)
+	if ok && !e.job.IsJobActive(status) {
+		e.record(decision, id, recordSuccess, nil)
+	}
+}
+
+// recordPollFailure marks the entry of the try as failed when the job is neither active nor
+// succeeded. A job that is still active leaves the entry running.
+func (e *resumableEngine[ID]) recordPollFailure(decision durableDecision, id ID) {
+	status, ok := e.statusForRecord(id)
+	if ok && !e.job.IsJobActive(status) && !e.job.IsJobSucceeded(status) {
+		e.record(decision, id, recordFailed, nil)
+	}
+}
+
+// statusForRecord reads the status of the job for the record. The record only feeds the UI, so a
+// status that cannot be read is logged and the entry is left as it is.
+func (e *resumableEngine[ID]) statusForRecord(id ID) (string, bool) {
+	status, err := e.job.JobStatus(e.actx, id)
+	if err != nil {
+		e.log.WarnContext(
+			e.actx,
+			"Could not read job status for durable execution history",
+			"external_id_key", e.options.externalIDKey, "external_id", id, "error", err,
+		)
+		return "", false
+	}
+	return status, true
 }
 
 // wait waits for the job and returns its result.

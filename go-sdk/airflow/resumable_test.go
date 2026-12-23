@@ -18,6 +18,7 @@
 package airflow
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -31,6 +32,9 @@ import (
 	"github.com/apache/airflow/go-sdk/sdk"
 )
 
+// testNow is the time of a try that does not say otherwise.
+var testNow = time.Date(2026, 12, 1, 9, 30, 15, 123_000_000, time.UTC)
+
 // execute runs ExecuteResumable for the try number try over store, and returns what it returned
 // with the try, whose logs the test reads.
 func execute[ID any](
@@ -41,9 +45,37 @@ func execute[ID any](
 	opts ...ResumableOption,
 ) (tryResult, resumableTry) {
 	t.Helper()
+	return executeAt(t, store, try, testNow, job, opts...)
+}
+
+// executeAt is execute with the clock of the try set to now.
+func executeAt[ID any](
+	t *testing.T,
+	store sdk.TaskStateStore,
+	try int,
+	now time.Time,
+	job ResumableJob[ID],
+	opts ...ResumableOption,
+) (tryResult, resumableTry) {
+	t.Helper()
 	attempt := newResumableTry(t, store, try)
-	result := runTry(t, func() (any, error) { return ExecuteResumable(attempt.actx, job, opts...) })
-	return result, attempt
+	return runWith(t, attempt, now, job, opts...), attempt
+}
+
+// runWith runs ExecuteResumable in the try attempt, with the clock set to now.
+func runWith[ID any](
+	t *testing.T,
+	attempt resumableTry,
+	now time.Time,
+	job ResumableJob[ID],
+	opts ...ResumableOption,
+) tryResult {
+	t.Helper()
+	env := resumableEnv{now: func() time.Time { return now }}
+	return runTry(
+		t,
+		func() (any, error) { return executeResumable(attempt.actx, job, env, opts...) },
+	)
 }
 
 func TestExecuteResumableFirstTrySubmitsStoresTheIDAndWaits(t *testing.T) {
@@ -72,7 +104,7 @@ func TestExecuteResumableFirstTrySubmitsStoresTheIDAndWaits(t *testing.T) {
 
 func TestExecuteResumableKeysAreUsedAsTyped(t *testing.T) {
 	// Python accepts every key, so the helper passes each to the store as it is.
-	for _, key := range []string{"spark_app_id", "", "__airflow_durable__", "a key with spaces"} {
+	for _, key := range []string{"spark_app_id", "", "a key with spaces"} {
 		t.Run(key, func(t *testing.T) {
 			store, job := newMemStore(), stringJobs()
 
@@ -85,6 +117,18 @@ func TestExecuteResumableKeysAreUsedAsTyped(t *testing.T) {
 			assert.Empty(t, store.callsOn("remote_job_id"))
 		})
 	}
+}
+
+func TestExecuteResumableTheReservedKeyIsOverwrittenByTheRecord(t *testing.T) {
+	// Python accepts the key of the durable execution record as an ID key too, and its record then
+	// overwrites the ID, so a retry cannot reconnect. The helper does the same.
+	store, job := newMemStore(), stringJobs()
+
+	result, _ := execute[string](t, store, 1, job, ExternalIDKey("__airflow_durable__"))
+
+	require.NoError(t, result.err)
+	stored, _ := store.stored("__airflow_durable__")
+	assert.Contains(t, stored, "tries", "the record replaced the ID")
 }
 
 func TestExecuteResumableNotDurableTouchesNoStore(t *testing.T) {
@@ -595,4 +639,21 @@ func TestExecuteResumableIDOfTypeAnyReadsBackAsTheJSONDecoderGivesIt(t *testing.
 
 	require.NoError(t, retry.err)
 	assert.Equal(t, []any{1, float64(1)}, job.polled)
+}
+
+func TestExecuteResumableOfAStoppedTaskSubmitsNothing(t *testing.T) {
+	// The durable path stops at its first store call, and the path that is not durable makes none,
+	// so the helper checks the context itself.
+	for _, opts := range [][]ResumableOption{nil, {NotDurable()}} {
+		store, job := newMemStore(), stringJobs()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		attempt := newResumableTryIn(ctx, store, 1)
+
+		result := runWith(t, attempt, testNow, job, opts...)
+
+		require.ErrorIs(t, result.err, context.Canceled)
+		assert.Zero(t, job.submits, "no job was started: %d options", len(opts))
+		assert.Empty(t, store.allCalls())
+	}
 }
