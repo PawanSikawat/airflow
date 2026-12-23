@@ -35,6 +35,7 @@ internal fun checkMapped(dag: DagDef) {
   for (task in dag.tasks.values) {
     task.mapped?.let { checkTriggerRule(task, it.inputs) }
     task.mapped?.let { checkNullableElements(task, it.inputs) }
+    task.mapped?.let { checkFillValues(task, it.inputs) }
     checkWholeOutputs(task)
   }
 }
@@ -91,3 +92,32 @@ private fun checkWholeOutputs(task: TaskDef) {
     )
   }
 }
+
+/** A fill value is written once, and holds no map, which core's check of a zip cannot read from the Dag. */
+private fun checkFillValues(
+  task: TaskDef,
+  inputs: List<MappedInput>,
+) {
+  inputs.filterIsInstance<MappedInput.Expand>().flatMap { zips(it.source) }.forEach { zip ->
+    require(zip.fills <= 1) { "fillValue was called twice on one zip() of task '${task.id}'; call it once" }
+    require(!holdsMap(zip.fill)) {
+      "The fillValue of a zip() of task '${task.id}' holds a map, which the Dag processor cannot read from a zip(); " +
+        "pad with a scalar, null or a list of scalars"
+    }
+  }
+}
+
+private fun zips(source: SourceNode): List<SourceNode.Zipped> =
+  when (source) {
+    is SourceNode.Zipped -> listOf(source) + source.parts.flatMap(::zips)
+    is SourceNode.Mapped -> zips(source.source)
+    is SourceNode.Concatenated -> source.parts.flatMap(::zips)
+    is SourceNode.Of, is SourceNode.Items -> emptyList()
+  }
+
+private fun holdsMap(value: Any?): Boolean =
+  when (value) {
+    is Map<*, *> -> true
+    is Collection<*> -> value.any(::holdsMap)
+    else -> false
+  }

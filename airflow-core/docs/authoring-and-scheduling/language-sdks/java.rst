@@ -667,6 +667,19 @@ With several ``expand`` arguments the instances are their cross product, and the
 expanded varies fastest, as the last keyword of Python's ``expand()`` does. Java writes the expand input in the order
 the method declares its parameters, and Airflow takes the element of each source in that order.
 
+``map`` applies a function to each element in the runtime, as Python's ``XComArg.map()`` does, and chained calls are
+one ``map``. ``zip`` takes sources together by index, so an instance receives a ``List<Object>``. It is as short as the
+shortest source unless ``fillValue(value)`` pads it, with ``null`` allowed. ``concat`` puts sources one after the
+other. The result of ``map`` is not zipped or concatenated, so ``map`` goes last, and ``zip`` takes only ``expand`` or
+``concat`` results. A fill value is a scalar, ``null`` or a list of scalars, because Airflow's check of a zip cannot
+read a map in it.
+
+.. code-block:: java
+
+    measureFile(lit("raw"), expand(listFiles()).map(String::strip));
+    pairUp(expand(names()).zip(expand(sizes())).fillValue(null));
+    tally(expand(todayRows()).concat(expand(lateRows())));
+
 Airflow reads the sources and picks each instance's element, so the SDK sends it the Dag for every instance. A task
 instance that throws ``AirflowSkipException`` is skipped, and ``client.setRenderedMapIndex(label)`` labels it.
 

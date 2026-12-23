@@ -51,6 +51,10 @@ public final class MapFns {
     };
   }
 
+  public static MapFn<java.util.List<Object>, String> joined() {
+    return parts -> parts.toString();
+  }
+
   public static MapFn<Integer, Integer> twice() {
     return i -> i * 2;
   }

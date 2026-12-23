@@ -56,6 +56,8 @@ internal sealed class SourceNode {
     val parts: List<SourceNode>,
     val hasFill: Boolean = false,
     val fill: Any? = null,
+    /** How many times `fillValue` was called, which the Dag read refuses to be more than once. */
+    val fills: Int = 0,
   ) : SourceNode() {
     override val tasks get() = parts.flatMap { it.tasks }
   }

@@ -273,6 +273,16 @@ internal class MappedWiringTest {
     assertEquals("The items of expand(...) refers back to itself, so it cannot be sent", thrown { deps.expand(loop) })
     assertEquals("The items of expandEntries(...) refers back to itself, so it cannot be sent", thrown { deps.expandEntries(loopMap) })
     assertEquals("The value of lit(...) refers back to itself, so it cannot be sent", thrown { Arg.lit(loopMap) })
+    assertEquals(
+      "The value of fillValue(...) refers back to itself, so it cannot be sent",
+      thrown {
+        record(listOf("a", "b")) {
+          val a = Refs.node<List<String>>("", def("a"))
+          val b = Refs.node<List<String>>("", def("b"))
+          deps.expand(a).zip(deps.expand(b)).fillValue(loop)
+        }
+      },
+    )
     Arg.lit(listOf(shared, shared))
   }
 

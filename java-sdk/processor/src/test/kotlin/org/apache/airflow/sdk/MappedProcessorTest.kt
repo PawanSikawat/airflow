@@ -266,4 +266,62 @@ internal class MappedProcessorTest {
     assertThat(compilation).succeeded()
     Assertions.assertFalse(compilation.deps().contains("LoopTaskRef"), compilation.deps())
   }
+
+  @Test
+  @DisplayName("compile map, zip, concat and fillValue where Python allows them")
+  fun acceptSourceShapes() {
+    val compilation =
+      compileMapped(
+        etl(
+          ALL_CALLED +
+            """
+            measure(lit("raw"), expand(files).map(s -> s.trim()));
+            measure(lit("raw"), expand(files).map(s -> s.trim()).map(s -> s + "!"));
+            own2(expand(files).zip());
+            own2(expand(files).zip(expand(files)));
+            own2(expand(files).zip(expand(files), expand(files)));
+            own2(expand(files).zip(expand(files)).fillValue(null));
+            own2(expand(files).zip(expand(files).concat(expand(files))));
+            plainMap(expand(files).zip(expand(files)).fillValue(0).map(parts -> parts.size()));
+            measure(lit("raw"), expand(files).concat(expand(files)).concat(expand(files)));
+            measure(lit("raw"), expand(files).concat(expand(files)).map(s -> s.trim()));
+            own(expandEntries(owners).map(entry -> entry));
+            """,
+          extra =
+            """
+            @Airflow.Mapped @Airflow.Task public void own2(List<Object> both) {}
+            @Airflow.Mapped @Airflow.Task public void plainMap(Integer size) {}
+            """,
+        ),
+      )
+
+    assertThat(compilation).succeeded()
+  }
+
+  @Test
+  @DisplayName("refuse the shapes the method sets leave out: map before zip, zip in zip, a map inside a source, a map over a literal")
+  fun refuseSourceShapes() {
+    val missing = "cannot find symbol"
+    val bad =
+      listOf(
+        "measure(lit(\"raw\"), expand(files).map(s -> s.trim()).zip(expand(files)));" to missing,
+        "own2(expand(files).zip(expand(files)).zip(expand(files)));" to missing,
+        "own2(expand(files).zip(expand(files).zip(expand(files))));" to "ListSource",
+        "own2(expand(files).zip(expand(files).map(s -> s.trim())));" to "ListSource",
+        "measure(lit(\"raw\"), expand(files).concat(expand(files).map(s -> s.trim())));" to "ListSource",
+        "measure(lit(\"raw\"), expand(List.of(\"a\")).map(s -> s.trim()));" to missing,
+        "own2(expand(files).zip(expand(files)).concat(expand(files)));" to missing,
+        "own2(expand(files).concat(expand(files)).zip().concat(expand(files)));" to missing,
+        "own(expandEntries(owners).zip());" to missing,
+        "measure(lit(\"raw\"), expand(files).map((Integer i) -> i));" to "incompatible types",
+        "measure(lit(\"raw\"), expand(files).map(s -> s.trim()).fillValue(1));" to missing,
+      )
+    for ((wiring, reason) in bad) {
+      val compilation =
+        compileMapped(etl(ALL_CALLED + wiring, extra = "@Airflow.Mapped @Airflow.Task public void own2(List<Object> both) {}"))
+
+      assertThat(compilation).failed()
+      assertThat(compilation).hadErrorContaining(reason)
+    }
+  }
 }
