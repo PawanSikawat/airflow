@@ -31,6 +31,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import org.apache.airflow.sdk.ApiError
 import org.apache.airflow.sdk.TaskStateStore
+import org.apache.airflow.sdk.execution.comm.ArgBindingsFailed
 import org.apache.airflow.sdk.execution.comm.GetVariable
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.TaskInstance
@@ -42,6 +43,7 @@ import org.junit.jupiter.api.Timeout
 import org.msgpack.core.MessagePack
 import org.msgpack.core.buffer.ArrayBufferInput
 import org.msgpack.value.Value
+import org.msgpack.value.ValueFactory
 import org.msgpack.value.ValueFactory.newArray
 import org.msgpack.value.ValueFactory.newBoolean
 import org.msgpack.value.ValueFactory.newInteger
@@ -1132,6 +1134,58 @@ class CommsTest {
       "the underlying decode failure should be preserved, got: $causes",
     )
     comm.close()
+  }
+
+  @Test
+  @DisplayName("resolveArgBindings sends the Dag document as it is, and answers with the resolved bindings")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun resolveArgBindingsRoundTrip() {
+    val document = mapOf("__version" to 3L, "dag" to mapOf("dag_id" to "d", "deadline" to null, "tasks" to listOf(mapOf("task_id" to "t"))))
+    val binding =
+      ValueFactory.newMap(
+        newString("name"),
+        newString("path"),
+        newString("kind"),
+        newString("literal"),
+        newString("value"),
+        newString("a"),
+        newString("apply_map"),
+        newBoolean(true),
+      )
+
+    val (request, reply, failure) =
+      transportRoundTrip(bodyFrame("ArgBindingsResult", "bindings" to newArray(binding))) { it.resolveArgBindings(document) }
+
+    Assertions.assertNull(failure, "resolveArgBindings failed: $failure")
+    Assertions.assertEquals("ResolveArgBindings", request["type"])
+    Assertions.assertEquals(document, request["dag"])
+    val resolved = (reply as ArgBindingsReply.Resolved).bindings
+    Assertions.assertEquals(listOf(mapOf("name" to "path", "kind" to "literal", "value" to "a", "apply_map" to true)), resolved)
+  }
+
+  @Test
+  @DisplayName("resolveArgBindings reports each outcome Airflow answers with, and an error as an ApiError")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun resolveArgBindingsOutcomes() {
+    for ((wire, outcome) in listOf(
+      "skip" to ArgBindingsFailed.Outcome.SKIP,
+      "fail" to ArgBindingsFailed.Outcome.FAIL,
+      "fail_without_retry" to ArgBindingsFailed.Outcome.FAIL_WITHOUT_RETRY,
+    )) {
+      val (_, reply, failure) =
+        transportRoundTrip(bodyFrame("ArgBindingsFailed", "outcome" to newString(wire), "error" to newString("no file"))) {
+          it.resolveArgBindings(emptyMap())
+        }
+
+      Assertions.assertNull(failure, "$wire: $failure")
+      val failed = reply as ArgBindingsReply.Failed
+      Assertions.assertEquals(outcome, failed.outcome, wire)
+      Assertions.assertEquals("no file", failed.error, wire)
+    }
+    val (_, _, error) = transportRoundTrip(typedErrorFrame("API_SERVER_ERROR", "status_code", "503")) { it.resolveArgBindings(emptyMap()) }
+
+    Assertions.assertInstanceOf(ApiError::class.java, error)
+    Assertions.assertTrue(error!!.message!!.contains("API_SERVER_ERROR"), error.message)
   }
 
   @Test

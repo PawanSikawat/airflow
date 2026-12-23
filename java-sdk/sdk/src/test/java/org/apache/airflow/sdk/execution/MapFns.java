@@ -18,6 +18,11 @@
  */
 package org.apache.airflow.sdk.execution;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import java.io.IOException;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.airflow.sdk.AirflowSkipException;
 import org.apache.airflow.sdk.MapFn;
 
 /** The callables a Java author writes, which Kotlin cannot compile into serializable lambdas. */
@@ -34,6 +39,79 @@ public final class MapFns {
 
   public static MapFn<String, String> capturing(String prefix) {
     return s -> prefix + s;
+  }
+
+  /** Counts how often a callable ran, since each runs once per instance. */
+  public static final AtomicInteger CALLS = new AtomicInteger();
+
+  public static MapFn<String, Integer> length() {
+    return s -> {
+      CALLS.incrementAndGet();
+      return s.length();
+    };
+  }
+
+  public static MapFn<Integer, Integer> twice() {
+    return i -> i * 2;
+  }
+
+  public static MapFn<Integer, String> describe() {
+    return i -> "n=" + i;
+  }
+
+  public static MapFn<String, String> skipEmpty() {
+    return s -> {
+      if (s.isEmpty()) {
+        throw new AirflowSkipException("empty");
+      }
+      return s;
+    };
+  }
+
+  public static MapFn<String, String> checkedFailure() {
+    return s -> {
+      throw new IOException("disk gone");
+    };
+  }
+
+  public static MapFn<Integer, Integer> uncheckedFailure() {
+    return i -> {
+      throw new IllegalStateException("bad " + i);
+    };
+  }
+
+  /** A POJO with public fields, which Jackson fills without a constructor. */
+  public static final class Row {
+    public String name;
+    public long size;
+  }
+
+  public static MapFn<Row, String> rowName() {
+    return row -> row.name + ":" + row.size;
+  }
+
+  /** What a record is to Jackson: built through its constructor, so a missing key is an error. */
+  public static final class Scored {
+    public final String name;
+    public final long points;
+
+    @JsonCreator
+    public Scored(@JsonProperty("name") String name, @JsonProperty("points") long points) {
+      this.name = name;
+      this.points = points;
+    }
+  }
+
+  public static MapFn<Scored, String> scoredName() {
+    return scored -> scored.name + "=" + scored.points;
+  }
+
+  /** A named class takes the element class from its MapFn supertype. */
+  public static final class Describe implements MapFn<Integer, String> {
+    @Override
+    public String apply(Integer value) {
+      return "int " + value;
+    }
   }
 
   /** A named class has no lambda behind it, so it is named by its class. */

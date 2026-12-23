@@ -293,9 +293,19 @@ class Client internal constructor(
    */
   fun setRenderedMapIndex(label: String) = impl.setRenderedMapIndex(label)
 
-  internal val argBindings: List<ArgBinding> by lazy {
+  /** The bindings as `ti_run` stored them: for a mapped task, the `param` entries Airflow resolves per instance. */
+  internal val storedBindings: List<ArgBinding> by lazy {
     decodeArgBindings(details.tiContext?.argBindings)
   }
+
+  /** What Airflow resolved for this instance, once the runtime of a mapped task of a Dag definition asked it to. */
+  internal var resolvedBindings: List<ArgBinding>? = null
+
+  /** The bindings the task's parameters read: what Airflow resolved for a mapped instance, else the stored ones. */
+  internal val argBindings: List<ArgBinding> get() = resolvedBindings ?: storedBindings
+
+  /** Whether this run is a mapped instance whose arguments Airflow resolved, so each is one object of its source. */
+  internal val isMappedInstance: Boolean get() = resolvedBindings != null
 
   // A literal binding carries the inline value from the Dag file; an XCom
   // binding pulls the bound upstream task's return-value XCom. A sequence is

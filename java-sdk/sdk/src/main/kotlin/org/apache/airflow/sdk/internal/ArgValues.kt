@@ -40,6 +40,7 @@ import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.XComSequence
 import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.Logger
+import org.apache.airflow.sdk.execution.UnsupportedArgBindingException
 import java.lang.reflect.Field
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Type
@@ -117,6 +118,17 @@ object ArgValues {
       warnWiredArity(client, type, wired.size)
       return type.cast(decode(resolveWiredAll(wired.take(1), client).single(), type))
         ?: throw missingInput(wired[0], type.simpleName)
+    }
+    // A mapped instance's one binding is the object it takes, whole: its fields are the object's own keys.
+    if (client.isMappedInstance) {
+      val binding = client.argBindings.singleOrNull()
+      if (binding == null) {
+        throw UnsupportedArgBindingException(
+          "Task '${client.details.ti.taskId}' takes a TaskInput, so it must have exactly one parameter, but Airflow " +
+            "resolved ${client.argBindings.size}",
+        )
+      }
+      return type.cast(resolve(client, binding, type) ?: throw missing(binding, client.details.ti.taskId, type.simpleName))
     }
     val input = newInput(type)
     val arguments = ArgIndex(client.argBindings)
@@ -206,6 +218,8 @@ object ArgValues {
   ): Any? =
     if (binding is ArgBinding.Sequence && rawClassOf(type) == XComSequence::class.java) {
       sequenceOf(client, binding.taskId, type)
+    } else if (client.isMappedInstance) {
+      decodeObject(client.resolveBinding(binding), type)
     } else {
       decode(client.resolveBinding(binding), type)
     }
@@ -421,7 +435,12 @@ object ArgValues {
 
   /**
    * Decodes one element of a mapped task's source into the object a parameter declares, failing on a key the
-   * object leaves out and on null for a primitive field, where [decode] reads the first as zero.
+   * object leaves out and on null for a primitive field, where [decode] reads the first as zero. It also refuses a
+   * fraction read into an integer and a string read into a number.
+   *
+   * Only a type that Jackson builds through its constructor, such as a record or a class with a `@JsonCreator`
+   * constructor, can tell that a key is missing. A [org.apache.airflow.sdk.TaskInput] or a class of public fields
+   * defaults a missing key.
    *
    * @throws IllegalArgumentException if the element does not fit [type].
    */

@@ -77,7 +77,7 @@ internal fun parseDags(
   val failures = mutableListOf<String>()
   bundle.dags.values.forEach { dag ->
     runCatching { serializeDag(dag, fileloc, relativeFileloc) }
-      .onSuccess { serializedDags += mapOf("data" to mapOf("__version" to 3, "dag" to it)) }
+      .onSuccess { serializedDags += mapOf("data" to dagDocument(it)) }
       .onFailure { failures += "Dag \"${dag.id}\": ${it.message ?: it.javaClass.name}" }
   }
   return linkedMapOf<String, Any?>(
@@ -88,6 +88,18 @@ internal fun parseDags(
     if (failures.isNotEmpty()) this["import_errors"] = mapOf(relativeFileloc to failures.joinToString("\n"))
   }
 }
+
+/**
+ * [dag] as the document the Dag processor stores, `{"__version": 3, "dag": {...}}`, which is also what the runtime
+ * sends Airflow to resolve a mapped instance's arguments. Only the tasks and groups matter to that, so one path
+ * stands for the file and the relative file.
+ */
+internal fun serializeDagDocument(
+  dag: DagDef,
+  relativeFileloc: String,
+): Map<String, Any?> = dagDocument(serializeDag(dag, relativeFileloc, relativeFileloc))
+
+private fun dagDocument(serialized: Map<String, Any?>): Map<String, Any?> = mapOf("__version" to 3, "dag" to serialized)
 
 /**
  * Converts a [DagDef] to Airflow DagSerialization v3 format. Required fields are

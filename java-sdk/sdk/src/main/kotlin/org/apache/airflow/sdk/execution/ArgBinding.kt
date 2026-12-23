@@ -19,6 +19,8 @@
 
 package org.apache.airflow.sdk.execution
 
+import org.apache.airflow.sdk.execution.comm.ArgBindingsFailed
+
 /**
  * One stub-task argument bound at the `@task.stub` TaskFlow call site in the
  * Python Dag file, delivered via `TIRunContext.arg_bindings`.
@@ -56,6 +58,8 @@ internal sealed class ArgBinding {
     override val name: String,
     val value: Any?,
     override val fromDefault: Boolean = false,
+    /** Whether [value] is the element a `map` still has to be applied to, which only the runtime can do. */
+    val applyMap: Boolean = false,
   ) : ArgBinding()
 
   /**
@@ -76,6 +80,16 @@ internal sealed class ArgBinding {
 internal class UnsupportedArgBindingException(
   message: String,
 ) : NonRetryableException(message)
+
+/**
+ * Airflow could not resolve the arguments of a mapped instance, or a `map` callable failed. [TaskRunner] ends the
+ * instance as [outcome] says: skipped, failed with the task's retries, or failed without a retry.
+ */
+internal class ArgBindingFailure(
+  val outcome: ArgBindingsFailed.Outcome,
+  message: String,
+  cause: Throwable? = null,
+) : RuntimeException(message, cause)
 
 // Every field a binding can carry in this version of the supervisor schema, whatever its kind.
 private val KNOWN_FIELDS =
@@ -108,6 +122,8 @@ private fun cannotBind(
  * preserving the stub signature's parameter order — flat task parameters
  * bind by that position, input-bundle fields by [ArgBinding.name].
  *
+ * @param allowApplyMap Whether `apply_map` is a field this task can honour, which is so for the bindings Airflow
+ *    resolved for a mapped task of a Dag definition and not for a stub handler's.
  * @throws UnsupportedArgBindingException on a binding kind, or a field, that
  *    this SDK cannot honour. It fails the task without a retry, since the
  *    binding is the same on every try.
@@ -115,7 +131,10 @@ private fun cannotBind(
  *    name; the task cannot bind its arguments correctly, so it must fail
  *    rather than run with wrong inputs.
  */
-internal fun decodeArgBindings(raw: Any?): List<ArgBinding> {
+internal fun decodeArgBindings(
+  raw: Any?,
+  allowApplyMap: Boolean = false,
+): List<ArgBinding> {
   if (raw == null) return emptyList()
   check(raw is List<*>) { "arg_bindings payload is not a list: ${raw.javaClass.name}" }
   val seen = mutableSetOf<String>()
@@ -126,13 +145,14 @@ internal fun decodeArgBindings(raw: Any?): List<ArgBinding> {
     val name = (entry["name"] as? String) ?: if (kind == "kwargs") ArgBinding.KWARGS_NAME else null
     checkNotNull(name) { "arg_bindings entry has no name: $entry" }
     check(seen.add(name)) { "arg_bindings entries have duplicate name: '$name'" }
-    rejectUnbindableFields(name, entry)
+    rejectUnbindableFields(name, entry, allowApplyMap)
     when (kind) {
       "literal" ->
         ArgBinding.Literal(
           name = name,
           value = entry["value"],
           fromDefault = entry["from_default"] == true,
+          applyMap = entry["apply_map"] == true,
         )
       "xcom" ->
         ArgBinding.XCom(
@@ -153,13 +173,15 @@ internal fun decodeArgBindings(raw: Any?): List<ArgBinding> {
 private fun rejectUnbindableFields(
   name: String,
   entry: Map<*, *>,
+  allowApplyMap: Boolean,
 ) {
   entry.keys.firstOrNull { it !in KNOWN_FIELDS }?.let { throw cannotBind(name, "the field \"$it\"") }
   if (entry["kwarg"] != null) throw cannotBind(name, "the field \"kwarg\"")
   if (entry["spread"] == true) throw cannotBind(name, "the field \"spread\"")
   if ("fallback" in entry) throw cannotBind(name, "the field \"fallback\"")
-  // A stub handler has no Map callables of its own: the Python Dag's stay in Python.
-  if (entry["apply_map"] == true) {
+  // A stub handler has no Map callables of its own: the Python Dag's stay in Python. A Dag definition's mapped task
+  // has them, and finds them in its own Dag.
+  if (entry["apply_map"] == true && !allowApplyMap) {
     throw UnsupportedArgBindingException(
       "Task argument \"$name\" asks the runtime to apply Map callables, but a task handler has none",
     )
