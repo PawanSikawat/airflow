@@ -1830,6 +1830,24 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             id="Skip agent framework tests when another provider changes",
         ),
         pytest.param(
+            ("airflow-e2e-tests/docker/mock-job-server.yml",),
+            {
+                "run-go-sdk-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "true",
+                "prod-image-build": "true",
+            },
+            id="Run go and java e2e tests when the mock job server compose override changes",
+        ),
+        pytest.param(
+            ("airflow-e2e-tests/docker/mock-job-server.mjs",),
+            {
+                "run-go-sdk-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "true",
+                "prod-image-build": "true",
+            },
+            id="Run go and java e2e tests when the mock job server script changes",
+        ),
+        pytest.param(
             ("airflow-e2e-tests/docker/go.yml",),
             {
                 "run-go-sdk-tests": "false",
