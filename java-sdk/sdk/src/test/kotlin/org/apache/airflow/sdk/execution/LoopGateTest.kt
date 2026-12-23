@@ -39,6 +39,7 @@ import org.apache.airflow.sdk.execution.comm.TaskInstance
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
+import java.time.OffsetDateTime
 import java.util.UUID
 
 class StopWithReason : UntilTask {
@@ -119,6 +120,7 @@ class LoopGateTest {
     val (bundle, gateId) = bundle(gate)
     val details =
       StartupDetails().also {
+        it.startDate = OffsetDateTime.parse("2026-12-01T00:00:00Z")
         it.ti =
           TaskInstance().also { ti ->
             ti.id = UUID.randomUUID()

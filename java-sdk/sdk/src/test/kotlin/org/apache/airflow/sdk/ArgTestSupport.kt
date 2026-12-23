@@ -113,6 +113,7 @@ internal class FakeXComTransport(
 
 internal fun startupDetails(argBindings: List<Map<String, Any?>>?): StartupDetails =
   StartupDetails().also { details ->
+    details.startDate = OffsetDateTime.parse("2026-12-01T00:00:00Z")
     details.ti =
       CommTaskInstance().also {
         it.dagId = "d"

@@ -258,7 +258,12 @@ class CoordinatorServer internal constructor(
   ) {
     val frame = coordinator.readMessage()
     when (val body = frame.body) {
-      is StartupDetails -> runTaskAndReport(bundle, body, coordinator)
+      is StartupDetails -> {
+        // start_date is required by the supervisor schema. A frame without it is broken, so fail here, with no retry to
+        // decide, as no task could run on it.
+        if (body.startDate == null) throw ApiError("StartupDetails has no start_date")
+        runTaskAndReport(bundle, body, coordinator)
+      }
       is DagFileParseRequest -> parseDagsAndReport(bundle, body, coordinator)
       is ErrorResponse -> throw ApiError("[${body.error}] ${body.detail}")
       else -> throw ApiError("Unexpected initial frame (id=${frame.id})")

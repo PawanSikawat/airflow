@@ -25,6 +25,7 @@ import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.internal.bindConf
 import java.time.Duration
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.util.concurrent.TimeUnit
 import org.apache.airflow.sdk.execution.comm.DagRun.DagRunType as CommDagRunType
 
@@ -44,6 +45,18 @@ private fun Any?.toDateTime(): OffsetDateTime? =
       null
     }
   }
+
+private fun Any?.toNullableString(field: String): String? =
+  when (this) {
+    null -> null
+    is String -> this
+    else -> {
+      logger.warning("Ignoring a value that is not a string in the run context", mapOf("field" to field, "value" to this))
+      null
+    }
+  }
+
+private fun OffsetDateTime.toUtc(): OffsetDateTime = withOffsetSameInstant(ZoneOffset.UTC)
 
 private fun Any?.toConf(): Map<String, Any?> =
   when (this) {
@@ -78,6 +91,11 @@ enum class DagRunType {
 /**
  * Identifies the Dag run that the current task instance belongs to.
  *
+ * The last five properties below are body properties, not constructor parameters, because `DagRun` is a data class that
+ * shipped in 1.0.0: a new constructor parameter would change its constructor, `copy` and `equals`. The runtime sets
+ * them, and a `DagRun` built with its constructor has the defaults described. `copy` and `equals` ignore them. Java
+ * reads `getStartDate()` and so on.
+ *
  * @property dagId ID of the Dag being run.
  * @property runId Unique identifier for this Dag run.
  * @property logicalDate A date-time that logically identifies the current Dag run.
@@ -87,6 +105,11 @@ enum class DagRunType {
  * @property runType How the run was created.
  * @property conf The configuration for this run. [getConf] reads it into an
  *    instance of a class with typed fields.
+ * @property startDate When the Dag run started, or `null` when it has not.
+ * @property clearNumber How many times the Dag run was cleared; 0 for a run never cleared.
+ * @property partitionKey The run's partition key, or `null` when it has none.
+ * @property partitionDate The run's partition date, or `null` when it has none.
+ * @property triggeringUserName Who triggered the run, or `null` when nobody did, such as a scheduled run.
  */
 data class DagRun(
   @JvmField val dagId: String,
@@ -161,6 +184,21 @@ data class DagRun(
    * @throws IllegalArgumentException in the cases listed above.
    */
   fun <T : Any> getConf(type: Class<T>): T = bindConf(conf, type)
+
+  var startDate: OffsetDateTime? = null
+    internal set
+
+  var clearNumber: Int = 0
+    internal set
+
+  var partitionKey: String? = null
+    internal set
+
+  var partitionDate: OffsetDateTime? = null
+    internal set
+
+  var triggeringUserName: String? = null
+    internal set
 }
 
 /**
@@ -175,6 +213,10 @@ data class DagRun(
  * @property tryNumber How many times this task instance has been attempted.
  * @property expandedTiCount How many instances the task's expansion has, for "instance 3 of 10"; `null` for a task that
  *    is not mapped. Airflow knows it only once the task is expanded, so it is never used to resolve the task's arguments.
+ * @property maxTries How many tries Airflow allows after the first, as Airflow sends it; Airflow raises it when a task is
+ *    cleared. It is 0 on a task instance built by hand.
+ * @property startDate When this task instance first started; for a task that resumed after a deferral, the first start. It
+ *    is `null` only on a task instance built by hand, because the 1.0.0 constructor cannot take it.
  * @property dagRun The Dag run this task instance belongs to. For a task the SDK runs it is the same object as
  *    [Context.dagRun]: the runtime builds one context for the task. Building a [Context] sets it, so it is also set for a
  *    context built by hand, and it is `null` only on a task instance that no [Context] was built with. A task instance
@@ -195,6 +237,12 @@ data class TaskInstance(
   // Volatile, so that a task that hands its context to another thread sees the Dag run the last context set.
   @Volatile
   var dagRun: DagRun? = null
+    internal set
+
+  var maxTries: Int = 0
+    internal set
+
+  var startDate: OffsetDateTime? = null
     internal set
 
   // A property of the body and not a `@JvmField` constructor parameter like the fields above: TaskInstance is a data
@@ -307,8 +355,11 @@ data class Context(
       request: StartupDetails,
       taskDef: TaskDef? = null,
       cancellation: Cancellation? = null,
-    ): Context =
-      Context(
+    ): Context {
+      // The supervisor schema requires start_date. Server.dispatchTask refuses a frame without it, so only a request built
+      // by hand gets here without one.
+      val startDate = checkNotNull(request.startDate) { "StartupDetails has no start_date" }
+      return Context(
         dagRun =
           with(request.tiContext.dagRun) {
             DagRun(
@@ -320,14 +371,25 @@ data class Context(
               runAfter = runAfter.toDateTime(),
               runType = runType.toDagRunType(),
               conf = conf.toConf(),
-            )
+            ).also {
+              it.startDate = this.startDate.toDateTime()?.toUtc()
+              it.clearNumber = clearNumber ?: 0
+              it.partitionKey = partitionKey.toNullableString("partition_key")
+              it.partitionDate = this.partitionDate.toDateTime()?.toUtc()
+              it.triggeringUserName = triggeringUserName.toNullableString("triggering_user_name")
+            }
           },
         ti =
           with(request.ti) { TaskInstance(dagId, runId, taskId, mapIndex, tryNumber) }
-            .also { it.expandedTiCount = request.tiContext.expandedTiCount },
+            .also {
+              it.expandedTiCount = request.tiContext.expandedTiCount
+              it.maxTries = request.tiContext.maxTries ?: 0
+              it.startDate = startDate.toUtc()
+            },
       ).also {
         it.taskDef = taskDef
         it.cancellation = cancellation
       }
+    }
   }
 }

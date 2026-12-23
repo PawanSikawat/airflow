@@ -199,6 +199,7 @@ class ContextTest {
     expandedTiCount: Int?,
   ): StartupDetails =
     StartupDetails().apply {
+      startDate = OffsetDateTime.parse("2026-12-01T00:00:00Z")
       ti =
         org.apache.airflow.sdk.execution.comm.TaskInstance().apply {
           dagId = "d"
@@ -270,6 +271,7 @@ class ContextTest {
       }
     val request =
       StartupDetails().apply {
+        startDate = OffsetDateTime.parse("2026-12-01T00:00:00Z")
         this.ti = ti
         tiContext = TIRunContext().apply { dagRun = commDagRun }
       }
@@ -301,6 +303,7 @@ class ContextTest {
       }
     val request =
       StartupDetails().apply {
+        startDate = OffsetDateTime.parse("2026-12-01T00:00:00Z")
         this.ti = ti
         tiContext = TIRunContext().apply { dagRun = commDagRun }
       }

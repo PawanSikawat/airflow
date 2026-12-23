@@ -919,6 +919,18 @@ which includes one that ``context.copy(...)`` shares, holds the Dag run of the c
 context for each task and never shares one. ``TaskInstance`` keeps its 1.0.0 constructor, ``copy`` and ``equals``,
 which ignore ``dagRun``, so a copy has none until a context holds it.
 
+Besides the ids, the task instance has ``tryNumber``, ``maxTries`` (as Airflow sends it, and Airflow raises it when a
+task is cleared) and ``startDate`` (in UTC; the first start of a task that resumed after a deferral). The Dag run has
+``startDate``, ``partitionDate`` (both in UTC and ``null`` when the run has no such value), ``clearNumber`` (how many
+times the run was cleared, 0 for a run never cleared), and the strings ``partitionKey`` and ``triggeringUserName``,
+``null`` when the run has none. These are read with ``getMaxTries()``, ``getStartDate()``, ``getClearNumber()`` and so
+on, because they are not constructor parameters: that keeps the 1.0.0 constructors, ``copy`` and ``equals`` of
+``TaskInstance`` and ``DagRun``. A ``TaskInstance`` or ``DagRun`` that a unit test builds with a constructor has the
+defaults: ``0`` for ``maxTries`` and ``clearNumber``, and ``null`` for the rest. A task whose startup details lack
+``start_date`` does not run: the JVM reports an error, because Airflow always sends it. ``Context.from`` throws
+``IllegalStateException`` for such startup details, so a ``StartupDetails`` that a test builds by hand needs
+``startDate``.
+
 A value a method returns, or a ``Task`` class passes to ``client.setXCom``, becomes the task's ``return_value``
 XCom, and is what a downstream task receives. A ``void`` method pushes nothing. Any other method's result is
 pushed, so returning ``null`` stores a null XCom. An uncaught exception fails the task, and retries it if the

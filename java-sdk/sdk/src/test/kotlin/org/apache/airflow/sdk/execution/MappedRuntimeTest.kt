@@ -53,6 +53,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import java.time.OffsetDateTime
 import java.util.UUID
 import org.apache.airflow.sdk.execution.Client as Transport
 
@@ -138,6 +139,7 @@ internal class MappedRuntimeTest {
     bindings: List<Map<String, Any?>>? = stored,
     shouldRetry: Boolean = false,
   ) = StartupDetails().also {
+    it.startDate = OffsetDateTime.parse("2026-12-01T00:00:00Z")
     it.ti =
       TaskInstance().also { ti ->
         ti.id = UUID.randomUUID()

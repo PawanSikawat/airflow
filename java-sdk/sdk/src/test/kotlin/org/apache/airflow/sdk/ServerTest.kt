@@ -37,6 +37,7 @@ import org.apache.airflow.sdk.execution.LogMessage
 import org.apache.airflow.sdk.execution.LogSender
 import org.apache.airflow.sdk.execution.RawFrame
 import org.apache.airflow.sdk.execution.comm.GetVariable
+import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.execution.pollSignals
@@ -812,6 +813,24 @@ class ServerTest {
     Assertions.assertEquals(0, result.id)
     Assertions.assertInstanceOf(TaskState::class.java, result.body)
     Assertions.assertEquals(TaskState.State.REMOVED, (result.body as TaskState).state)
+    comm.close()
+  }
+
+  @Test
+  @DisplayName("Should refuse a StartupDetails frame without a start_date, with no task run and no result sent")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun refusesStartupDetailsWithoutAStartDate() {
+    val toServer = ByteChannel(autoFlush = true)
+    val fromServer = ByteChannel(autoFlush = true)
+    val comm = CoordinatorComm(toServer, fromServer)
+    val server = CoordinatorServer(InetSocketAddress("localhost", 0), InetSocketAddress("localhost", 0))
+    val details = (CoordinatorComm.decode(hexToBytes(STARTUP_HEX)).body as StartupDetails).also { it.startDate = null }
+    val frame = Frame.encodeRequest(2, details).flatMap { it.toByteArray().toList() }.toByteArray()
+
+    runBlocking { toServer.writeFrame(frame) }
+    val error = Assertions.assertThrows(ApiError::class.java) { runBlocking { server.dispatchTask(Bundle(emptyList()), comm) } }
+
+    Assertions.assertEquals("StartupDetails has no start_date", error.message)
     comm.close()
   }
 

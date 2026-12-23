@@ -19,10 +19,13 @@
 
 package org.apache.airflow.sdk
 
+import org.apache.airflow.sdk.execution.comm.StartupDetails
+import org.apache.airflow.sdk.execution.comm.TIRunContext
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.Test
 import java.net.URI
 import java.nio.file.Files
+import java.time.OffsetDateTime
 import javax.tools.Diagnostic
 import javax.tools.DiagnosticCollector
 import javax.tools.JavaFileObject
@@ -34,6 +37,43 @@ private fun dagRun(
   runId: String = "r",
   conf: Map<String, Any?> = emptyMap(),
 ) = DagRun(dagId, runId, null, null, null, null, null, conf)
+
+private fun instant(text: String) = OffsetDateTime.parse(text)
+
+/** A request with every field of the context set, for a test to change one of them. */
+private fun request(
+  mapIndex: Int? = null,
+  tryNumber: Int = 2,
+  maxTries: Int? = 3,
+  startDate: Any? = instant("2026-12-01T08:00:05Z"),
+  tiConf: (org.apache.airflow.sdk.execution.comm.DagRun) -> Unit = {},
+): StartupDetails =
+  StartupDetails().apply {
+    this.startDate = startDate as OffsetDateTime?
+    ti =
+      org.apache.airflow.sdk.execution.comm.TaskInstance().apply {
+        dagId = "d"
+        runId = "r"
+        taskId = "t"
+        this.tryNumber = tryNumber
+        this.mapIndex = mapIndex
+      }
+    tiContext =
+      TIRunContext().apply {
+        this.maxTries = maxTries
+        dagRun =
+          org.apache.airflow.sdk.execution.comm
+            .DagRun()
+            .apply {
+              dagId = "d"
+              runId = "r"
+              runAfter = instant("2026-12-01T08:00:00Z")
+              tiConf(this)
+            }
+      }
+  }
+
+private fun contextOf(request: StartupDetails): Context = Context.from(request)
 
 @Suppress("DEPRECATION")
 class TaskContextTest {
@@ -173,5 +213,210 @@ class TaskContextTest {
     Assertions.assertEquals(emptyList<String>(), javacWarnings("ti.taskId"))
     Assertions.assertEquals(emptyList<String>(), javacWarnings("ti.mapIndex"))
     Assertions.assertEquals(emptyList<String>(), javacWarnings("ti.getDagRun()"))
+  }
+
+  @Test
+  fun fromFillsEveryFieldOfTheContext() {
+    val context =
+      contextOf(
+        request(mapIndex = 5) {
+          it.logicalDate = "2026-12-01T08:00:00Z"
+          it.dataIntervalStart = "2026-11-30T08:00:00Z"
+          it.dataIntervalEnd = "2026-12-01T08:00:00Z"
+          it.startDate = "2026-12-01T08:00:02Z"
+          it.clearNumber = 4
+          it.partitionKey = "eu"
+          it.partitionDate = "2026-12-01T00:00:00Z"
+          it.triggeringUserName = "alice"
+        },
+      )
+
+    val ti = context.ti
+    val dagRun = context.dagRun
+    Assertions.assertEquals(
+      listOf("t", 5, 2, 3, instant("2026-12-01T08:00:05Z")),
+      listOf(ti.taskId, ti.mapIndex, ti.tryNumber, ti.maxTries, ti.startDate),
+    )
+    Assertions.assertEquals(
+      listOf<Any?>(
+        "d",
+        "r",
+        instant("2026-12-01T08:00:00Z"),
+        instant("2026-11-30T08:00:00Z"),
+        instant("2026-12-01T08:00:00Z"),
+        instant("2026-12-01T08:00:00Z"),
+        instant("2026-12-01T08:00:02Z"),
+        4,
+        "eu",
+        instant("2026-12-01T00:00:00Z"),
+        "alice",
+      ),
+      listOf(
+        dagRun.dagId,
+        dagRun.runId,
+        dagRun.logicalDate,
+        dagRun.dataIntervalStart,
+        dagRun.dataIntervalEnd,
+        dagRun.runAfter,
+        dagRun.startDate,
+        dagRun.clearNumber,
+        dagRun.partitionKey,
+        dagRun.partitionDate,
+        dagRun.triggeringUserName,
+      ),
+    )
+    Assertions.assertSame(dagRun, ti.dagRun)
+  }
+
+  @Test
+  fun aDagRunWithNoOptionalValueHasNullsAndAZeroClearNumber() {
+    val dagRun = contextOf(request()).dagRun
+
+    Assertions.assertNull(dagRun.startDate)
+    Assertions.assertNull(dagRun.partitionKey)
+    Assertions.assertNull(dagRun.partitionDate)
+    Assertions.assertNull(dagRun.triggeringUserName)
+    Assertions.assertEquals(0, dagRun.clearNumber)
+  }
+
+  @Test
+  fun aClearNumberThatIsAbsentIsZero() {
+    Assertions.assertEquals(0, contextOf(request { it.clearNumber = null }).dagRun.clearNumber)
+    Assertions.assertEquals(2, contextOf(request { it.clearNumber = 2 }).dagRun.clearNumber)
+  }
+
+  @Test
+  fun theStringFieldsKeepNullEmptyAndTextAndReadANonStringAsNull() {
+    fun read(value: Any?) =
+      contextOf(
+        request {
+          it.partitionKey = value
+          it.triggeringUserName = value
+        },
+      ).dagRun
+
+    for (value in listOf<Any?>(null, "", "x")) {
+      val dagRun = read(value)
+      Assertions.assertEquals(listOf(value, value), listOf(dagRun.partitionKey, dagRun.triggeringUserName))
+    }
+    val bad = read(5)
+    Assertions.assertEquals(listOf(null, null), listOf(bad.partitionKey, bad.triggeringUserName))
+  }
+
+  @Test
+  fun theNewDatesAreInUtcWhateverZoneTheyArriveIn() {
+    val context =
+      contextOf(
+        request(startDate = instant("2026-12-01T10:00:05+02:00")) {
+          it.startDate = "2026-12-01T10:00:02+02:00"
+          it.partitionDate = "2026-12-01T03:00:00-05:00"
+        },
+      )
+
+    Assertions.assertEquals(instant("2026-12-01T08:00:05Z"), context.ti.startDate)
+    Assertions.assertEquals(java.time.ZoneOffset.UTC, context.ti.startDate!!.offset)
+    Assertions.assertEquals(instant("2026-12-01T08:00:02Z"), context.dagRun.startDate)
+    Assertions.assertEquals(java.time.ZoneOffset.UTC, context.dagRun.startDate!!.offset)
+    Assertions.assertEquals(instant("2026-12-01T08:00:00Z"), context.dagRun.partitionDate)
+    Assertions.assertEquals(java.time.ZoneOffset.UTC, context.dagRun.partitionDate!!.offset)
+  }
+
+  @Test
+  fun maxTriesIsPassedThroughWhateverItsValue() {
+    for (maxTries in listOf(0, 3, -1)) {
+      Assertions.assertEquals(maxTries, contextOf(request(maxTries = maxTries)).ti.maxTries)
+    }
+    Assertions.assertEquals(0, contextOf(request(maxTries = null)).ti.maxTries)
+  }
+
+  @Test
+  fun theMapIndexIsPassedAsAirflowSendsIt() {
+    Assertions.assertEquals(
+      listOf(null, -1, 0, 5),
+      listOf(null, -1, 0, 5).map { contextOf(request(mapIndex = it)).ti.mapIndex },
+    )
+  }
+
+  @Test
+  fun aRequestWithoutAStartDateIsRefused() {
+    val error = Assertions.assertThrows(IllegalStateException::class.java) { contextOf(request(startDate = null)) }
+
+    Assertions.assertEquals("StartupDetails has no start_date", error.message)
+  }
+
+  @Test
+  fun aTaskInstanceBuiltByHandHasNoMaxTriesOrStartDate() {
+    val ti = TaskInstance("d", "r", "t", null, 1)
+
+    Assertions.assertEquals(0, ti.maxTries)
+    Assertions.assertNull(ti.startDate)
+    val dagRun = dagRun()
+    Assertions.assertEquals(0, dagRun.clearNumber)
+    Assertions.assertNull(dagRun.startDate)
+    Assertions.assertNull(dagRun.partitionKey)
+    Assertions.assertNull(dagRun.partitionDate)
+    Assertions.assertNull(dagRun.triggeringUserName)
+  }
+
+  @Test
+  fun theNewMembersStayOutOfTheShippedConstructorsCopyAndEquality() {
+    val full =
+      contextOf(
+        request {
+          it.clearNumber = 3
+          it.partitionKey = "eu"
+        },
+      )
+    val bare = Context(full.dagRun.copy(), TaskInstance("d", "r", "t", null, 2))
+
+    Assertions.assertEquals(full.dagRun, bare.dagRun)
+    Assertions.assertEquals(full.dagRun.hashCode(), bare.dagRun.hashCode())
+    Assertions.assertEquals(full.dagRun.toString(), bare.dagRun.toString())
+    Assertions.assertEquals(0, full.dagRun.copy().clearNumber)
+    Assertions.assertNull(full.dagRun.copy().partitionKey)
+    Assertions.assertEquals(0, full.ti.copy().maxTries)
+    Assertions.assertEquals(
+      listOf(
+        String::class.java,
+        String::class.java,
+        java.time.OffsetDateTime::class.java,
+        java.time.OffsetDateTime::class.java,
+        java.time.OffsetDateTime::class.java,
+        java.time.OffsetDateTime::class.java,
+        DagRunType::class.java,
+        Map::class.java,
+      ),
+      DagRun::class.java.constructors
+        .single()
+        .parameterTypes
+        .toList(),
+    )
+  }
+
+  @Test
+  fun noPublicSetterLetsATaskChangeTheNewMembers() {
+    val setters = (TaskInstance::class.java.methods + DagRun::class.java.methods).map { it.name }
+    for (name in listOf("MaxTries", "StartDate", "ClearNumber", "PartitionKey", "PartitionDate", "TriggeringUserName")) {
+      Assertions.assertFalse("set$name" in setters, name)
+    }
+  }
+
+  @Test
+  fun aJavaTaskReadsTheNewMembersThroughGetters() {
+    val read =
+      TaskContextReader.read(
+        contextOf(
+          request(mapIndex = 1) {
+            it.clearNumber = 2
+            it.partitionKey = "eu"
+            it.triggeringUserName = "alice"
+          },
+        ),
+      )
+
+    Assertions.assertEquals(
+      listOf<Any?>("t", 1, 2, 3, instant("2026-12-01T08:00:05Z"), "d", "r", null, 2, "eu", null, "alice"),
+      read,
+    )
   }
 }
