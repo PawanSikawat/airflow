@@ -184,7 +184,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `mapped-task-groups` | MAY † | ✗ | – | – |  |
 | capability: `mapped-operator-tasks` | MAY † | ✗ | – | – |  |
 | capability: `mapped-deciders` | MAY † | ✗ | – | – |  |
-| capability: `mapped-tasks` | MAY † | ✗ | – | – |  |
+| capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | @Airflow.Mapped; no mapped task on the interface surface (DagDef.task) |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | @Airflow.Loop / DagDef.loop |
 | capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
@@ -192,8 +192,8 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `sensors` | MAY † | ✗ | – | – | no sensor API yet |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
-| capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 | mapped stubs excluded |
-| capability: `mapped-tasks` | MAY | ✗ | – | – | Airflow does not bind arguments to mapped stubs yet |
+| capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
+| capability: `mapped-tasks` | MAY | ✓ | 3.5.0 | 1.1.0 | XComSequence and Map.Entry parameters |
 | capability: `task-loops` | MAY | ✓ | 3.5.0 | 1.1.0 | Loop<T> or Context.loop() in a task handler; XComSequence for a loop task read from outside |
 | capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |

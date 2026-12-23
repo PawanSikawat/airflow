@@ -738,7 +738,7 @@ Implementing stub tasks of a Python Dag
 ---------------------------------------
 
 Here a Python Dag declares the tasks and their dependencies, and Java implements some of them. Use it when the
-Dag needs something a Java Dag cannot express yet (see :ref:`java-sdk/limitations`), or to mix Python and Java
+Dag needs something a Java Dag cannot express (see :ref:`java-sdk/limitations`), or to mix Python and Java
 tasks in one Dag.
 
 The Python Dag
@@ -892,6 +892,11 @@ names match the same argument fail the build.
 
   A dependency drawn with ``>>`` in the Python Dag orders the tasks and passes nothing. To read a value the call
   did not pass, use ``client.getXCom``.
+
+A stub that Python maps, with ``expand()`` or ``partial().expand()``, runs this handler once for each instance with
+that instance's arguments already resolved, whatever ``map()``, ``zip()`` or ``expand_kwargs()`` built. An argument
+that reads every instance of a mapped task, or every iteration of a loop task, arrives in an ``XComSequence``
+parameter. An item of a dict arrives in a ``Map.Entry`` parameter, and a zipped element in a ``List<Object>``.
 
 Writing tasks
 -------------
@@ -1504,9 +1509,11 @@ Set ``java_executable`` to an absolute path in production, so tasks run on a kno
 Limitations
 -----------
 
-* **A Dag declared in Java cannot express everything yet.** Dag params, assets and dynamic task mapping have
-  no Java form. Declare such a Dag in Python, and implement its tasks in Java with
-  :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A Dag declared in Java cannot express everything.** Dag params and assets have no Java form. Declare such a Dag
+  in Python, and implement its tasks in Java with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **Not every task can be mapped.** Mapped task groups, mapped ``TriggerDagRun`` tasks, mapped conditions, switches
+  and loop gates, and a mapped task on the interface surface (``DagDef.task``) have no Java form, and neither does
+  ``expand_kwargs``: declare a record or class parameter and expand over objects instead.
 * **Cluster policies do not apply to Dags declared in Java.** ``dag_policy`` and ``task_policy`` do not run when
   the Dag processor reads them.
 * **Some CLI commands do not take a Dag declared in Java.** ``airflow dags test``, ``tasks test`` and
