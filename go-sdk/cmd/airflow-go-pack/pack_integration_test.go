@@ -167,6 +167,9 @@ dags:
       - "pair"
       - "length"
       - "total"
+  "go_task_context_stub":
+    tasks:
+      - "report"
   "simple_dag":
     tasks:
       - "extract"

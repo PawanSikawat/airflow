@@ -100,6 +100,10 @@ These Dags are declared entirely in Go:
 | `go_native_mapped`                             | `native/mapped.go`         | Mapped tasks: `Expand`, `Map`, `Zip`, `Concat`, `Entry`, a struct, a skip, a reduce    |
 | `go_native_mapped_failures`                    | `native/mapped.go`         | A `Map` callable that fails and is retried, and one that skips every instance          |
 | `go_native_mapped_loop`                        | `native/mapped.go`         | A mapped terminal task of a loop body that feeds the gate                              |
+| `go_native_task_context`                       | `native/task_context.go`   | A task that reports its whole context: `TaskInstance` with its nested `DagRun`         |
+| `go_native_task_context_retry`                 | `native/task_context.go`   | `MaxTries`, the try number, and `DagRun.Note` as each try started                      |
+| `go_native_previous_run`                       | `native/task_context.go`   | `GetPreviousSuccessfulDagRun`, which skips a failed run                                |
+| `go_native_dag_run_note`                       | `native/task_context.go`   | `UpdateDagRunNote`: set, remove, and the 1000 character limit                          |
 | `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml` | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of
@@ -126,6 +130,7 @@ The Python Dags in `go-sdk/dags/go_examples.py` declare stub tasks, and `bundle/
 | `variable_write_dag`   | Writing and deleting Variables                                                 |
 | `task_state_dag`       | The task state store                                                           |
 | `go_mapped_stub`       | Mapped stub tasks: a Python `map`, a dict, a zip, a skip, and a reduce         |
+| `go_task_context_stub` | A stub task that reports its task context                                      |
 
 `simple_dag` reads one Variable:
 

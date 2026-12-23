@@ -274,6 +274,19 @@ def task_state_dag():
 task_state_dag()
 
 
+@task.stub(queue="golang")
+def report(): ...
+
+
+@dag(dag_id="go_task_context_stub")
+def go_task_context_stub():
+    """Run a Go handler that reports its task context, to compare with the native Dag's."""
+    report()
+
+
+go_task_context_stub()
+
+
 @task()
 def words():
     return ["a", "bb", "", "ccc"]
