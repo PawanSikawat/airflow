@@ -228,6 +228,7 @@ class TaskContextTest {
           it.partitionKey = "eu"
           it.partitionDate = "2026-12-01T00:00:00Z"
           it.triggeringUserName = "alice"
+          it.note = "first note"
         },
       )
 
@@ -250,6 +251,7 @@ class TaskContextTest {
         "eu",
         instant("2026-12-01T00:00:00Z"),
         "alice",
+        "first note",
       ),
       listOf(
         dagRun.dagId,
@@ -263,6 +265,7 @@ class TaskContextTest {
         dagRun.partitionKey,
         dagRun.partitionDate,
         dagRun.triggeringUserName,
+        dagRun.note,
       ),
     )
     Assertions.assertSame(dagRun, ti.dagRun)
@@ -276,6 +279,7 @@ class TaskContextTest {
     Assertions.assertNull(dagRun.partitionKey)
     Assertions.assertNull(dagRun.partitionDate)
     Assertions.assertNull(dagRun.triggeringUserName)
+    Assertions.assertNull(dagRun.note)
     Assertions.assertEquals(0, dagRun.clearNumber)
   }
 
@@ -292,15 +296,16 @@ class TaskContextTest {
         request {
           it.partitionKey = value
           it.triggeringUserName = value
+          it.note = value
         },
       ).dagRun
 
     for (value in listOf<Any?>(null, "", "x")) {
       val dagRun = read(value)
-      Assertions.assertEquals(listOf(value, value), listOf(dagRun.partitionKey, dagRun.triggeringUserName))
+      Assertions.assertEquals(listOf(value, value, value), listOf(dagRun.partitionKey, dagRun.triggeringUserName, dagRun.note))
     }
     val bad = read(5)
-    Assertions.assertEquals(listOf(null, null), listOf(bad.partitionKey, bad.triggeringUserName))
+    Assertions.assertEquals(listOf(null, null, null), listOf(bad.partitionKey, bad.triggeringUserName, bad.note))
   }
 
   @Test
@@ -319,6 +324,17 @@ class TaskContextTest {
     Assertions.assertEquals(java.time.ZoneOffset.UTC, context.dagRun.startDate!!.offset)
     Assertions.assertEquals(instant("2026-12-01T08:00:00Z"), context.dagRun.partitionDate)
     Assertions.assertEquals(java.time.ZoneOffset.UTC, context.dagRun.partitionDate!!.offset)
+  }
+
+  @Test
+  fun theNoteIsTheNoteAsTheTaskStartedAndAnEmptyNoteStaysEmpty() {
+    // Two tries of one run: the context is built from the startup details alone, so a note that try 1 set is what try 2
+    // sees only when Airflow sends it, and a read after an update elsewhere shows nothing new.
+    val tryTwo = contextOf(request(tryNumber = 2) { it.note = "set by try 1" })
+
+    Assertions.assertEquals("set by try 1", tryTwo.dagRun.note)
+    Assertions.assertEquals("", contextOf(request { it.note = "" }).dagRun.note)
+    Assertions.assertNull(contextOf(request { it.note = null }).dagRun.note)
   }
 
   @Test
@@ -356,6 +372,7 @@ class TaskContextTest {
     Assertions.assertNull(dagRun.partitionKey)
     Assertions.assertNull(dagRun.partitionDate)
     Assertions.assertNull(dagRun.triggeringUserName)
+    Assertions.assertNull(dagRun.note)
   }
 
   @Test
@@ -396,7 +413,7 @@ class TaskContextTest {
   @Test
   fun noPublicSetterLetsATaskChangeTheNewMembers() {
     val setters = (TaskInstance::class.java.methods + DagRun::class.java.methods).map { it.name }
-    for (name in listOf("MaxTries", "StartDate", "ClearNumber", "PartitionKey", "PartitionDate", "TriggeringUserName")) {
+    for (name in listOf("MaxTries", "StartDate", "ClearNumber", "PartitionKey", "PartitionDate", "TriggeringUserName", "Note")) {
       Assertions.assertFalse("set$name" in setters, name)
     }
   }
@@ -410,12 +427,13 @@ class TaskContextTest {
             it.clearNumber = 2
             it.partitionKey = "eu"
             it.triggeringUserName = "alice"
+            it.note = "loaded"
           },
         ),
       )
 
     Assertions.assertEquals(
-      listOf<Any?>("t", 1, 2, 3, instant("2026-12-01T08:00:05Z"), "d", "r", null, 2, "eu", null, "alice"),
+      listOf<Any?>("t", 1, 2, 3, instant("2026-12-01T08:00:05Z"), "d", "r", null, 2, "eu", null, "alice", "loaded"),
       read,
     )
   }

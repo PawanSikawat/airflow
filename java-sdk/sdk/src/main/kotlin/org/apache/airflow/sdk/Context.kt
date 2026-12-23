@@ -91,7 +91,7 @@ enum class DagRunType {
 /**
  * Identifies the Dag run that the current task instance belongs to.
  *
- * The last five properties below are body properties, not constructor parameters, because `DagRun` is a data class that
+ * The last six properties below are body properties, not constructor parameters, because `DagRun` is a data class that
  * shipped in 1.0.0: a new constructor parameter would change its constructor, `copy` and `equals`. The runtime sets
  * them, and a `DagRun` built with its constructor has the defaults described. `copy` and `equals` ignore them. Java
  * reads `getStartDate()` and so on.
@@ -110,6 +110,9 @@ enum class DagRunType {
  * @property partitionKey The run's partition key, or `null` when it has none.
  * @property partitionDate The run's partition date, or `null` when it has none.
  * @property triggeringUserName Who triggered the run, or `null` when nobody did, such as a scheduled run.
+ * @property note The Dag run's note as the task instance started, or `null` when the run has none. An empty note stays
+ *    empty, so that "no note" and "removed note" differ. It does not show a note set since, by anyone, so a retry sees
+ *    the note as it was when the retry started.
  */
 data class DagRun(
   @JvmField val dagId: String,
@@ -198,6 +201,9 @@ data class DagRun(
     internal set
 
   var triggeringUserName: String? = null
+    internal set
+
+  var note: String? = null
     internal set
 }
 
@@ -377,6 +383,7 @@ data class Context(
               it.partitionKey = partitionKey.toNullableString("partition_key")
               it.partitionDate = this.partitionDate.toDateTime()?.toUtc()
               it.triggeringUserName = triggeringUserName.toNullableString("triggering_user_name")
+              it.note = note.toNullableString("note")
             }
           },
         ti =

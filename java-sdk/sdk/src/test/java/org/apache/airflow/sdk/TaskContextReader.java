@@ -40,6 +40,7 @@ public final class TaskContextReader {
         dagRun.getClearNumber(),
         dagRun.getPartitionKey(),
         dagRun.getPartitionDate(),
-        dagRun.getTriggeringUserName());
+        dagRun.getTriggeringUserName(),
+        dagRun.getNote());
   }
 }
