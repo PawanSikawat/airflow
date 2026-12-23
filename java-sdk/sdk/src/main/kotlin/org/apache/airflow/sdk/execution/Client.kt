@@ -175,13 +175,19 @@ interface Client {
     previousIteration: Boolean,
   ): XComSequenceIndexResult? = throw UnsupportedOperationException("GetXComSequenceItem")
 
-  /** Every value that [getXComCount] counts, in order. */
+  /**
+   * The values that [getXComCount] counts from [start] up to [stop], in order: every
+   * value when both are `null`. The supervisor slices as Python does, so a bound past
+   * the end is clamped.
+   */
   fun getXComSequenceSlice(
     dagId: String,
     runId: String,
     taskId: String,
     key: String,
     previousIteration: Boolean,
+    start: Int? = null,
+    stop: Int? = null,
   ): List<Any?> = throw UnsupportedOperationException("GetXComSequenceSlice")
 
   /**
@@ -328,8 +334,10 @@ class CoordinatorClient(
     taskId: String,
     key: String,
     previousIteration: Boolean,
+    start: Int?,
+    stop: Int?,
   ): List<Any?> {
-    // start, stop and step stay null, which the supervisor reads as Python's [:].
+    // Without bounds, start and stop stay null, which the supervisor reads as Python's [:]. Step is never set.
     val message =
       GetXComSequenceSlice().also {
         it.dagId = dagId
@@ -337,6 +345,8 @@ class CoordinatorClient(
         it.taskId = taskId
         it.key = key
         it.previousIteration = previousIteration
+        it.start = start
+        it.stop = stop
       }
     return runBlocking { exec.communicate<XComSequenceSliceResult>(message) }.root ?: emptyList()
   }

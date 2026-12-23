@@ -613,8 +613,9 @@ with ``until``, from a class that implements ``UntilTask``:
 ``context.loop()`` gives a body task or the gate its iteration, ``getPrevious(Metrics.class)`` the previous
 iteration's result, and a gate's ``getResult(Metrics.class)`` this iteration's. A task outside the loop reads every
 iteration with ``client.getXComSequence(Metrics.class, "refine.evaluate")``. An ``XComSequence`` fetches one value
-per ``get(offset)`` call, and every value in one call with ``toList()``. See :ref:`loops-and-mapped-tasks` for when to
-use a loop.
+per ``get(offset)`` call, the values from ``start`` up to ``stop`` with ``slice(start, stop)``, and every value in one
+call with ``toList()``. A for-each reads it in pages of 100. No offset or bound is negative, and a bound past the end
+is clamped. See :ref:`loops-and-mapped-tasks` for when to use a loop.
 
 When the loop is in a Python Dag and its body holds a ``@task.stub`` task, the loop and its gate stay in Python and a
 ``@Airflow.TaskHandler`` method runs the body task. It declares the same ``Loop<T>`` parameter, and an ``XComSequence``

@@ -1122,6 +1122,34 @@ class CommsTest {
   }
 
   @Test
+  @DisplayName("a slice read sends its bounds and leaves step to the supervisor")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun sliceReadSendsItsBounds() {
+    val (slice, values, failure) =
+      transportRoundTrip(bodyFrame("XComSequenceSliceResult", "root" to newArray(newString("b"), newString("c")))) {
+        it.getXComSequenceSlice("etl", "run", "body.a", "return_value", previousIteration = false, start = 1, stop = 3)
+      }
+    Assertions.assertNull(failure, "getXComSequenceSlice failed: $failure")
+    Assertions.assertEquals(listOf("b", "c"), values)
+    Assertions.assertEquals("GetXComSequenceSlice", slice["type"])
+    Assertions.assertEquals("1", slice["start"].toString())
+    Assertions.assertEquals("3", slice["stop"].toString())
+    // Core's model requires all three keys, nullable but without a default, so an absent key is refused.
+    Assertions.assertTrue(slice.containsKey("step"), "step is sent, as null")
+    Assertions.assertNull(slice["step"])
+
+    val (whole, _, wholeFailure) =
+      transportRoundTrip(bodyFrame("XComSequenceSliceResult", "root" to newArray(newString("b")))) {
+        it.getXComSequenceSlice("etl", "run", "body.a", "return_value", previousIteration = false)
+      }
+    Assertions.assertNull(wholeFailure, "getXComSequenceSlice failed: $wholeFailure")
+    for (key in listOf("start", "stop", "step")) {
+      Assertions.assertTrue(whole.containsKey(key), "$key is sent when the whole sequence is read")
+      Assertions.assertNull(whole[key], key)
+    }
+  }
+
+  @Test
   @DisplayName("the loop's XCom reads send what they read and decode what the supervisor answers")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun loopXComReadsRoundTrip() {
