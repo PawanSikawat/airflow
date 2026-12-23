@@ -62,6 +62,7 @@ from airflow.sdk import (
     TaskGroup,
 )
 from airflow.sdk.bases.branch import BaseBranchOperator
+from airflow.sdk.bases.sensor import BaseSensorOperator
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.parse import ResolveParseRequests, resolve
 from airflow.sdk.definitions._internal.loop import LoopTaskGroup, add_loop_gate
@@ -84,6 +85,13 @@ class NoopBranchOperator(BaseBranchOperator):
 
     def choose_branch(self, context):
         return None
+
+
+class NoopSensor(BaseSensorOperator):
+    """Stands in for a language SDK's sensor: a task with no Python behaviour that Airflow holds for reschedule."""
+
+    def poke(self, context):
+        return True
 
 
 def construct_datetime(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> datetime.datetime:
@@ -188,6 +196,10 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
         built = TriggerDagRunOperator(
             task_id=task_id, dag=dag, task_group=group, **task["trigger_dag_run"], **spec
         )
+    elif "sensor" in task:
+        if "branch" in task:
+            raise ValueError(f"task {task_id!r}: a sensor cannot be combined with branch")
+        built = NoopSensor(task_id=task_id, dag=dag, task_group=group, **task["sensor"], **spec)
     else:
         operator = NoopBranchOperator if "branch" in task else NoopOperator
         built = operator(task_id=task_id, dag=dag, task_group=group, **spec)
