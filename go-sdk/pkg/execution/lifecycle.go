@@ -51,7 +51,9 @@ const (
 // pushesReturnValue is false for a task whose do_xcom_push is false: it pushes no return_value XCom,
 // and a condition still skips its tasks.
 //
-// An operator with template fields takes the render step after construct, which asks the supervisor
+// An operator with an OnKill method has it called when the task's context is cancelled, by the
+// execution_timeout or a stop of the runtime, from the moment the operator exists until the body is
+// built; the runner waits for it before it reports. An operator with template fields takes the render step after construct, which asks the supervisor
 // to render them. An operator with hooks also takes the preExecute step before execute and the postExecute step
 // after decide. A failed hook, or a hook that panics, ends the run as a failed execute does, and
 // nothing is pushed.
@@ -81,6 +83,11 @@ func runLifecycle(
 	operator, err := task.NewOperator()
 	if err != nil {
 		return endFailed(ctx, logger, shouldRetry, err)
+	}
+
+	if killer, ok := operator.(bundle.Killer); ok && killer.HasOnKill() {
+		watch := armOnKill(ctx, logger, details.TI.TaskID, killer, onKillGrace(logger))
+		defer watch.disarm()
 	}
 
 	step(stepConstruct)

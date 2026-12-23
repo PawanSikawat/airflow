@@ -117,6 +117,9 @@ func (r *logRecorder) records(t *testing.T) []map[string]any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var records []map[string]any
+	if r.buf.Len() == 0 {
+		return nil
+	}
 	for _, line := range bytes.Split(bytes.TrimSpace(r.buf.Bytes()), []byte("\n")) {
 		var record map[string]any
 		require.NoError(t, json.Unmarshal(line, &record))

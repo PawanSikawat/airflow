@@ -53,6 +53,14 @@ type Decider interface {
 	SkipDownstream(ctx context.Context, logger *slog.Logger, skipped []string) error
 }
 
+// Killer is an optional interface of an [Operator]: the runtime calls OnKill, when HasOnKill is
+// true, once the task's context is cancelled by the execution_timeout or a stop. ctx is not
+// cancelled with the task, and ends after the grace period.
+type Killer interface {
+	HasOnKill() bool
+	OnKill(ctx context.Context)
+}
+
 // Renderer is an optional interface of an [Operator] that has template fields: the runtime asks
 // the supervisor to render TemplateValues after construct and before PreExecute, and hands each
 // rendered value to SetRendered.

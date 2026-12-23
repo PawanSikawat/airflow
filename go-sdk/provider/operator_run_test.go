@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ import (
 	"github.com/apache/airflow/go-sdk/pkg/execution"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 	"github.com/apache/airflow/go-sdk/provider"
+	"github.com/apache/airflow/go-sdk/sdk"
 )
 
 // operatorBundle is a bundle of operator tasks, and says which of them push.
@@ -102,11 +104,15 @@ func (r *recorder) warnings(t *testing.T) []string {
 }
 
 type runOptions struct {
-	kwargs      []genmodels.TaskArgBinding
-	noProvider  bool
-	shouldRetry bool
-	noPush      bool
-	reply       func(map[string]any) (map[string]any, map[string]any)
+	// ctx is the root context of the task, which a SIGTERM cancels. It defaults to Background.
+	ctx context.Context
+	// executionTimeout is the ti_context.execution_timeout in seconds, when it is not zero.
+	executionTimeout float64
+	kwargs           []genmodels.TaskArgBinding
+	noProvider       bool
+	shouldRetry      bool
+	noPush           bool
+	reply            func(map[string]any) (map[string]any, map[string]any)
 }
 
 type runOutcome struct {
@@ -177,9 +183,16 @@ func run(t *testing.T, task airflow.OperatorTask, opts runOptions) runOutcome {
 			DownstreamTaskIds: genmodels.DownstreamTaskIds{},
 		}
 	}
+	if opts.executionTimeout != 0 {
+		details.TIContext.ExecutionTimeout = opts.executionTimeout
+	}
+	ctx := opts.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	log := &recorder{}
 	logger := slog.New(slog.NewJSONHandler(log, nil))
-	terminal := execution.RunTask(context.Background(), b, details, comm, logger)
+	terminal := execution.RunTask(ctx, b, details, comm, logger)
 	return runOutcome{
 		terminal: terminal,
 		steps:    log.steps(t),
@@ -923,4 +936,265 @@ func TestTwoRunsOfOneTaskRenderIndependently(t *testing.T) {
 	assert.Equal(t, first*2, len(seen))
 	assert.Equal(t, "echo 2026-12-23", seen[len(seen)-1].Text.Value())
 	assert.Equal(t, seen[0], seen[len(seen)-1])
+}
+
+// killOperator blocks in Execute until it is stopped, and records what OnKill sees. The tests that
+// expect a success set do_xcom_push to false: a push after a SIGTERM fails, because the task's
+// context is cancelled, as it does for a task function.
+type killOperator struct {
+	state *killState
+	// how Execute ends once it is stopped: "error" returns the context's error, "nil" returns nil.
+	ending   string
+	preStops bool
+	onKillOK bool
+	panics   bool
+}
+
+type killState struct {
+	mu          sync.Mutex
+	executing   chan struct{}
+	execCtx     context.Context
+	onKillCalls int
+	// what OnKill saw
+	execCtxErr  error
+	cause       error
+	deadline    time.Duration
+	hasAirflow  bool
+	cancelRoot  context.CancelFunc
+	release     chan struct{}
+	killedEarly bool
+}
+
+func (o killOperator) PreExecute(actx airflow.Context, _ resultArgs) error {
+	o.state.mu.Lock()
+	o.state.execCtx = actx
+	o.state.mu.Unlock()
+	if o.preStops {
+		o.state.cancelRoot()
+		<-actx.Done()
+	}
+	return nil
+}
+
+func (o killOperator) Execute(actx airflow.Context, _ resultArgs) (string, error) {
+	o.state.mu.Lock()
+	o.state.execCtx = actx
+	o.state.mu.Unlock()
+	close(o.state.executing)
+	select {
+	case <-actx.Done():
+	case <-o.state.release:
+	}
+	if o.ending == "error" && actx.Err() != nil {
+		return "", actx.Err()
+	}
+	return "done", nil
+}
+
+func (o killOperator) OnKill(ctx context.Context) {
+	o.state.mu.Lock()
+	defer o.state.mu.Unlock()
+	o.state.onKillCalls++
+	if o.state.execCtx != nil {
+		o.state.execCtxErr = o.state.execCtx.Err()
+		o.state.cause = context.Cause(o.state.execCtx)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		o.state.deadline = time.Until(deadline)
+	}
+	_, o.state.hasAirflow = airflow.FromContext(ctx)
+	if o.panics {
+		panic("OnKill failed")
+	}
+}
+
+func newKillState() *killState {
+	return &killState{executing: make(chan struct{}), release: make(chan struct{})}
+}
+
+func killTask(o killOperator) airflow.OperatorTask {
+	return provider.Define(provider.Meta{Module: "m", ClassName: "Op"},
+		func() airflow.Operator[resultArgs, string] { return o },
+	)(resultArgs{})
+}
+
+func TestOnKillRunsWhenTheRuntimeIsStopped(t *testing.T) {
+	tests := []struct {
+		name       string
+		ending     string
+		panics     bool
+		wantFailed bool
+	}{
+		{"Execute returns the context's error", "error", false, true},
+		{"Execute returns nil: the task's own outcome stands", "nil", false, false},
+		{"a panic in OnKill does not change the outcome", "nil", true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state := newKillState()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			state.cancelRoot = cancel
+			go func() {
+				<-state.executing
+				cancel()
+			}()
+
+			got := run(
+				t,
+				killTask(killOperator{state: state, ending: tt.ending, panics: tt.panics}),
+				runOptions{ctx: ctx, noPush: true},
+			)
+
+			if tt.wantFailed {
+				assertFailed(t, got.terminal, false)
+			} else {
+				assertSucceeded(t, got.terminal)
+			}
+			assert.Equal(t, 1, state.onKillCalls)
+			assert.Error(t, state.execCtxErr, "the task's context is cancelled before OnKill runs")
+			assert.True(t, state.hasAirflow, "airflow.FromContext works in OnKill")
+			assert.Positive(t, state.deadline)
+			assert.LessOrEqual(t, state.deadline, 30*time.Second)
+			assert.Contains(t, got.steps, "onKill")
+		})
+	}
+}
+
+func TestOnKillRunsAtTheExecutionTimeoutAndTheTaskFails(t *testing.T) {
+	state := newKillState()
+
+	got := run(t, killTask(killOperator{state: state, ending: "nil"}),
+		runOptions{executionTimeout: 0.05})
+
+	assertFailed(t, got.terminal, false)
+	assert.Equal(t, 1, state.onKillCalls)
+	require.ErrorIs(t, state.cause, sdk.TaskTimeout)
+	for _, request := range got.requests {
+		assert.NotEqual(
+			t,
+			"SetXCom",
+			request["type"],
+			"a value returned after the timeout is not pushed",
+		)
+	}
+}
+
+func TestOnKillRunsForAStopDuringAHookBeforeExecute(t *testing.T) {
+	state := newKillState()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	state.cancelRoot = cancel
+	close(state.release)
+
+	got := run(t, killTask(killOperator{state: state, ending: "nil", preStops: true}),
+		runOptions{ctx: ctx, noPush: true})
+
+	assert.Equal(t, 1, state.onKillCalls)
+	assertSucceeded(t, got.terminal)
+}
+
+func TestOnKillDoesNotRunWhenTheTaskEndsOnItsOwn(t *testing.T) {
+	for _, ending := range []string{"nil", "error"} {
+		t.Run(ending, func(t *testing.T) {
+			state := newKillState()
+			close(state.release)
+
+			got := run(t, killTask(killOperator{state: state, ending: ending}), runOptions{})
+
+			assertSucceeded(t, got.terminal)
+			assert.Equal(t, 0, state.onKillCalls)
+			assert.NotContains(t, got.steps, "onKill")
+		})
+	}
+}
+
+// stopArgs, stopOperator and stoppedAt run an operator that is stopped, as a SIGTERM does, in the
+// step that the test names.
+type stopArgs struct {
+	Text airflow.Templated[string] `airflow:"text,required"`
+}
+
+type stopOperator struct {
+	kills    *atomic.Int32
+	cancel   context.CancelFunc
+	stopPost bool
+}
+
+func (o stopOperator) Execute(airflow.Context, stopArgs) (string, error) { return "v", nil }
+
+func (o stopOperator) PostExecute(airflow.Context, stopArgs, string) error {
+	if o.stopPost {
+		o.cancel()
+	}
+	return nil
+}
+
+func (o stopOperator) OnKill(context.Context) { o.kills.Add(1) }
+
+func TestOnKillRunsForAStopInEveryStep(t *testing.T) {
+	tests := []struct {
+		name   string
+		kwargs []genmodels.TaskArgBinding
+		// stopOn is the request whose reply stops the runtime, or "PostExecute".
+		stopOn string
+	}{
+		{"construct", []genmodels.TaskArgBinding{
+			map[string]any{"name": "text", "kind": "xcom", "task_id": "up"},
+		}, "GetXCom"},
+		{
+			"render",
+			[]genmodels.TaskArgBinding{literalBinding("text", "{{ ds }}")},
+			"RenderTemplateFields",
+		},
+		{"postExecute", []genmodels.TaskArgBinding{literalBinding("text", "t")}, "PostExecute"},
+		{"push", []genmodels.TaskArgBinding{literalBinding("text", "t")}, "SetXCom"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var kills atomic.Int32
+			task := provider.Define(provider.Meta{Module: "m", ClassName: "Op"},
+				func() airflow.Operator[stopArgs, string] {
+					return stopOperator{&kills, cancel, tt.stopOn == "PostExecute"}
+				},
+			)(stopArgs{Text: airflow.Of("")})
+			reply := func(request map[string]any) (map[string]any, map[string]any) {
+				body, errBody := echoRender(request)
+				if request["type"] == "GetXCom" {
+					body = map[string]any{"type": "XComResult", "value": "v"}
+				}
+				if request["type"] == tt.stopOn {
+					cancel()
+				}
+				return body, errBody
+			}
+
+			got := run(t, task, runOptions{ctx: ctx, kwargs: tt.kwargs, reply: reply})
+
+			assert.EqualValues(t, 1, kills.Load())
+			assert.Contains(t, got.steps, "onKill")
+		})
+	}
+}
+
+type wrongOnKill struct{}
+
+func (wrongOnKill) Execute(airflow.Context, resultArgs) (string, error) { return "v", nil }
+func (wrongOnKill) OnKill(reason string)                                {}
+
+func TestAMistypedOnKillIsIgnoredWithOneWarning(t *testing.T) {
+	task := provider.Define(provider.Meta{Module: "m", ClassName: "Op"},
+		func() airflow.Operator[resultArgs, string] { return wrongOnKill{} },
+	)(resultArgs{})
+
+	got := run(t, task, runOptions{})
+
+	assertSucceeded(t, got.terminal)
+	assert.NotContains(t, got.steps, "onKill")
+	assert.Equal(t, []string{
+		"operator provider_test.wrongOnKill has a method OnKill with the signature func(string); " +
+			"the optional interface airflow.Killer needs func(context.Context)",
+	}, got.log.warnings(t))
 }

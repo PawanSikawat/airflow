@@ -18,6 +18,7 @@
 package airflow
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/apache/airflow/go-sdk/internal/operatorargs"
@@ -52,6 +53,26 @@ type PreExecuter[A any] interface {
 // post_execute gets no result, which Python's task runner does not pass; PostExecute does.
 type PostExecuter[A, R any] interface {
 	PostExecute(actx Context, args A, result R) error
+}
+
+// Killer is optional. The runtime calls OnKill when the task is stopped: when execution_timeout
+// passes, or when the supervisor asks the runtime to stop with SIGTERM, for example because
+// someone marked the task instance failed. The task's own context is cancelled first, so an
+// Execute that honours it returns, and OnKill runs beside it to clean up what the operator started
+// outside the process, such as a remote job.
+//
+// ctx has the values of the task, so [FromContext] works on it, and a deadline: 30 seconds, or less
+// when AIRFLOW__CORE__KILLED_TASK_CLEANUP_TIME is set in the worker's environment to a shorter
+// number of seconds, since Airflow does not pass that setting on. The runtime waits for OnKill, up to
+// that deadline and 5 seconds more, before it reports the task. A panic in OnKill is logged, and
+// OnKill never changes the outcome. OnKill runs on its own goroutine, and can run before Execute
+// has stored anything: synchronize what both touch, and check it for nil. It runs at most once. A
+// supervisor that stops a task after too many failed heartbeats sends SIGKILL 5 seconds after the
+// SIGTERM, which cuts OnKill short.
+//
+// Python's on_kill takes no context and runs after execute has unwound; OnKill runs beside Execute.
+type Killer interface {
+	OnKill(ctx context.Context)
 }
 
 // Templated is an operator argument. Airflow renders a string in it, as a Jinja template, before

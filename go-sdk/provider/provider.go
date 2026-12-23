@@ -160,6 +160,7 @@ func (t *operatorTask[A, R]) NewOperator() (bundle.Operator, error) {
 	run := &operatorRun[A, R]{task: t, op: op}
 	run.pre, _ = op.(airflow.PreExecuter[A])
 	run.post, _ = op.(airflow.PostExecuter[A, R])
+	run.kill, _ = op.(airflow.Killer)
 	return run, nil
 }
 
@@ -169,6 +170,7 @@ type operatorRun[A, R any] struct {
 	op   airflow.Operator[A, R]
 	pre  airflow.PreExecuter[A]
 	post airflow.PostExecuter[A, R]
+	kill airflow.Killer
 
 	holder   reflect.Value
 	literals map[string]any
@@ -224,6 +226,19 @@ func (r *operatorRun[A, R]) SetRendered(name string, rendered any) error {
 	return r.task.schema.SetRendered(r.holder, name, rendered)
 }
 
+func (r *operatorRun[A, R]) HasOnKill() bool { return r.kill != nil }
+
+// OnKill calls the operator's OnKill with ctx made an airflow.Context, so airflow.FromContext
+// works in it.
+func (r *operatorRun[A, R]) OnKill(ctx context.Context) {
+	logger := r.logger
+	if logger == nil {
+		// A stop before Bind: the run has not stored its logger yet.
+		logger = slog.Default()
+	}
+	r.kill.OnKill(r.context(ctx, logger))
+}
+
 func (r *operatorRun[A, R]) HasPreExecute() bool  { return r.pre != nil }
 func (r *operatorRun[A, R]) HasPostExecute() bool { return r.post != nil }
 
@@ -269,6 +284,10 @@ func warnAboutOptionalMethods[A, R any](logger *slog.Logger, op airflow.Operator
 		{
 			"PostExecute", reflect.TypeFor[func(airflow.Context, A, R) error](),
 			implements[airflow.PostExecuter[A, R]](op), "airflow.PostExecuter",
+		},
+		{
+			"OnKill", reflect.TypeFor[func(context.Context)](),
+			implements[airflow.Killer](op), "airflow.Killer",
 		},
 	}
 	for _, c := range checks {
