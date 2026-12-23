@@ -297,6 +297,66 @@ class DagDef(
   }
 
   /**
+   * Declares a task that runs an [org.apache.airflow.sdk.provider.Operator], with the arguments its generated binding
+   * collected:
+   *
+   * ```java
+   * var submit = dag.task("submit", SubmitJobOperator.builder().jobName("nightly").build());
+   * var report = dag.task("report", ReportOperator.builder().text(submit).build());
+   * ```
+   *
+   * The operator has no Java function to take an ID from, so the ID is named here. A templated argument that takes
+   * another task's result draws a dependency edge to that task.
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param operatorTask The operator and its arguments.
+   * @return The handle representing this task, whose result is what the operator returns.
+   * @throws IllegalArgumentException if a task with the same ID is already registered.
+   */
+  fun <R> task(
+    id: String,
+    operatorTask: OperatorTask<R>,
+  ): TaskRef<R> {
+    val def = TaskDef(id, operatorTask)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Declares a setup task that runs an operator, as [setup] does for a class.
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param operatorTask The operator and its arguments.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already registered.
+   */
+  fun <R> setup(
+    id: String,
+    operatorTask: OperatorTask<R>,
+  ): TaskRef<R> {
+    val def = TaskDef.setup(id, operatorTask)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
+   * Declares a teardown task that runs an operator, as [teardown] does for a class.
+   *
+   * @param id Task identifier, unique within this Dag.
+   * @param operatorTask The operator and its arguments.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if a task with the same ID is already registered.
+   */
+  fun <R> teardown(
+    id: String,
+    operatorTask: OperatorTask<R>,
+  ): TaskRef<R> {
+    val def = TaskDef.teardown(id, operatorTask)
+    addTask(def)
+    return TaskRef(def)
+  }
+
+  /**
    * Declares a task whose boolean picks one of two tasks; the other is
    * skipped.
    *
@@ -692,6 +752,25 @@ class TaskDef(
     this.trigger = trigger.snapshot()
   }
 
+  /**
+   * Declares a task that runs an [org.apache.airflow.sdk.provider.Operator] with the arguments of [operatorTask],
+   * instead of a [Task] class.
+   *
+   * [DagDef.task] is the spelling user code uses; this is what a generated wiring view calls.
+   *
+   * @param id Task identifier, unique within a [DagDef].
+   * @param operatorTask The operator and its arguments, as the build method of a generated binding returns them;
+   *    settings made on the operator later do not reach this task.
+   */
+  constructor(id: String, operatorTask: OperatorTask<*>) : this(id, OperatorTaskPlaceholder::class.java) {
+    val implementation =
+      operatorTask as? OperatorTaskImpl<*> ?: throw IllegalArgumentException(
+        "Task '$id' takes the OperatorTask that the build method of a generated binding returns; ${operatorTask.javaClass.name} is not one",
+      )
+    this.operatorTask = implementation
+    implementation.upstreams.values.forEach { dependsOn(it.def) }
+  }
+
   init {
     validateTaskInput(definition)
   }
@@ -747,6 +826,9 @@ class TaskDef(
 
   /** The Dag run this task starts, for a task declared from a [TriggerDagRun]; null otherwise. */
   internal var trigger: TriggerDagRun? = null
+
+  /** The operator this task runs and its arguments, for a task declared from an [OperatorTask]; null otherwise. */
+  internal var operatorTask: OperatorTaskImpl<*>? = null
 
   /** What a mapped task is given for each parameter; null for a task that is not mapped. */
   internal var mapped: MappedSpec? = null
@@ -824,6 +906,13 @@ class TaskDef(
       trigger: TriggerDagRun,
     ): TaskDef = TaskDef(id, trigger).also { it.isSetup = true }
 
+    /** Creates a setup task that runs an operator, as [DagDef.setup] does for a Dag. */
+    @JvmStatic
+    fun setup(
+      id: String,
+      operatorTask: OperatorTask<*>,
+    ): TaskDef = TaskDef(id, operatorTask).also { it.isSetup = true }
+
     /**
      * Creates a teardown task, as [DagDef.teardown] does for a Dag.
      *
@@ -841,6 +930,13 @@ class TaskDef(
       id: String,
       trigger: TriggerDagRun,
     ): TaskDef = TaskDef(id, trigger).also { it.isTeardown = true }
+
+    /** Creates a teardown task that runs an operator, as [DagDef.teardown] does for a Dag. */
+    @JvmStatic
+    fun teardown(
+      id: String,
+      operatorTask: OperatorTask<*>,
+    ): TaskDef = TaskDef(id, operatorTask).also { it.isTeardown = true }
   }
 
   /** Records that this task runs after [upstreams], backing [Deps.Flow.before] and [Deps.Flow.after]. */

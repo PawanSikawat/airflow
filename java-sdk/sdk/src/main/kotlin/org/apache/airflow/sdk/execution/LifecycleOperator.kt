@@ -1,0 +1,193 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.airflow.sdk.execution
+
+import org.apache.airflow.sdk.Client
+import org.apache.airflow.sdk.Context
+import org.apache.airflow.sdk.Task
+import org.apache.airflow.sdk.TaskDef
+import org.apache.airflow.sdk.execution.comm.StartupDetails
+import org.apache.airflow.sdk.internal.OperatorSpec
+import org.apache.airflow.sdk.internal.ParamField
+import org.apache.airflow.sdk.internal.ValueTask
+import org.apache.airflow.sdk.internal.decodeParam
+import org.apache.airflow.sdk.provider.Operator
+
+/**
+ * What the runner drives for one task run, whatever the task is: a [Task] of any kind, or an [Operator]. The runner
+ * takes the same steps for every one, and a step an operator has no hook for does nothing.
+ */
+internal interface LifecycleOperator {
+  /** Reads what the run needs before it starts: the arguments of a mapped instance, or the fields of an operator. */
+  fun construct(
+    request: StartupDetails,
+    taskDef: TaskDef,
+    context: Context,
+    client: Client,
+  )
+
+  val hasPreExecute: Boolean
+
+  fun preExecute(
+    context: Context,
+    client: Client,
+  )
+
+  fun execute(
+    context: Context,
+    client: Client,
+  ): Any?
+
+  val hasPostExecute: Boolean
+
+  fun postExecute(
+    context: Context,
+    client: Client,
+    result: Any?,
+  )
+
+  /** Whether [execute]'s result is the task's `return_value`. */
+  val returnsValue: Boolean
+}
+
+/**
+ * Runs a [Task] as the runner's one kind of operator: the task's `execute`, or for a generated [ValueTask] its `call`,
+ * which also gives the task's result. A task has no hooks.
+ */
+internal class TaskOperator(
+  private val task: Task,
+) : LifecycleOperator {
+  /** A `void` method and a hand-written [Task] have no result, and a `null` result is one. */
+  override val returnsValue: Boolean get() = task is ValueTask && task.returnsValue()
+  override val hasPreExecute: Boolean get() = false
+  override val hasPostExecute: Boolean get() = false
+
+  override fun construct(
+    request: StartupDetails,
+    taskDef: TaskDef,
+    context: Context,
+    client: Client,
+  ) = resolveMappedArgs(taskDef, request, client)
+
+  override fun preExecute(
+    context: Context,
+    client: Client,
+  ) = Unit
+
+  override fun execute(
+    context: Context,
+    client: Client,
+  ): Any? =
+    if (task is ValueTask) {
+      task.call(context, client)
+    } else {
+      task.execute(context, client)
+      null
+    }
+
+  override fun postExecute(
+    context: Context,
+    client: Client,
+    result: Any?,
+  ) = Unit
+}
+
+/** The operator of a run, which declares a shape the Dag does not match, so a retry would fail the same way. */
+internal class OperatorShapeException(
+  message: String,
+) : NonRetryableException(message)
+
+/** Runs an [Operator]: its `@Airflow.Param` fields are set from the arguments the Dag recorded, then its methods are called. */
+@Suppress("UNCHECKED_CAST")
+internal class OperatorRun(
+  operator: Any,
+  private val spec: OperatorSpec,
+) : LifecycleOperator {
+  private val operator = operator as Operator<Any?>
+
+  override val returnsValue: Boolean get() = spec.returnsValue
+  override val hasPreExecute: Boolean get() = spec.hasPreExecute
+  override val hasPostExecute: Boolean get() = spec.hasPostExecute
+
+  override fun construct(
+    request: StartupDetails,
+    taskDef: TaskDef,
+    context: Context,
+    client: Client,
+  ) {
+    spec.mistypedHooks.forEach { signature ->
+      TaskRunner.logger.warning(
+        "Operator ${spec.operatorClass.name} has a method $signature, which does not override the optional method of " +
+          "Operator with that name, so the runner does not call it",
+        mapOf("ti" to request.ti),
+      )
+    }
+    val provider =
+      request.tiContext?.providerOperator as? Map<*, *>
+        ?: throw OperatorShapeException(
+          "the run context has no provider_operator; this operator needs an Airflow with Execution API 2027-02-28 or later",
+        )
+    val bindings = decodeArgBindings(provider["kwargs"])
+    bindings.firstOrNull { spec.paramByPythonName(it.name) == null }?.let { unknown ->
+      throw OperatorShapeException(
+        "the call passed '${unknown.name}', which operator ${spec.operatorClass.simpleName} does not take; it takes " +
+          spec.params.joinToString { "'${it.pythonName}'" },
+      )
+    }
+    val byName = bindings.associateBy { it.name }
+    for (param in spec.params) {
+      val binding = byName[param.pythonName]
+      if (binding == null) {
+        if (param.required) {
+          throw OperatorShapeException("required argument '${param.pythonName}' (${param.label}) was not passed to this task")
+        }
+        continue
+      }
+      set(param, client.resolveBinding(binding))
+    }
+  }
+
+  private fun set(
+    param: ParamField,
+    value: Any?,
+  ) {
+    try {
+      param.javaField.set(operator, decodeParam(param, value))
+    } catch (e: IllegalArgumentException) {
+      throw IllegalArgumentException("argument '${param.pythonName}' (${param.label}): ${e.message}", e)
+    }
+  }
+
+  override fun preExecute(
+    context: Context,
+    client: Client,
+  ) = operator.preExecute(context, client)
+
+  override fun execute(
+    context: Context,
+    client: Client,
+  ): Any? = operator.execute(context, client)
+
+  override fun postExecute(
+    context: Context,
+    client: Client,
+    result: Any?,
+  ) = operator.postExecute(context, client, result)
+}

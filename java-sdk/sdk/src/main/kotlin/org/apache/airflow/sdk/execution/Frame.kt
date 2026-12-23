@@ -49,6 +49,11 @@ import org.msgpack.core.MessageUnpacker
 import org.msgpack.core.buffer.ArrayBufferInput
 import org.msgpack.core.buffer.MessageBuffer
 import org.msgpack.core.buffer.MessageBufferInput
+import java.nio.ByteBuffer
+import java.time.temporal.TemporalAccessor
+import java.time.temporal.TemporalAmount
+import java.util.Calendar
+import java.util.Date
 
 data class RawFrame(
   val id: Int,
@@ -69,6 +74,8 @@ private val REQUIRED_NULLABLE_REQUESTS =
 private abstract class KeepNullFields
 
 object Frame {
+  /** The deepest nesting of an operator argument: Jackson refuses to write JSON nested deeper. */
+  private const val MAX_ARGUMENT_DEPTH = 1000
   internal const val MAX_FRAME_LENGTH = 0xFFFF_FFFFL
 
   private val mapper =
@@ -114,6 +121,66 @@ object Frame {
     value?.let {
       mapper.treeToValue(valueMapper.valueToTree<JsonNode>(UserValue(it)).get("value"), Any::class.java)
     }
+
+  /**
+   * [userValueMapper] for the arguments of an operator task, which are written into the serialized Dag: map entries are
+   * ordered by key and a set is written as a sorted list, so the Dag does not change from one JVM to the next, and a
+   * `java.time` or `java.util.Date` value is refused wherever it sits, because JSON has no form for one.
+   */
+  private val operatorValueMapper: ObjectMapper by lazy {
+    userValueMapper.copy().apply {
+      enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+      registerModule(OperatorValueModule())
+    }
+  }
+
+  /**
+   * Converts an argument of an operator task into JSON-shaped data, as [encodeUserValue] does, with the rules of
+   * [operatorValueMapper].
+   *
+   * @throws IllegalArgumentException if [value] is or contains something that cannot be sent: an object with no
+   *   properties, a byte array, a `java.time` value, or a set whose elements have no fixed order.
+   */
+  internal fun encodeOperatorValue(value: Any?): Any? {
+    val encoded =
+      try {
+        encodeUserValue(value, operatorValueMapper)
+      } catch (e: IllegalArgumentException) {
+        // Jackson wraps what a serializer throws, with the path to the value, which says less than the text does.
+        val refused = generateSequence<Throwable>(e) { it.cause }.filterIsInstance<OperatorValueRefused>().firstOrNull()
+        throw if (refused == null) e else IllegalArgumentException(refused.message)
+      }
+    checkTree(encoded, 1)
+    return encoded
+  }
+
+  /**
+   * Refuses what [operatorValueMapper] could not see: bytes that a custom serializer wrote, and a structure nested past
+   * Jackson's own limit for writing JSON, which is 1000 levels. Nothing is left to the stack: the walk keeps its own list.
+   */
+  private fun checkTree(
+    root: Any?,
+    depthOfRoot: Int,
+  ) {
+    val pending = ArrayDeque<Pair<Any?, Int>>()
+    pending.addLast(root to depthOfRoot)
+    while (pending.isNotEmpty()) {
+      val (node, depth) = pending.removeLast()
+      when (node) {
+        is ByteArray -> throw IllegalArgumentException(
+          "holds a byte array, which JSON has no form for; pass a String, or a List of numbers",
+        )
+        is Map<*, *> -> {
+          require(depth <= MAX_ARGUMENT_DEPTH) { "is nested more than $MAX_ARGUMENT_DEPTH levels deep, which JSON cannot carry" }
+          node.values.forEach { pending.addLast(it to depth + 1) }
+        }
+        is Collection<*> -> {
+          require(depth <= MAX_ARGUMENT_DEPTH) { "is nested more than $MAX_ARGUMENT_DEPTH levels deep, which JSON cannot carry" }
+          node.forEach { pending.addLast(it to depth + 1) }
+        }
+      }
+    }
+  }
 
   fun encodeRequest(
     id: Int,
@@ -244,4 +311,192 @@ private class EmptyBeanSerializer(
 private fun Discriminator.discriminate(body: Map<*, *>): Class<*>? {
   val name = body["type"] as? String ?: return null
   return types[name] ?: error("Unsupported supervisor message type: $name")
+}
+
+/** [Frame.encodeOperatorValue], reachable from outside the object. */
+internal fun encodeOperatorValue(value: Any?): Any? = Frame.encodeOperatorValue(value)
+
+/** What [OperatorValueModule]'s serializers throw for a value that an operator argument cannot hold. */
+private class OperatorValueRefused(
+  message: String,
+) : RuntimeException(message)
+
+private class OperatorValueModule : SimpleModule(OperatorValueModule::class.java.name) {
+  init {
+    listOf(TemporalAccessor::class.java, TemporalAmount::class.java, Date::class.java, Calendar::class.java).forEach {
+      addSerializer(it, RefuseTemporal)
+    }
+    @Suppress("UNCHECKED_CAST")
+    addSerializer(Set::class.java as Class<Set<*>>, SortedSetSerializer)
+    addSerializer(ByteArray::class.java, RefuseBytes)
+    addSerializer(ByteBuffer::class.java, RefuseBytes)
+    for (type in listOf(java.lang.Double::class.java, java.lang.Double.TYPE)) addSerializer(type, FiniteNumbers)
+    for (type in listOf(java.lang.Float::class.java, java.lang.Float.TYPE)) addSerializer(type, FiniteNumbers)
+    // A key is a string, as Python requires of a dict that becomes JSON. Jackson would write the text of any other key, so
+    // the types it writes by their text are refused: a time keeps the text of a time, the rest say they are not strings.
+    // (A key serializer for Object would also catch every String, because Jackson picks it for a map declared with Object keys.)
+    listOf(TemporalAccessor::class.java, TemporalAmount::class.java, Date::class.java, Calendar::class.java).forEach {
+      addKeySerializer(it, RefuseKey)
+    }
+    listOf(
+      Number::class.java,
+      java.lang.Boolean::class.java,
+      Character::class.java,
+      Enum::class.java,
+      java.util.UUID::class.java,
+      Class::class.java,
+      java.util.Locale::class.java,
+      java.util.Currency::class.java,
+      java.net.URI::class.java,
+      java.net.URL::class.java,
+      java.io.File::class.java,
+      java.nio.file.Path::class.java,
+    ).forEach { addKeySerializer(it, RefuseKey) }
+  }
+}
+
+/**
+ * Refuses a date, a time or a duration. Python's `_to_json` refuses a datetime inside a list or a dict, and an argument
+ * that is one as a whole is converted before this serializer is asked: only a field declared as `Duration`, `Instant` or
+ * `OffsetDateTime` is.
+ */
+private object RefuseTemporal : StdSerializer<Any>(Any::class.java) {
+  private fun readResolve(): Any = RefuseTemporal
+
+  override fun serialize(
+    value: Any,
+    gen: JsonGenerator,
+    provider: SerializerProvider,
+  ) = throw OperatorValueRefused(
+    "holds a ${value.javaClass.name}, which JSON has no form for; an argument is converted only when its field is " +
+      "declared as java.time.Duration, java.time.Instant or java.time.OffsetDateTime, so pass a string or a number " +
+      "here, or declare the field with one of those types",
+  )
+
+  override fun serializeWithType(
+    value: Any,
+    gen: JsonGenerator,
+    provider: SerializerProvider,
+    typeSer: TypeSerializer,
+  ) = serialize(value, gen, provider)
+}
+
+/**
+ * Writes a set as a list in the order Python's `sorted(items, key=repr)` gives, which is what Airflow's own serializer
+ * does for a set argument: by the text of each element's Python `repr`, so `[10, 2, 9]` sorts as written. A `Set.of` or a
+ * `HashSet` would otherwise write a different Dag on each JVM.
+ */
+private object SortedSetSerializer : StdSerializer<Set<*>>(Set::class.java as Class<Set<*>>) {
+  private fun readResolve(): Any = SortedSetSerializer
+
+  override fun serialize(
+    value: Set<*>,
+    gen: JsonGenerator,
+    provider: SerializerProvider,
+  ) {
+    val mapper = gen.codec as ObjectMapper
+    val sorted = value.map { mapper.valueToTree<JsonNode>(it) }.sortedWith { a, b -> compareCodePoints(pythonRepr(a), pythonRepr(b)) }
+    gen.writeStartArray()
+    sorted.forEach { gen.writeTree(it) }
+    gen.writeEndArray()
+  }
+
+  private fun compareCodePoints(
+    a: String,
+    b: String,
+  ): Int {
+    val left = a.codePoints().toArray()
+    val right = b.codePoints().toArray()
+    for (i in 0 until minOf(left.size, right.size)) if (left[i] != right[i]) return left[i].compareTo(right[i])
+    return left.size.compareTo(right.size)
+  }
+}
+
+/** The text of Python's `repr` of what [node] becomes there: `None`, `True`, `1.5`, `'text'`, `[1, 2]` and `{'k': 1}`. */
+internal fun pythonRepr(node: JsonNode): String =
+  when {
+    node.isNull -> "None"
+    node.isBoolean -> if (node.booleanValue()) "True" else "False"
+    node.isIntegralNumber -> node.bigIntegerValue().toString()
+    node.isNumber -> pythonFloat(node.doubleValue())
+    node.isTextual -> pythonString(node.textValue())
+    node.isArray -> node.elements().asSequence().joinToString(", ", "[", "]") { pythonRepr(it) }
+    else -> node.fields().asSequence().joinToString(", ", "{", "}") { (key, item) -> "${pythonString(key)}: ${pythonRepr(item)}" }
+  }
+
+/** Python's `repr(float)`: the shortest text that reads back, in positional form from 1e-4 up to 1e16 and in scientific form beyond. */
+private fun pythonFloat(value: Double): String {
+  val exact = java.math.BigDecimal(java.lang.Double.toString(value)).stripTrailingZeros()
+  if (exact.signum() == 0) return if (1.0 / value < 0) "-0.0" else "0.0"
+  val exponent = exact.precision() - exact.scale() - 1
+  val digits = exact.unscaledValue().abs().toString()
+  val sign = if (value < 0) "-" else ""
+  return if (exponent < -4 || exponent >= 16) {
+    val mantissa = if (digits.length == 1) digits else digits[0] + "." + digits.substring(1)
+    "$sign${mantissa}e${if (exponent < 0) "-" else "+"}${Math.abs(exponent).toString().padStart(2, '0')}"
+  } else {
+    val plain = exact.abs().toPlainString()
+    sign + (if ('.' in plain) plain else "$plain.0")
+  }
+}
+
+/** Python's `repr(str)`: single quotes unless the text holds a single quote and no double quote, with the usual escapes. */
+private fun pythonString(text: String): String {
+  val quote = if ('\'' in text && '"' !in text) '"' else '\''
+  val out = StringBuilder().append(quote)
+  var i = 0
+  while (i < text.length) {
+    val point = text.codePointAt(i)
+    i += Character.charCount(point)
+    when {
+      point == quote.code || point == '\\'.code -> out.append('\\').appendCodePoint(point)
+      point == '\n'.code -> out.append("\\n")
+      point == '\r'.code -> out.append("\\r")
+      point == '\t'.code -> out.append("\\t")
+      point < 0x20 || point == 0x7f -> out.append(String.format("\\x%02x", point))
+      else -> out.appendCodePoint(point)
+    }
+  }
+  return out.append(quote).toString()
+}
+
+/** Refuses NaN and the infinities, which JSON cannot carry; Jackson would write them as text. */
+private object FiniteNumbers : StdSerializer<Number>(Number::class.java) {
+  private fun readResolve(): Any = FiniteNumbers
+
+  override fun serialize(
+    value: Number,
+    gen: JsonGenerator,
+    provider: SerializerProvider,
+  ) {
+    val double = value.toDouble()
+    if (!double.isFinite()) throw OperatorValueRefused("is $value, which JSON cannot carry; pass it as a string")
+    if (value is Float) gen.writeNumber(value.toFloat()) else gen.writeNumber(double)
+  }
+}
+
+/** Refuses a map key that is not a string: Python refuses one, and a time gets the text it gets as a value. */
+private object RefuseKey : StdSerializer<Any>(Any::class.java) {
+  private fun readResolve(): Any = RefuseKey
+
+  override fun serialize(
+    value: Any,
+    gen: JsonGenerator,
+    provider: SerializerProvider,
+  ): Unit =
+    when (value) {
+      is TemporalAccessor, is TemporalAmount, is Date, is Calendar -> RefuseTemporal.serialize(value, gen, provider)
+      else -> throw OperatorValueRefused("has a key of ${value.javaClass.name}, which is not a string; JSON keys are strings")
+    }
+}
+
+/** Refuses a byte array, which Jackson would write as base64 text, so a Python operator would receive a `str`. */
+private object RefuseBytes : StdSerializer<Any>(Any::class.java) {
+  private fun readResolve(): Any = RefuseBytes
+
+  override fun serialize(
+    value: Any,
+    gen: JsonGenerator,
+    provider: SerializerProvider,
+  ) = throw OperatorValueRefused("holds a byte array or buffer, which JSON has no form for; pass a String, or a List of numbers")
 }

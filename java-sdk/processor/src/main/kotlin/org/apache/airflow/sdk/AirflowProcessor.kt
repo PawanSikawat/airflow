@@ -35,6 +35,8 @@ import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
 import org.apache.airflow.sdk.internal.GROUP_ID
 import org.apache.airflow.sdk.internal.Loops
+import org.apache.airflow.sdk.internal.OperatorBuilder
+import org.apache.airflow.sdk.internal.OperatorNames
 import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TaskArgs
@@ -43,6 +45,8 @@ import org.apache.airflow.sdk.internal.ValueTask
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
 import org.apache.airflow.sdk.internal.foldArgName
 import org.apache.airflow.sdk.internal.registrarName
+import org.apache.airflow.sdk.provider.Operator
+import org.apache.airflow.sdk.provider.ProviderOperator
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.format.DateTimeParseException
@@ -50,7 +54,6 @@ import javax.annotation.processing.AbstractProcessor
 import javax.annotation.processing.ProcessingEnvironment
 import javax.annotation.processing.RoundEnvironment
 import javax.annotation.processing.SupportedAnnotationTypes
-import javax.annotation.processing.SupportedSourceVersion
 import javax.lang.model.SourceVersion
 import javax.lang.model.element.AnnotationMirror
 import javax.lang.model.element.AnnotationValue
@@ -58,6 +61,7 @@ import javax.lang.model.element.Element
 import javax.lang.model.element.ElementKind
 import javax.lang.model.element.ExecutableElement
 import javax.lang.model.element.Modifier
+import javax.lang.model.element.NestingKind
 import javax.lang.model.element.TypeElement
 import javax.lang.model.element.VariableElement
 import javax.lang.model.type.DeclaredType
@@ -117,9 +121,13 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.TaskHandler",
   "org.apache.airflow.sdk.Airflow.Deps",
   "org.apache.airflow.sdk.Airflow.OnKill",
+  "org.apache.airflow.sdk.Airflow.Param",
+  "org.apache.airflow.sdk.provider.ProviderOperator",
 )
-@SupportedSourceVersion(SourceVersion.RELEASE_11)
 class AirflowProcessor : AbstractProcessor() {
+  // The source level the compiler runs at: a fixed RELEASE_11 makes javac warn under --release 17 and 21, which -Werror fails.
+  override fun getSupportedSourceVersion(): SourceVersion = SourceVersion.latestSupported()
+
   override fun process(
     annotations: Set<TypeElement>,
     roundEnv: RoundEnvironment,
@@ -189,6 +197,21 @@ class AirflowProcessor : AbstractProcessor() {
     roundEnv.getElementsAnnotatedWith(Airflow.OnKill::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
       runCatching { checkKillHook(el) }.onFailure { e ->
         processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
+      }
+    }
+    val bindingNames = mutableSetOf<String>()
+    roundEnv.getElementsAnnotatedWith(ProviderOperator::class.java).forEach { el ->
+      with(processingEnv) {
+        runCatching {
+          require(el is TypeElement && el.kind == ElementKind.CLASS) { "@ProviderOperator must annotate a class" }
+          val binding = buildOperatorBinding(el)
+          val packageName = elementUtils.getPackageOf(el).qualifiedName.toString()
+          require(bindingNames.add("$packageName.${binding.name}")) {
+            "@ProviderOperator name '${binding.name}' is used by two classes in package $packageName, so the processor " +
+              "would generate the binding twice; rename one"
+          }
+          JavaFile.builder(packageName, binding).build().writeTo(filer)
+        }.onFailure { e -> messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el) }
       }
     }
     roundEnv
@@ -290,6 +313,300 @@ class AirflowProcessor : AbstractProcessor() {
     return registrar.addMethod(registerInto.build()).build()
   }
 
+  /**
+   * Generates the binding of a `@ProviderOperator` class: a final class named by the annotation with a `builder()` that
+   * has one method for each `@Airflow.Param` field, and a `build()` that returns the `OperatorTask`. What the generated file
+   * could not compile is refused here, on the author's class or field.
+   */
+  private fun buildOperatorBinding(el: TypeElement): TypeSpec {
+    val annotation = el.getAnnotation(ProviderOperator::class.java)
+    val simpleName = el.simpleName.toString()
+    require(Modifier.PUBLIC in el.modifiers && Modifier.ABSTRACT !in el.modifiers) {
+      "@ProviderOperator class $simpleName must be public and concrete"
+    }
+    require(el.nestingKind == NestingKind.TOP_LEVEL || Modifier.STATIC in el.modifiers) {
+      "@ProviderOperator class $simpleName must be public and concrete, and a nested class must be static"
+    }
+    val constructors = el.enclosedElements.filterIsInstance<ExecutableElement>().filter { it.kind == ElementKind.CONSTRUCTOR }
+    require(constructors.isEmpty() || constructors.any { Modifier.PUBLIC in it.modifiers && it.parameters.isEmpty() }) {
+      "@ProviderOperator class $simpleName needs a public no-argument constructor"
+    }
+    val result =
+      with(processingEnv) { operatorResultType(el.asType()) }
+        ?: throw IllegalArgumentException("@ProviderOperator class $simpleName must implement org.apache.airflow.sdk.provider.Operator")
+    require(result.kind != TypeKind.TYPEVAR && result.kind != TypeKind.WILDCARD) {
+      "@ProviderOperator class $simpleName leaves the result type of Operator open as $result; name a concrete type"
+    }
+    val name = annotation.name
+    require(module(annotation.module)) { "@ProviderOperator on $simpleName needs a non-blank module" }
+    require(name.isNotBlank()) { "@ProviderOperator on $simpleName needs a non-blank name" }
+    require(OperatorNames.PYTHON_IDENTIFIER.matches(name)) {
+      "@ProviderOperator name '$name' on $simpleName must be a Python class name: ASCII letters, digits and underscores, " +
+        "not starting with a digit"
+    }
+    require(annotation.module.split('.').all { OperatorNames.PYTHON_IDENTIFIER.matches(it) }) {
+      "@ProviderOperator module '${annotation.module}' on $simpleName must be a dotted Python module path of ASCII identifiers"
+    }
+    require(!SourceVersion.isKeyword(name)) {
+      "@ProviderOperator name '$name' on $simpleName is a Java keyword, so the binding cannot be named so"
+    }
+    require(name != simpleName) {
+      "@ProviderOperator name '$name' is also the class's simple name, so the processor cannot generate the binding; " +
+        "rename the class, for example to '${name}Impl'"
+    }
+    val packageName =
+      processingEnv.elementUtils
+        .getPackageOf(el)
+        .qualifiedName
+        .toString()
+    // The binding sits in the package of the class, so it hides every type of that name that the class names without
+    // a package: java.lang's, an imported one, and the generated builder's own.
+    require(name != "Builder" && processingEnv.elementUtils.getTypeElement("java.lang.$name") == null && name !in typeNamesUsedBy(el)) {
+      "@ProviderOperator name '$name' is also the name of a type that $simpleName or the generated binding uses, which " +
+        "the binding would hide in package $packageName; pick another name"
+    }
+    require(name !in identifiersOf(el)) {
+      "@ProviderOperator name '$name' is also an identifier in the source of $simpleName, which the binding would hide in " +
+        "package $packageName; pick another name"
+    }
+    val existing = processingEnv.elementUtils.getTypeElement(if (packageName.isEmpty()) name else "$packageName.$name")
+    require(existing == null) {
+      "@ProviderOperator name '$name' is already a class in package $packageName, so the binding cannot be generated; rename one"
+    }
+
+    val fields = parameterFields(el)
+    val pythonNames = mutableMapOf<String, VariableElement>()
+    for (field in fields) {
+      require(Modifier.PUBLIC in field.modifiers && Modifier.STATIC !in field.modifiers && Modifier.FINAL !in field.modifiers) {
+        "@Param field '${field.simpleName}' of ${(field.enclosingElement as TypeElement).simpleName} must be public, non-static and non-final"
+      }
+      require(field.simpleName.toString() !in FINAL_OBJECT_METHODS) {
+        "@Param field '${field.simpleName}' of $simpleName has the name of a method of Object that the generated builder cannot declare; rename it"
+      }
+      val declared = field.getAnnotation(Airflow.Param::class.java).name
+      val python = declared.ifEmpty { OperatorNames.snakeCase(field.simpleName.toString()) }
+      require(OperatorNames.PYTHON_IDENTIFIER.matches(python)) {
+        "@Param field '${field.simpleName}' of $simpleName has the Python name '$python', which is not a Python identifier"
+      }
+      pythonNames.put(python, field)?.let { first ->
+        throw IllegalArgumentException(
+          "@Param fields '${first.simpleName}' and '${field.simpleName}' of $simpleName both take the Python name '$python'",
+        )
+      }
+    }
+    val bindingName = ClassName.get(packageName, name)
+    val resultName = TypeName.get(result).boxIfPossible()
+    val taskType = ParameterizedTypeName.get(OPERATOR_TASK_TYPE, resultName)
+    val builderType = bindingName.nestedClass("Builder")
+    val delegateType = ParameterizedTypeName.get(ClassName.get(OperatorBuilder::class.java), resultName)
+    val builder =
+      TypeSpec
+        .classBuilder("Builder")
+        .addModifiers(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+        .addField(
+          com.squareup.javapoet.FieldSpec
+            .builder(delegateType, "delegate", Modifier.PRIVATE, Modifier.FINAL)
+            .initializer($$"$T.of($T.class, $S)", ClassName.get(OperatorBuilder::class.java), ClassName.get(el), name)
+            .build(),
+        )
+    for (field in fields) {
+      val fieldName = field.simpleName.toString()
+      val type = TypeName.get(processingEnv.typeUtils.asMemberOf(el.asType() as DeclaredType, field))
+      val memberType = processingEnv.typeUtils.asMemberOf(el.asType() as DeclaredType, field)
+      require(!containsTypeVariable(memberType)) {
+        "@Param field '$fieldName' of $simpleName has a type with a type variable, so the generated builder cannot name it"
+      }
+      inaccessibleType(memberType, packageName)?.let { hidden ->
+        throw IllegalArgumentException(
+          "@Param field '$fieldName' of $simpleName has the type $hidden, which the generated binding in package " +
+            "$packageName cannot name; make the type public, or use another type",
+        )
+      }
+      require(
+        !field.getAnnotation(Airflow.Param::class.java).templated ||
+          !(memberType is DeclaredType && (memberType.asElement() as TypeElement).qualifiedName.contentEquals(ARG_TYPE.canonicalName())),
+      ) {
+        "@Param field '$fieldName' of $simpleName is templated and has the type Arg, so its builder methods would clash; " +
+          "name the type of the value it holds"
+      }
+      builder.addMethod(
+        MethodSpec
+          .methodBuilder(fieldName)
+          .addModifiers(Modifier.PUBLIC)
+          .returns(builderType)
+          .addParameter(type, "value")
+          .addStatement($$"delegate.literal($S, value)", fieldName)
+          .addStatement("return this")
+          .build(),
+      )
+      if (field.getAnnotation(Airflow.Param::class.java).templated) {
+        builder.addMethod(
+          MethodSpec
+            .methodBuilder(fieldName)
+            .addModifiers(Modifier.PUBLIC)
+            .returns(builderType)
+            .addParameter(ParameterizedTypeName.get(ARG_TYPE, WildcardTypeName.subtypeOf(type.boxIfPossible())), "value")
+            .addStatement($$"delegate.resultOf($S, value)", fieldName)
+            .addStatement("return this")
+            .build(),
+        )
+      }
+    }
+    builder.addMethod(
+      MethodSpec
+        .methodBuilder("build")
+        .addModifiers(Modifier.PUBLIC)
+        .returns(taskType)
+        .addStatement("return delegate.build()")
+        .build(),
+    )
+    return TypeSpec
+      .classBuilder(name)
+      .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
+      // The operator class or the type of a field can be deprecated, and -Werror fails the build on a warning in this file.
+      .addAnnotation(
+        com.squareup.javapoet.AnnotationSpec
+          .builder(SuppressWarnings::class.java)
+          .addMember("value", $$"$S", "deprecation")
+          .build(),
+      ).addJavadoc("The binding of {@link \$T}: sets its arguments and builds the task that runs it.\n", ClassName.get(el))
+      .addField(
+        com.squareup.javapoet.FieldSpec
+          .builder(String::class.java, "MODULE", Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+          .initializer($$"$S", annotation.module)
+          .build(),
+      ).addField(
+        com.squareup.javapoet.FieldSpec
+          .builder(String::class.java, "DESCRIPTION", Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+          .initializer($$"$S", annotation.description)
+          .build(),
+      ).addField(
+        com.squareup.javapoet.FieldSpec
+          .builder(TypeName.BOOLEAN, "CAN_SKIP_DOWNSTREAM", Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+          .initializer($$"$L", annotation.canSkipDownstream)
+          .build(),
+      ).addMethod(MethodSpec.constructorBuilder().addModifiers(Modifier.PRIVATE).build())
+      .addMethod(
+        MethodSpec
+          .methodBuilder("builder")
+          .addModifiers(Modifier.PUBLIC, Modifier.STATIC)
+          .returns(builderType)
+          .addStatement($$"return new $T()", builderType)
+          .build(),
+      ).addType(builder.build())
+      .build()
+  }
+
+  private fun module(text: String) = text.isNotBlank()
+
+  /**
+   * Every identifier in the source of the class [el], which names a type or anything else the class's code reads. The binding sits in
+   * the package of the class, so a type it hides would change what such a name means. Empty when the compiler gives no source,
+   * where only the types of the signatures are checked.
+   */
+  private fun identifiersOf(el: TypeElement): Set<String> =
+    try {
+      val trees =
+        com.sun.source.util.Trees
+          .instance(processingEnv)
+      val path = trees.getPath(el)
+      val names = mutableSetOf<String>()
+      object : com.sun.source.util.TreePathScanner<Unit, Unit>() {
+        override fun visitIdentifier(
+          node: com.sun.source.tree.IdentifierTree,
+          p: Unit,
+        ) {
+          names += node.name.toString()
+        }
+      }.scan(path, Unit)
+      names
+    } catch (e: IllegalArgumentException) {
+      emptySet()
+    } catch (e: NullPointerException) {
+      emptySet()
+    }
+
+  /** The first type in [type], or among its type arguments, that code in [packageName] cannot name, or null. */
+  private fun inaccessibleType(
+    type: TypeMirror,
+    packageName: String,
+  ): String? =
+    when (type) {
+      is DeclaredType -> {
+        val element = type.asElement() as TypeElement
+        val samePackage =
+          processingEnv.elementUtils
+            .getPackageOf(element)
+            .qualifiedName
+            .contentEquals(packageName)
+        val hidden =
+          Modifier.PRIVATE in element.modifiers ||
+            (Modifier.PUBLIC !in element.modifiers && !samePackage) ||
+            (element.enclosingElement as? TypeElement)?.let { Modifier.PRIVATE in it.modifiers } == true
+        if (hidden) element.qualifiedName.toString() else type.typeArguments.firstNotNullOfOrNull { inaccessibleType(it, packageName) }
+      }
+      is javax.lang.model.type.ArrayType -> inaccessibleType(type.componentType, packageName)
+      is WildcardType -> listOfNotNull(type.extendsBound, type.superBound).firstNotNullOfOrNull { inaccessibleType(it, packageName) }
+      else -> null
+    }
+
+  /** The simple names of the types in the signatures of [el]: its supertypes, its fields, and the parameters and results of its methods. */
+  private fun typeNamesUsedBy(el: TypeElement): Set<String> {
+    val names = mutableSetOf<String>()
+
+    fun collect(type: TypeMirror) {
+      when (type) {
+        is DeclaredType -> {
+          names += type.asElement().simpleName.toString()
+          type.typeArguments.forEach { collect(it) }
+        }
+        is javax.lang.model.type.ArrayType -> collect(type.componentType)
+        is WildcardType -> listOfNotNull(type.extendsBound, type.superBound).forEach { collect(it) }
+        else -> Unit
+      }
+    }
+    generateSequence(el) { (it.superclass as? DeclaredType)?.asElement() as? TypeElement }.forEach { cls ->
+      collect(cls.asType())
+      cls.interfaces.forEach { collect(it) }
+      collect(cls.superclass)
+      cls.enclosedElements.forEach { member ->
+        when (member) {
+          is VariableElement -> collect(member.asType())
+          is ExecutableElement -> {
+            collect(member.returnType)
+            member.parameters.forEach { collect(it.asType()) }
+          }
+        }
+      }
+    }
+    return names
+  }
+
+  /** The `@Airflow.Param` fields of [el] and its superclasses, the superclasses' first, as the runtime lists them. */
+  private fun parameterFields(el: TypeElement): List<VariableElement> {
+    val chain = generateSequence(el) { (it.superclass as? DeclaredType)?.asElement() as? TypeElement }.toList().reversed()
+    return chain.flatMap { cls ->
+      cls.enclosedElements.filterIsInstance<VariableElement>().filter { it.getAnnotation(Airflow.Param::class.java) != null }
+    }
+  }
+
+  /** The `R` that [type] gives `Operator<R>`, as javac sees it from [type], or null when it is not an `Operator`. */
+  private fun ProcessingEnvironment.operatorResultType(type: TypeMirror): TypeMirror? {
+    if (type is DeclaredType && (type.asElement() as TypeElement).qualifiedName.contentEquals(OPERATOR_TYPE.canonicalName())) {
+      return type.typeArguments.singleOrNull()
+    }
+    return typeUtils.directSupertypes(type).firstNotNullOfOrNull { operatorResultType(it) }
+  }
+
+  private fun containsTypeVariable(type: TypeMirror): Boolean =
+    when (type) {
+      is javax.lang.model.type.TypeVariable -> true
+      is DeclaredType -> type.typeArguments.any { containsTypeVariable(it) }
+      is javax.lang.model.type.ArrayType -> containsTypeVariable(type.componentType)
+      is WildcardType -> listOfNotNull(type.extendsBound, type.superBound).any { containsTypeVariable(it) }
+      else -> false
+    }
+
   private fun dagAnnotation(el: TypeElement): Airflow.Dag = el.getAnnotation(Airflow.Dag::class.java)!!
 
   private fun buildBuilder(
@@ -350,7 +667,7 @@ class AirflowProcessor : AbstractProcessor() {
     }
     builderClass.addMethod(buildMethod.build())
 
-    declarations.filterNot { it.kind == TaskKind.TRIGGER }.forEach { builderClass.addType(buildTask(it)) }
+    declarations.filterNot { it.kind.runsAtBuild }.forEach { builderClass.addType(buildTask(it)) }
     return builderClass.build()
   }
 
@@ -480,6 +797,7 @@ class AirflowProcessor : AbstractProcessor() {
           when {
             decl.kind.refType != null -> decl.kind.refType
             decl.mapped -> ParameterizedTypeName.get(MAPPED_TASK_REF_TYPE, returned)
+            decl.kind == TaskKind.OPERATOR -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, operatorResult(decl.method.returnType))
             decl.kind == TaskKind.TRIGGER || decl.kind == TaskKind.UNTIL -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, VOID_TYPE)
             decl.inLoop -> ParameterizedTypeName.get(LOOP_TASK_REF_TYPE, returned)
             else -> ParameterizedTypeName.get(TASK_HANDLE_TYPE, returned)
@@ -562,7 +880,7 @@ class AirflowProcessor : AbstractProcessor() {
       CodeBlock
         .builder()
         .apply {
-          if (decl.kind == TaskKind.TRIGGER && decl.role != null) {
+          if (decl.kind.runsAtBuild && decl.role != null) {
             add(
               $$"$T.$L($S, new $T().$L())",
               TASK_DEF_TYPE,
@@ -571,7 +889,7 @@ class AirflowProcessor : AbstractProcessor() {
               ClassName.get(decl.owner),
               decl.method.simpleName,
             )
-          } else if (decl.kind == TaskKind.TRIGGER) {
+          } else if (decl.kind.runsAtBuild) {
             add($$"new $T($S, new $T().$L())", TASK_DEF_TYPE, decl.id, ClassName.get(decl.owner), decl.method.simpleName)
           } else if (decl.kind == TaskKind.SETUP || decl.kind == TaskKind.TEARDOWN) {
             add($$"$T.$L($S, $L.class)", TASK_DEF_TYPE, decl.kind.factory, decl.id, classRef)
@@ -626,7 +944,7 @@ class AirflowProcessor : AbstractProcessor() {
     }
     val lookalikes =
       decl.dataParams.filter { with(processingEnv) { !isSequence(it.type) && !it.isTaskInput && sequenceLookalike(it.type) } }
-    if (dagHasMappedTask && decl.kind != TaskKind.TRIGGER && lookalikes.isNotEmpty()) {
+    if (dagHasMappedTask && !decl.kind.runsAtBuild && lookalikes.isNotEmpty()) {
       code =
         CodeBlock.of(
           $$"$T.sequenceLookalikes($L, $L)",
@@ -652,7 +970,7 @@ class AirflowProcessor : AbstractProcessor() {
         )
     }
     // Registration checks a Loop<T> against what the loop's terminal task returns.
-    if (decl.inLoop && decl.kind != TaskKind.TRIGGER) {
+    if (decl.inLoop && !decl.kind.runsAtBuild) {
       val loopParam = decl.method.parameters.firstOrNull { with(processingEnv) { isLoop(it.asType()) } }
       val loopValue =
         loopParam?.let { getLoopValueType(it.asType()) }?.let { CodeBlock.of($$"$T.class", getRawTypeName(it)) } ?: CodeBlock.of("null")
@@ -667,6 +985,11 @@ class AirflowProcessor : AbstractProcessor() {
     }
     return code
   }
+
+  /** The `R` of an `OperatorTask<R>` return type, boxed; `Object` for a raw one. */
+  private fun operatorResult(returned: TypeMirror): TypeName =
+    ((returned as? DeclaredType)?.typeArguments?.singleOrNull()?.takeIf { it.kind != TypeKind.WILDCARD })
+      ?.let { TypeName.get(it).boxIfPossible() } ?: TypeName.OBJECT
 
   /** [type], boxed, or null for `void`, whose task has no result to read. */
   private fun boxResult(type: TypeMirror): TypeMirror? =
@@ -735,7 +1058,14 @@ class AirflowProcessor : AbstractProcessor() {
       val role = declaredKind.takeIf { it == TaskKind.SETUP || it == TaskKind.TEARDOWN }
       val triggers =
         (declaredKind == TaskKind.TASK || role != null) && with(processingEnv) { isType(inner.returnType, TRIGGER_TYPE) }
-      val kind = if (triggers) TaskKind.TRIGGER else declaredKind
+      val operates =
+        (declaredKind == TaskKind.TASK || role != null) && with(processingEnv) { isErasure(inner.returnType, OPERATOR_TASK_TYPE) }
+      val kind =
+        when {
+          triggers -> TaskKind.TRIGGER
+          operates -> TaskKind.OPERATOR
+          else -> declaredKind
+        }
       require(kind != TaskKind.UNTIL || el.getAnnotation(Airflow.Loop::class.java) != null) {
         "@Airflow.Until method '${inner.simpleName}' must be declared directly in an @Airflow.Loop class, whose gate it is"
       }
@@ -759,7 +1089,26 @@ class AirflowProcessor : AbstractProcessor() {
             "is built, where a checked exception cannot be thrown; it must not throw: ${checked.joinToString()}"
         }
       }
-      val mapped = inner.getAnnotation(Airflow.Mapped::class.java) != null && declaredKind == TaskKind.TASK && !triggers
+      if (kind == TaskKind.OPERATOR) {
+        require(inner.parameters.isEmpty()) {
+          "${declaredKind.spelling} method '${inner.simpleName}' returns an OperatorTask, so it runs when the Dag " +
+            "is built rather than when the task runs; it takes no parameters"
+        }
+        val checked = inner.thrownTypes.filterNot { isUnchecked(it) }
+        require(checked.isEmpty()) {
+          "${declaredKind.spelling} method '${inner.simpleName}' returns an OperatorTask, so it runs when the Dag " +
+            "is built, where a checked exception cannot be thrown; it must not throw: ${checked.joinToString()}"
+        }
+        require(inner.getAnnotation(Airflow.Mapped::class.java) == null) {
+          "@Airflow.Mapped method '${inner.simpleName}' returns an OperatorTask, which takes no arguments to expand"
+        }
+        require(inner.typeParameters.isEmpty()) {
+          "${declaredKind.spelling} method '${inner.simpleName}' returns an OperatorTask and is generic, so the generated " +
+            "wiring view cannot name its type variable; return an OperatorTask of a concrete type"
+        }
+      }
+      val mapped =
+        inner.getAnnotation(Airflow.Mapped::class.java) != null && declaredKind == TaskKind.TASK && !triggers && !operates
       if (inner.getAnnotation(Airflow.Mapped::class.java) != null && declaredKind == TaskKind.TASK) {
         require(!triggers) {
           "@Airflow.Mapped method '${inner.simpleName}' returns a TriggerDagRun, which takes no arguments to expand"
@@ -928,7 +1277,7 @@ class AirflowProcessor : AbstractProcessor() {
     }
     val byClassName = mutableMapOf<String, TaskDeclaration>()
     // A task that triggers a Dag run has no generated class to collide with.
-    declarations.filterNot { it.kind == TaskKind.TRIGGER }.forEach { decl ->
+    declarations.filterNot { it.kind.runsAtBuild }.forEach { decl ->
       byClassName.put(decl.className, decl)?.let { first ->
         throw IllegalArgumentException(
           "Task methods '${first.id}' and '${decl.id}' both generate the task class " +
@@ -1089,7 +1438,7 @@ class AirflowProcessor : AbstractProcessor() {
   ) {
     val returns = method.returnType
     when (kind) {
-      TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER -> return
+      TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER, TaskKind.OPERATOR -> return
       TaskKind.CONDITION ->
         require(returns.kind == TypeKind.BOOLEAN || with(processingEnv) { isType(returns, BOXED_BOOLEAN_TYPE) }) {
           "@Airflow.If method '${method.simpleName}' returns $returns, but a condition returns boolean: " +
@@ -1167,6 +1516,10 @@ class AirflowProcessor : AbstractProcessor() {
       "@Airflow.OnKill method '$name' names task '$taskId', which returns a TriggerDagRun; that task has no " +
         "body to stop"
     }
+    require(!declaredAsTask || !with(processingEnv) { isErasure(task.returnType, OPERATOR_TASK_TYPE) }) {
+      "@Airflow.OnKill method '$name' names task '$taskId', which returns an OperatorTask; that task has no onKill " +
+        "hook of its own"
+    }
   }
 
   /** Returns the ID under which [method] declares a task in its own class, or null if [method] does not declare a task. */
@@ -1199,7 +1552,7 @@ class AirflowProcessor : AbstractProcessor() {
         .returns(
           when (decl.kind) {
             TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN -> TypeName.OBJECT
-            TaskKind.TRIGGER -> TypeName.VOID
+            TaskKind.TRIGGER, TaskKind.OPERATOR -> TypeName.VOID
             TaskKind.CONDITION -> TypeName.BOOLEAN
             TaskKind.SWITCH -> TASK_CLASS_TYPE
             TaskKind.UNTIL -> LOOP_DECISION_TYPE
@@ -1516,6 +1869,8 @@ private class DataParam(
   val isTaskInput: Boolean,
 )
 
+private val OPERATOR_TYPE = ClassName.get(Operator::class.java)
+private val FINAL_OBJECT_METHODS = setOf("wait", "notify", "notifyAll", "getClass", "equals")
 private val DAG_DEF_TYPE = ClassName.get(DagDef::class.java)
 private val TASK_DEF_TYPE = ClassName.get(TaskDef::class.java)
 private val BUNDLE_TYPE = ClassName.get(Bundle::class.java)
@@ -1541,6 +1896,7 @@ private val SWITCH_REF_TYPE = ClassName.get(SwitchRef::class.java)
 private val TASK_CLASS_TYPE =
   ParameterizedTypeName.get(ClassName.get(Class::class.java), WildcardTypeName.subtypeOf(TASK_TYPE))
 private val TRIGGER_TYPE = ClassName.get(TriggerDagRun::class.java)
+private val OPERATOR_TASK_TYPE = ClassName.get(OperatorTask::class.java)
 private val VOID_TYPE = ClassName.get("java.lang", "Void")
 private val BOXED_BOOLEAN_TYPE = ClassName.get("java.lang", "Boolean")
 private val DEPS_TYPE = ClassName.get(Deps::class.java)
@@ -1599,14 +1955,18 @@ private enum class TaskKind(
   SETUP("org.apache.airflow.sdk.Airflow.Setup", "@Airflow.Setup", "call", VALUE_TASK_TYPE, null, "setup"),
   TEARDOWN("org.apache.airflow.sdk.Airflow.Teardown", "@Airflow.Teardown", "call", VALUE_TASK_TYPE, null, "teardown"),
   TRIGGER("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "execute", TASK_TYPE, null),
+  OPERATOR("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "execute", TASK_TYPE, null),
   CONDITION("org.apache.airflow.sdk.Airflow.If", "@Airflow.If", "decide", CONDITION_TASK_TYPE, CONDITION_REF_TYPE),
   SWITCH("org.apache.airflow.sdk.Airflow.Switch", "@Airflow.Switch", "choose", SWITCH_TASK_TYPE, SWITCH_REF_TYPE),
   UNTIL("org.apache.airflow.sdk.Airflow.Until", "@Airflow.Until", "check", UNTIL_TASK_TYPE, null),
   ;
 
+  /** Whether the method runs when the Dag is built and hands back what to run, so the processor generates no task class for it. */
+  val runsAtBuild: Boolean get() = this == TRIGGER || this == OPERATOR
+
   companion object {
     /**
-     * The kinds an annotation declares. TRIGGER is left out: it shares
+     * The kinds an annotation declares. TRIGGER and OPERATOR are left out: it shares
      * [TASK]'s annotation and is told apart by the method's return type.
      */
     val declaring = listOf(TASK, SETUP, TEARDOWN, CONDITION, SWITCH, UNTIL)

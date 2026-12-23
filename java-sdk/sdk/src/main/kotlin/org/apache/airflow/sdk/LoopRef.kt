@@ -308,6 +308,15 @@ private fun checkLoopReads(dag: DagDef) {
           "outside the loop; only a task of the same loop can expand over its output"
       }
     }
+    task.operatorTask?.upstreams?.forEach { (name, producerRef) ->
+      // An operator argument takes one value, so it cannot read every iteration of a loop body task, as Python's
+      // operator_kwargs refuses it.
+      val producerLoop = loopOf(producerRef.def)
+      require(producerLoop == null || producerLoop === readerLoop) {
+        "Argument '$name' of task '${task.id}' takes the result of '${producerRef.def.id}', which runs more than once, " +
+          "in Dag '${dag.id}'"
+      }
+    }
     val reads =
       task.mapped?.let { mapped ->
         task.inputNames.zip(mapped.inputs).mapNotNull { (name, input) ->

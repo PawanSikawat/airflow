@@ -933,6 +933,46 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  annotation class Mapped
             |
             |  /**
+            |   * Marks a public field of a [org.apache.airflow.sdk.provider.ProviderOperator] class as one of the operator's
+            |   * arguments, which the generated binding takes through a builder method named after the field:
+            |   *
+            |   * ```java
+            |   * @ProviderOperator(module = "airflow.providers.example", name = "SubmitJobOperator")
+            |   * public class SubmitJob implements Operator<String> {
+            |   *   @Airflow.Param(required = true, templated = true)
+            |   *   public String jobName;
+            |   *
+            |   *   @Airflow.Param
+            |   *   public Duration pollInterval = Duration.ofSeconds(30);
+            |   * }
+            |   * ```
+            |   *
+            |   * A field the Dag leaves out keeps its initializer, as a Python argument keeps its default. The field is
+            |   * public, not static and not final, and a class inherits the `Param` fields of its superclasses.
+            |   *
+            |   * This annotation sits in [Airflow] because the `org.apache.airflow.sdk.Param` class, which holds the
+            |   * defaults of a Dag's parameters, has the same simple name.
+            |   *
+            |   * @param name The argument's name in Python. Empty converts the field's name to snake_case, so `jobName`
+            |   *    is `job_name`.
+            |   * @param required Whether the Dag must pass the argument.
+            |   * @param templated Whether Airflow renders the argument before `preExecute`, as for a Python template
+            |   *    field. Only a templated argument can take the result of another task.
+            |   * @param description What the argument is for. The SDK stores it and does not use it.
+            |   * @param choices The values the argument allows. The SDK stores them and does not check an argument
+            |   *    against them.
+            |   */
+            |  @Target(AnnotationTarget.FIELD)
+            |  @MustBeDocumented
+            |  annotation class Param(
+            |    val name: String = "",
+            |    val required: Boolean = false,
+            |    val templated: Boolean = false,
+            |    val description: String = "",
+            |    val choices: Array<String> = [],
+            |  )
+            |
+            |  /**
             |   * Marks the gate of a [Loop]: the method that runs after each
             |   * iteration and decides whether another follows. It returns a
             |   * `LoopDecision`, or a `boolean` for a decision with no reason, and

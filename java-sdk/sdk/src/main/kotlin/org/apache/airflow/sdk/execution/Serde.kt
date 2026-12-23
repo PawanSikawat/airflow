@@ -31,6 +31,8 @@ import org.apache.airflow.sdk.LoopRef
 import org.apache.airflow.sdk.MappedInput
 import org.apache.airflow.sdk.MappedSpec
 import org.apache.airflow.sdk.MappedTaskRef
+import org.apache.airflow.sdk.OperatorArg
+import org.apache.airflow.sdk.OperatorTaskImpl
 import org.apache.airflow.sdk.SourceNode
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
@@ -42,6 +44,7 @@ import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
+import org.msgpack.core.MessagePack
 import java.nio.file.InvalidPathException
 import java.nio.file.Paths
 import java.time.Duration
@@ -77,8 +80,15 @@ internal fun parseDags(
   val serializedDags = mutableListOf<Map<String, Any?>>()
   val failures = mutableListOf<String>()
   bundle.dags.values.forEach { dag ->
-    runCatching { serializeDag(dag, fileloc, relativeFileloc) }
-      .onSuccess { serializedDags += mapOf("data" to dagDocument(it)) }
+    // The document is packed here as well, because a value the writer cannot pack would otherwise fail the whole result,
+    // and every Dag of the bundle with it.
+    runCatching {
+      serializeDag(dag, fileloc, relativeFileloc).also {
+        MessagePack.newDefaultBufferPacker().use { packer ->
+          packer.packAny(it)
+        }
+      }
+    }.onSuccess { serializedDags += mapOf("data" to dagDocument(it)) }
       .onFailure { failures += "Dag \"${dag.id}\": ${it.message ?: it.javaClass.name}" }
   }
   return linkedMapOf<String, Any?>(
@@ -158,6 +168,8 @@ private fun serializeTask(
   val trigger = def.trigger
   if (trigger != null) {
     writeTriggerDagRun(data, trigger)
+  } else if (def.operatorTask != null) {
+    writeOperator(data, def.operatorTask!!)
   } else {
     // Core finds a loop's gate by this task type, whatever language runs it (ADR-0017 decision 2).
     data["task_type"] = if (def.loopGate != null) LOOP_GATE_TASK_TYPE else JAVA_TASK_TYPE
@@ -224,6 +236,31 @@ private const val JAVA_TASK_TYPE = "JavaOperator"
 private const val JAVA_TASK_MODULE = "airflow.sdk.coordinators.java"
 private const val JAVA_LANGUAGE = "java"
 private const val LOOP_GATE_TASK_TYPE = "LoopGateOperator"
+
+/**
+ * What a task that runs an operator writes: the Python class it stands for, its template fields, and its arguments as the
+ * bindings of ADR-0007 in `_operator_kwargs`, the key Airflow builds `provider_operator` from. There is no
+ * `_arg_bindings`: the runtime reads the same bindings from the run context.
+ */
+private fun writeOperator(
+  data: MutableMap<String, Any?>,
+  operator: OperatorTaskImpl<*>,
+) {
+  data["task_type"] = operator.spec.pythonClassName
+  data["_task_module"] = operator.spec.module
+  data["language"] = JAVA_LANGUAGE
+  data["template_fields"] = operator.spec.templatedParams.map { it.pythonName }
+  data["_operator_kwargs"] =
+    operator.args.map { (name, arg) ->
+      when (arg) {
+        is OperatorArg.Upstream -> linkedMapOf("name" to name, "kind" to "xcom", "task_id" to arg.task.def.id)
+        is OperatorArg.Literal ->
+          linkedMapOf<String, Any?>("name" to name, "kind" to "literal", "value" to arg.value).also {
+            if (arg.schema != null) it["value_schema"] = arg.schema
+          }
+      }
+    }
+}
 
 /** What Python's serializer writes for a `TriggerDagRunOperator`. */
 private const val TRIGGER_TASK_TYPE = "TriggerDagRunOperator"

@@ -188,3 +188,17 @@ internal class TriggerDagRunPlaceholder : Task {
       "A task that triggers a Dag run is run by the SDK, so its placeholder is never executed",
     )
 }
+
+/**
+ * Stands in for the class of a task that runs an operator. The runtime creates the operator class itself and never
+ * instantiates this, so it exists only so that every [TaskDef] names a class.
+ */
+internal class OperatorTaskPlaceholder : Task {
+  override fun execute(
+    context: Context,
+    client: Client,
+  ): Unit =
+    throw IllegalStateException(
+      "A task that runs an operator is run by the SDK, so its placeholder is never executed",
+    )
+}

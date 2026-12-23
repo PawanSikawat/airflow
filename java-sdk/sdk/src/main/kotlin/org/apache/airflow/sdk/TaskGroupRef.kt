@@ -165,6 +165,44 @@ open class TaskGroupRef internal constructor(
   }
 
   /**
+   * Declares a task in this group that runs an operator, as [DagDef.task] does for the Dag.
+   *
+   * @param id Task ID within this group; the task's ID is `<group ID>.<id>`.
+   * @param operatorTask The operator and its arguments.
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if the Dag already has a task or task
+   *    group with the resulting ID.
+   */
+  fun <R> task(
+    id: String,
+    operatorTask: OperatorTask<R>,
+  ): TaskRef<R> {
+    val def = TaskDef(qualify(id), operatorTask)
+    adopt(def)
+    return TaskRef(def)
+  }
+
+  /** Declares a setup task in this group that runs an operator, as [DagDef.setup] does for the Dag. */
+  fun <R> setup(
+    id: String,
+    operatorTask: OperatorTask<R>,
+  ): TaskRef<R> {
+    val def = TaskDef.setup(qualify(id), operatorTask)
+    adopt(def)
+    return TaskRef(def)
+  }
+
+  /** Declares a teardown task in this group that runs an operator, as [DagDef.teardown] does for the Dag. */
+  fun <R> teardown(
+    id: String,
+    operatorTask: OperatorTask<R>,
+  ): TaskRef<R> {
+    val def = TaskDef.teardown(qualify(id), operatorTask)
+    adopt(def)
+    return TaskRef(def)
+  }
+
+  /**
    * Declares a task in this group that starts a run of another Dag, as
    * [DagDef.task] does for the Dag.
    *

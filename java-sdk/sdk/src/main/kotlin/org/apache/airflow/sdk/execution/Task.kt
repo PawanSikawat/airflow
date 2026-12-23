@@ -40,7 +40,7 @@ import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.internal.MappedArgs
-import org.apache.airflow.sdk.internal.ValueTask
+import org.apache.airflow.sdk.internal.OperatorSpec
 import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
 import java.lang.reflect.InvocationTargetException
@@ -173,7 +173,7 @@ internal fun String.hasLoneSurrogate(): Boolean =
  * then read. A task of a Python Dag with a stub handler is mapped in Python, and Airflow resolves its arguments
  * before it starts it, so nothing is sent for it, for a task that is not mapped, or for a task with no map index.
  */
-private fun resolveMappedArgs(
+internal fun resolveMappedArgs(
   taskDef: TaskDef,
   request: StartupDetails,
   client: Client,
@@ -190,31 +190,11 @@ private fun resolveMappedArgs(
 internal object Steps {
   const val RESOLVE = "resolve"
   const val CONSTRUCT = "construct"
+  const val PRE_EXECUTE = "preExecute"
   const val EXECUTE = "execute"
   const val DECIDE = "decide"
+  const val POST_EXECUTE = "postExecute"
   const val PUSH = "push"
-}
-
-/**
- * Runs a [Task] as the runner's one kind of operator: the task's `execute`, or for a generated [ValueTask] its `call`,
- * which also gives the task's result.
- */
-internal class TaskOperator(
-  private val task: Task,
-) {
-  /** Whether the task has a result to push: a `void` method and a hand-written [Task] have none, a `null` result is one. */
-  val returnsValue: Boolean get() = task is ValueTask && task.returnsValue()
-
-  fun execute(
-    context: Context,
-    client: Client,
-  ): Any? =
-    if (task is ValueTask) {
-      task.call(context, client)
-    } else {
-      task.execute(context, client)
-      null
-    }
 }
 
 /**
@@ -252,7 +232,8 @@ internal object TaskRunner {
       }
     }
     step(request, Steps.RESOLVE)
-    val definition = taskDef.definition
+    val operatorSpec = taskDef.operatorTask?.spec
+    val definition: Class<*> = operatorSpec?.operatorClass ?: taskDef.definition
     val instance =
       try {
         definition.getDeclaredConstructor().newInstance()
@@ -279,46 +260,56 @@ internal object TaskRunner {
         return TaskResult.failure(request.tiContext.shouldRetry)
       }
     return try {
-      lifecycle(request, taskDef, instance, client, cancellation)
+      lifecycle(request, taskDef, instance, operatorSpec, client, cancellation)
     } catch (e: Throwable) {
       outcomeOf(request, e)
     }
   }
 
-  /** The steps after the task exists: construct, execute, decide and push. Any failure leaves through [outcomeOf]. */
+  /** The steps after the object exists: construct, the hooks, execute, decide and push. Any failure leaves through [outcomeOf]. */
   private fun lifecycle(
     request: StartupDetails,
     taskDef: TaskDef,
-    instance: Task,
+    instance: Any,
+    operatorSpec: OperatorSpec?,
     client: Client,
     cancellation: Cancellation?,
   ): Any {
+    val operator: LifecycleOperator =
+      if (operatorSpec == null) TaskOperator(instance as Task) else OperatorRun(instance, operatorSpec)
     step(request, Steps.CONSTRUCT)
     val context = Context.from(request, taskDef, cancellation)
     context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
-    resolveMappedArgs(taskDef, request, client)
+    operator.construct(request, taskDef, context, client)
     if (instance is StoppableTask) cancellation?.hold(instance, context)
+    if (operator.hasPreExecute) {
+      step(request, Steps.PRE_EXECUTE)
+      operator.preExecute(context, client)
+    }
     step(request, Steps.EXECUTE)
     if (taskDef.loopGate != null) return runLoopGate(request, instance as UntilTask, context, client)
-    val operator = TaskOperator(instance)
     val decider = taskDef.decider
-    val value: Any?
+    val result: Any?
     val pushes: Boolean
     if (decider == null) {
-      value = operator.execute(context, client)
+      result = operator.execute(context, client)
       pushes = operator.returnsValue
     } else {
-      val decision = decider.decide(taskDef, instance, context, client)
+      val decision = decider.decide(taskDef, instance as Task, context, client)
       step(request, Steps.DECIDE)
       skipUnchosen(decision, client)
-      value = decision.value
+      result = decision.value
       pushes = true
+    }
+    if (operator.hasPostExecute) {
+      step(request, Steps.POST_EXECUTE)
+      operator.postExecute(context, client, result)
     }
     if (pushes && !taskDef.pushesReturnValue) {
       logger.info("Not pushing the return value: do_xcom_push is false", mapOf("ti" to request.ti))
     } else if (pushes) {
       step(request, Steps.PUSH)
-      client.setXCom(value = value)
+      client.setXCom(value = result)
     }
     return TaskResult.success()
   }
