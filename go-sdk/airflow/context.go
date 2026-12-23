@@ -19,6 +19,7 @@ package airflow
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/apache/airflow/go-sdk/pkg/binding"
@@ -42,6 +43,27 @@ type (
 // as Python's AirflowSkipException does: errors.Is(err, airflow.SkipTask). Nothing the handler
 // returned is pushed. It is the same value as [sdk.SkipTask].
 var SkipTask = sdk.SkipTask
+
+// SetRenderedMapIndex labels the task instance that actx runs, as Python's map_index_template does,
+// and Airflow shows the label in place of the map index. Call it for an instance of a mapped task
+// to say what the instance works on. The server refuses an empty label, and its refusal is the
+// error returned.
+//
+// A client that cannot label an instance, such as a test double, gets a warning in the task log
+// and no error.
+func SetRenderedMapIndex(actx Context, label string) error {
+	labeller, ok := actx.Client().(sdk.RenderedMapIndexClient)
+	if !ok {
+		actx.Logger().
+			Warn("Not labelling the task instance: this client cannot label a task instance",
+				"label", label)
+		return nil
+	}
+	if err := labeller.SetRenderedMapIndex(actx, label); err != nil {
+		return fmt.Errorf("airflow.SetRenderedMapIndex: %w", err)
+	}
+	return nil
+}
 
 // Context is the first parameter of every task handler.
 // It is a context.Context bound to the running task, so actx.Done() fires when the supervisor

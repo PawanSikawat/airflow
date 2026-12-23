@@ -147,7 +147,10 @@ type TaskSpec struct {
 	// "ignore_first_depends_on_past".
 	IgnoreFirstDependsOnPast bool
 
-	// MapIndexTemplate corresponds to the JSON schema field "map_index_template".
+	// MapIndexTemplate has no effect, because nothing renders its Jinja template for
+	// a task that Go runs.
+	//
+	// Deprecated: label an instance with SetRenderedMapIndex.
 	MapIndexTemplate string
 
 	// MaxActiveTisPerDag corresponds to the JSON schema field

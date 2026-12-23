@@ -182,6 +182,8 @@ func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
 		TaskID:    details.TI.TaskID,
 		MapIndex:  mapIndexPtr(details.TI.MapIndex),
 		TryNumber: details.TI.TryNumber,
+		// nil for an unmapped task: the supervisor sends the count only for a mapped one.
+		ExpandedTICount: details.TIContext.ExpandedTICount,
 	}
 }
 

@@ -571,7 +571,8 @@ Its first parameter is an ``airflow.Context``, which gives it what Airflow provi
        :ref:`go-sdk/client`.
    * - ``actx.TaskInstance()``
      - ``DagID``, ``RunID``, ``TaskID`` (including any task group prefix), ``MapIndex`` (``nil`` for an unmapped
-       task) and ``TryNumber``.
+       task), ``ExpandedTICount`` (how many instances a mapped task expanded into, ``nil`` for an unmapped task)
+       and ``TryNumber``.
    * - ``actx.DagRun()``
      - ``DagID``, ``RunID``, ``RunAfter``, ``RunType`` (an ``airflow.DagRunType`` such as
        ``airflow.DagRunTypeManual``), ``Conf`` (empty when no configuration was supplied), and
@@ -606,6 +607,11 @@ A task that returns ``airflow.SkipTask``, or an error that wraps it, ends as ski
 ``AirflowSkipException`` does. It is not retried and pushes nothing, and the tasks after it follow their trigger
 rules. The function of ``airflow.Until`` is a task too: one that returns ``airflow.SkipTask`` ends its gate as
 skipped, and Airflow starts no further iteration.
+
+``airflow.SetRenderedMapIndex(actx, label)`` labels the task instance in the Airflow UI in place of its map index,
+as Python's ``map_index_template`` does. The server refuses an empty label, and its refusal is the error returned.
+``TaskSpec.MapIndexTemplate`` is deprecated and has no effect, because nothing renders its Jinja template for a Go
+task.
 
 ``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function:
 

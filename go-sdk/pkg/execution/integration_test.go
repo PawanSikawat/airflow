@@ -1282,3 +1282,48 @@ func TestTaskRunnerStillFailsOnAnyOtherError(t *testing.T) {
 
 	assertTaskState(t, result, genmodels.TaskStateStateFailed)
 }
+
+func TestTaskInstanceCarriesTheExpandedTICount(t *testing.T) {
+	three := 3
+	for name, count := range map[string]*int{"unmapped task": nil, "mapped task": &three} {
+		t.Run(name, func(t *testing.T) {
+			var got sdk.TaskInstance
+			b := buildBundle(t, func(r testBundle) {
+				r.AddDag("test_dag").AddTaskWithName("measure",
+					func(actx contexttest.Context) error {
+						got = actx.TaskInstance()
+						return nil
+					})
+			})
+			details := newStartupDetails("measure")
+			details.TIContext.ExpandedTICount = count
+			comm, _ := newScriptedComm(t)
+
+			assertSucceedTask(t, RunTask(context.Background(), b, details, comm, discardLogger()))
+
+			assert.Equal(t, count, got.ExpandedTICount)
+		})
+	}
+}
+
+func TestAHandlerLabelsItsInstanceThroughTheClient(t *testing.T) {
+	b := buildBundle(t, func(r testBundle) {
+		r.AddDag("test_dag").AddTaskWithName("measure",
+			func(actx contexttest.Context) error {
+				labeller, ok := actx.Client().(sdk.RenderedMapIndexClient)
+				if !ok {
+					return errors.New("the runtime's client cannot label an instance")
+				}
+				return labeller.SetRenderedMapIndex(actx, "a.csv")
+			})
+	})
+	comm, sent := newScriptedComm(t, okReply(map[string]any{"type": "OKResponse"}))
+
+	assertSucceedTask(t, RunTask(
+		context.Background(), b, newStartupDetails("measure"), comm, discardLogger(),
+	))
+
+	assert.Equal(t, []map[string]any{
+		{"type": "SetRenderedMapIndex", "rendered_map_index": "a.csv"},
+	}, sent())
+}
