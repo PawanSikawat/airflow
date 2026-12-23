@@ -34,6 +34,7 @@ import org.apache.airflow.sdk.execution.comm.GetConnection
 import org.apache.airflow.sdk.execution.comm.GetDag
 import org.apache.airflow.sdk.execution.comm.GetDagRunState
 import org.apache.airflow.sdk.execution.comm.GetPrevSuccessfulDagRun
+import org.apache.airflow.sdk.execution.comm.GetTaskRescheduleStartDate
 import org.apache.airflow.sdk.execution.comm.GetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.GetVariable
 import org.apache.airflow.sdk.execution.comm.GetXCom
@@ -49,6 +50,7 @@ import org.apache.airflow.sdk.execution.comm.SetRenderedMapIndex
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.SetXCom
 import org.apache.airflow.sdk.execution.comm.SkipDownstreamTasks
+import org.apache.airflow.sdk.execution.comm.TaskRescheduleStartDate
 import org.apache.airflow.sdk.execution.comm.TaskStateStoreResult
 import org.apache.airflow.sdk.execution.comm.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.UpdateDagRunNote
@@ -57,6 +59,7 @@ import org.apache.airflow.sdk.execution.comm.XComCountResponse
 import org.apache.airflow.sdk.execution.comm.XComResult
 import org.apache.airflow.sdk.execution.comm.XComSequenceIndexResult
 import org.apache.airflow.sdk.execution.comm.XComSequenceSliceResult
+import org.apache.airflow.sdk.toDateTime
 import java.time.OffsetDateTime
 import java.util.UUID
 
@@ -257,6 +260,12 @@ interface Client {
   fun renderTemplateFields(values: Map<String, Any?>): Map<String, Any?> = throw UnsupportedOperationException("renderTemplateFields")
 
   /**
+   * The date of the first reschedule of the running task instance's try, which a sensor in reschedule mode counts its timeout
+   * from, or `null` when Airflow has none. The supervisor's route ignores the try number, so the message keeps its default.
+   */
+  fun getTaskRescheduleStartDate(tiId: UUID): OffsetDateTime? = throw UnsupportedOperationException("GetTaskRescheduleStartDate")
+
+  /**
    * The value task [taskId] stored under [key] in the loop iteration before the
    * caller's, or `null` when it stored none. The server works the iteration out
    * from the caller's token.
@@ -454,6 +463,12 @@ class CoordinatorClient(
   override fun getPreviousSuccessfulDagRun(tiId: UUID): PrevSuccessfulDagRunResult {
     val message = GetPrevSuccessfulDagRun().also { it.tiId = tiId }
     return runBlocking { exec.communicate<PrevSuccessfulDagRunResult>(message) }
+  }
+
+  override fun getTaskRescheduleStartDate(tiId: UUID): OffsetDateTime? {
+    val message = GetTaskRescheduleStartDate().also { it.tiId = tiId }
+    // The reply carries the date as an Object, because the schema types it `date-time or null`.
+    return runBlocking { exec.communicate<TaskRescheduleStartDate>(message) }.startDate.toDateTime()
   }
 
   override fun updateDagRunNote(

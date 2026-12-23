@@ -34,6 +34,7 @@ import org.apache.airflow.sdk.UntilTask
 import org.apache.airflow.sdk.execution.comm.ArgBindingsFailed
 import org.apache.airflow.sdk.execution.comm.AssetProfile
 import org.apache.airflow.sdk.execution.comm.LoopDecisionPayload
+import org.apache.airflow.sdk.execution.comm.RescheduleTask
 import org.apache.airflow.sdk.execution.comm.RetryTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
@@ -42,8 +43,10 @@ import org.apache.airflow.sdk.internal.MappedArgs
 import org.apache.airflow.sdk.internal.OperatorSpec
 import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
+import org.apache.airflow.sdk.toDateTime
 import java.lang.reflect.InvocationTargetException
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
 
 internal object TaskResult {
   fun success(
@@ -65,6 +68,16 @@ internal object TaskResult {
   ) = RetryTask().also {
     it.endDate = endDate
     it.renderedMapIndex = renderedMapIndex
+  }
+
+  /** The run of a sensor that is not done: Airflow runs the task again at [at], and the run ends here. */
+  fun reschedule(
+    at: OffsetDateTime,
+    endDate: OffsetDateTime = OffsetDateTime.now(),
+  ) = RescheduleTask().also {
+    it.state = "up_for_reschedule"
+    it.rescheduleDate = at.withOffsetSameInstant(ZoneOffset.UTC)
+    it.endDate = endDate
   }
 
   fun of(
@@ -281,6 +294,12 @@ internal object TaskRunner {
     val context = Context.from(request, taskDef, cancellation)
     // Held before anything else runs, so that a stop during construct or render calls onKill too.
     operator.stopHook(client)?.let { cancellation?.hold(it, context) }
+    context.sensorRun =
+      SensorRun(
+        rescheduleCount = request.tiContext?.taskRescheduleCount ?: 0,
+        firstStart = request.tiContext?.firstTaskRescheduleStartDate.toDateTime(),
+        fetchFirstStart = { client.impl.getTaskRescheduleStartDate(request.ti.id) },
+      )
     context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
     operator.construct(request, taskDef, context, client)
     renderTemplateFields(request, operator, client)
@@ -357,6 +376,14 @@ internal object TaskRunner {
             TaskResult.failure(shouldRetry = false)
           }
         }
+      // Not a failure, so nothing is logged as one; Python's task runner logs the same line at info.
+      is RescheduleException -> {
+        logger.info(
+          "Rescheduling task, marking task as UP_FOR_RESCHEDULE",
+          mapOf("ti" to request.ti, "reschedule_date" to e.at),
+        )
+        TaskResult.reschedule(e.at)
+      }
       is AirflowSkipException -> {
         // A skip is neither a failure nor a retry, and the task pushed nothing: the method threw before its result was pushed.
         logger.info(if (e.message.isNullOrEmpty()) "Skipping task" else "Skipping task: ${e.message}", mapOf("ti" to request.ti))

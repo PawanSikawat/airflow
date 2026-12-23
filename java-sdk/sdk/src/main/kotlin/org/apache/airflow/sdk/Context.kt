@@ -21,6 +21,7 @@ package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.execution.Cancellation
 import org.apache.airflow.sdk.execution.Logger
+import org.apache.airflow.sdk.execution.SensorRun
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.internal.bindConf
 import java.time.Duration
@@ -31,7 +32,7 @@ import org.apache.airflow.sdk.execution.comm.DagRun.DagRunType as CommDagRunType
 
 private val logger = Logger(Context::class)
 
-private fun Any?.toDateTime(): OffsetDateTime? =
+internal fun Any?.toDateTime(): OffsetDateTime? =
   when (this) {
     null -> null
     is OffsetDateTime -> this
@@ -286,6 +287,9 @@ data class Context(
 
   /** Registration of the executing task; resolves wired data inputs. */
   internal var taskDef: TaskDef? = null
+
+  // Set by the runtime for every run, and read by a sensor for its reschedule count and first reschedule date.
+  internal var sensorRun: SensorRun? = null
 
   // Set by the runtime for a task that runs in a task loop. A failed read is not kept, so a second call asks again.
   internal var loopReader: Lazy<Loop<Any?>>? = null

@@ -48,6 +48,7 @@ import org.msgpack.value.ValueFactory.newArray
 import org.msgpack.value.ValueFactory.newBoolean
 import org.msgpack.value.ValueFactory.newInteger
 import org.msgpack.value.ValueFactory.newMapBuilder
+import org.msgpack.value.ValueFactory.newNil
 import org.msgpack.value.ValueFactory.newString
 import scala.Option
 import scala.jdk.javaapi.CollectionConverters
@@ -532,6 +533,42 @@ class CommsTest {
     Assertions.assertEquals("GetDagRunState", body["type"])
     Assertions.assertEquals("downstream", body["dag_id"])
     Assertions.assertEquals("run", body["run_id"])
+  }
+
+  @Test
+  @DisplayName("getTaskRescheduleStartDate sends the task instance id, and reads the date")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun getTaskRescheduleStartDateReadsTheDate() {
+    val (body, date, failure) =
+      transportRoundTrip(
+        bodyFrame("TaskRescheduleStartDate", "start_date" to newString("2026-12-24T10:00:00.123456Z")),
+      ) { it.getTaskRescheduleStartDate(tiId) }
+
+    Assertions.assertNull(failure, "getTaskRescheduleStartDate should return normally, got $failure")
+    Assertions.assertEquals(java.time.OffsetDateTime.parse("2026-12-24T10:00:00.123456Z"), date)
+    Assertions.assertEquals("GetTaskRescheduleStartDate", body["type"])
+    Assertions.assertEquals(tiId.toString(), body["ti_id"])
+  }
+
+  @Test
+  @DisplayName("getTaskRescheduleStartDate returns null when Airflow has no date")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun getTaskRescheduleStartDateReturnsNullWithoutADate() {
+    val (_, date, failure) =
+      transportRoundTrip(bodyFrame("TaskRescheduleStartDate", "start_date" to newNil())) { it.getTaskRescheduleStartDate(tiId) }
+
+    Assertions.assertNull(failure, "a missing date is a value, not an error, got $failure")
+    Assertions.assertNull(date)
+  }
+
+  @Test
+  @DisplayName("getTaskRescheduleStartDate fails on a reply of another type, which would otherwise read as no date")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun getTaskRescheduleStartDateFailsOnAnotherReply() {
+    val (_, date, failure) = transportRoundTrip(::okResponseFrame) { it.getTaskRescheduleStartDate(tiId) }
+
+    Assertions.assertNull(date)
+    Assertions.assertNotNull(failure, "an OKResponse is not a TaskRescheduleStartDate")
   }
 
   @Test
