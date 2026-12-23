@@ -680,6 +680,12 @@ read a map in it.
     pairUp(expand(names()).zip(expand(sizes())).fillValue(null));
     tally(expand(todayRows()).concat(expand(lateRows())));
 
+A mapped task can be in a loop body. Inside the loop, ``expand`` reads one iteration's result, and a reduce reads
+that iteration's instances. From outside the loop, a reduce reads every instance of every iteration, ordered by
+iteration and then by map index. ``expand`` over a body task from outside its loop fails when the Dag is read. When a
+loop ends in a mapped task, ``Loop.previous`` is an ``XComSequence`` of its instances, so declare
+``Loop<XComSequence<E>>``.
+
 Airflow reads the sources and picks each instance's element, so the SDK sends it the Dag for every instance. A task
 instance that throws ``AirflowSkipException`` is skipped, and ``client.setRenderedMapIndex(label)`` labels it.
 

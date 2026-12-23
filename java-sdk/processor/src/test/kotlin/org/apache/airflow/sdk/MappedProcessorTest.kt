@@ -324,4 +324,43 @@ internal class MappedProcessorTest {
       assertThat(compilation).hadErrorContaining(reason)
     }
   }
+
+  @Test
+  @DisplayName("compile a mapped task in a loop body, with the sequence it reduces and a Loop of the sequence it ends in")
+  fun acceptMappedInLoop() {
+    val compilation =
+      compileMapped(
+        """
+        import org.apache.airflow.sdk.Loop;
+        import org.apache.airflow.sdk.LoopDecision;
+        @Airflow.Dag(id = "etl")
+        public class Etl {
+          @Airflow.Task public List<String> listFiles() { return List.of(); }
+
+          @Airflow.Loop(id = "refine", maxIterations = 3)
+          static class Refine {
+            @Airflow.Mapped @Airflow.Task public long score(Loop<XComSequence<Long>> loop, String path) { return 1L; }
+            @Airflow.Until(id = "done") public LoopDecision done(XComSequence<Long> scores) { return new LoopDecision(true); }
+          }
+
+          @Airflow.Task public void report(XComSequence<Long> history) {}
+
+          @Airflow.Deps
+          static class Wiring implements EtlDeps {
+            void depends() {
+              var scores = refine().score(expand(listFiles()));
+              refine().done(scores);
+              report(scores);
+            }
+          }
+        }
+        """,
+      )
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.EtlDeps")
+      .contentsAsUtf8String()
+      .contains("MappedTaskRef<Long> score(MapInput<? extends String> path)")
+  }
 }
