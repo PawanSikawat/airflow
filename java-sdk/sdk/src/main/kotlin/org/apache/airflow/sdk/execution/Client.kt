@@ -33,6 +33,7 @@ import org.apache.airflow.sdk.execution.comm.ErrorResponse
 import org.apache.airflow.sdk.execution.comm.GetConnection
 import org.apache.airflow.sdk.execution.comm.GetDag
 import org.apache.airflow.sdk.execution.comm.GetDagRunState
+import org.apache.airflow.sdk.execution.comm.GetPrevSuccessfulDagRun
 import org.apache.airflow.sdk.execution.comm.GetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.GetVariable
 import org.apache.airflow.sdk.execution.comm.GetXCom
@@ -40,6 +41,7 @@ import org.apache.airflow.sdk.execution.comm.GetXComCount
 import org.apache.airflow.sdk.execution.comm.GetXComSequenceItem
 import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
 import org.apache.airflow.sdk.execution.comm.OKResponse
+import org.apache.airflow.sdk.execution.comm.PrevSuccessfulDagRunResult
 import org.apache.airflow.sdk.execution.comm.PutVariable
 import org.apache.airflow.sdk.execution.comm.SetRenderedMapIndex
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
@@ -222,6 +224,13 @@ interface Client {
   fun setRenderedMapIndex(label: String): Unit = throw UnsupportedOperationException("SetRenderedMapIndex")
 
   /**
+   * The previous successful Dag run of the task instance [tiId]: the run of the same Dag with the latest logical date
+   * before this run's whose state is success, of any run type. The result carries no field when there is none, which is
+   * also how Airflow answers for a run without a logical date.
+   */
+  fun getPreviousSuccessfulDagRun(tiId: UUID): PrevSuccessfulDagRunResult = throw UnsupportedOperationException("GetPrevSuccessfulDagRun")
+
+  /**
    * The value task [taskId] stored under [key] in the loop iteration before the
    * caller's, or `null` when it stored none. The server works the iteration out
    * from the caller's token.
@@ -396,6 +405,11 @@ class CoordinatorClient(
   override fun setRenderedMapIndex(label: String) {
     val message = SetRenderedMapIndex().also { it.renderedMapIndex = label }
     runBlocking { exec.communicate<Unit>(message) }
+  }
+
+  override fun getPreviousSuccessfulDagRun(tiId: UUID): PrevSuccessfulDagRunResult {
+    val message = GetPrevSuccessfulDagRun().also { it.tiId = tiId }
+    return runBlocking { exec.communicate<PrevSuccessfulDagRunResult>(message) }
   }
 
   override fun getPreviousIterationXCom(

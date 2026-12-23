@@ -55,6 +55,36 @@ data class Connection(
 )
 
 /**
+ * The most recent earlier run of the same Dag that succeeded. Each property is `null` when Airflow has no value for it,
+ * such as the data interval of a run without a logical date. The times are in UTC.
+ *
+ * @property dataIntervalStart Start of the run's data interval.
+ * @property dataIntervalEnd End of the run's data interval.
+ * @property startDate When the run started.
+ * @property endDate When the run ended.
+ */
+class PreviousSuccessfulDagRun(
+  @JvmField val dataIntervalStart: OffsetDateTime?,
+  @JvmField val dataIntervalEnd: OffsetDateTime?,
+  @JvmField val startDate: OffsetDateTime?,
+  @JvmField val endDate: OffsetDateTime?,
+) {
+  internal fun isEmpty() = dataIntervalStart == null && dataIntervalEnd == null && startDate == null && endDate == null
+}
+
+// A date that does not parse is an error and not null, because null would say there is no previous run. A MessagePack
+// timestamp reaches here as an ISO string, because the reply is converted through Jackson.
+private fun Any?.toResultDate(field: String): OffsetDateTime? =
+  when (this) {
+    null -> null
+    is String ->
+      runCatching { OffsetDateTime.parse(this).withOffsetSameInstant(ZoneOffset.UTC) }.getOrElse {
+        throw ApiError("decoding previous successful Dag run result: $field is not a date-time: $this")
+      }
+    else -> throw ApiError("decoding previous successful Dag run result: $field is not a date-time: $this")
+  }
+
+/**
  * Client for Airflow API calls scoped to the current task instance.
  *
  * An instance is provided when a task is being executed. All reads and writes
@@ -292,6 +322,31 @@ class Client internal constructor(
    * @throws ApiError if Airflow refuses the label or the call fails.
    */
   fun setRenderedMapIndex(label: String) = impl.setRenderedMapIndex(label)
+
+  /**
+   * Reads the previous successful run of this task's Dag, as Python's `prev_start_date_success`,
+   * `prev_end_date_success`, `prev_data_interval_start_success` and `prev_data_interval_end_success` give it. It is the
+   * run of the same Dag with the latest logical date before this run's whose state is success, of any run type, so a
+   * manual run with a logical date counts and a run in any other state is skipped.
+   *
+   * Each call asks Airflow again.
+   *
+   * @return The previous successful run, or `null` when there is none: for a first run, for a Dag run without a logical
+   *    date, and when no earlier run succeeded. In Python, `prev_start_date_success` and `prev_end_date_success` are
+   *    `None` then, and the two `prev_data_interval_*_success` keys are absent when the run has no logical date.
+   * @throws ApiError if the API call fails, or Airflow answers with a value that is not a date-time.
+   */
+  fun getPreviousSuccessfulDagRun(): PreviousSuccessfulDagRun? {
+    val result = impl.getPreviousSuccessfulDagRun(details.ti.id)
+    val previous =
+      PreviousSuccessfulDagRun(
+        dataIntervalStart = result.dataIntervalStart.toResultDate("data_interval_start"),
+        dataIntervalEnd = result.dataIntervalEnd.toResultDate("data_interval_end"),
+        startDate = result.startDate.toResultDate("start_date"),
+        endDate = result.endDate.toResultDate("end_date"),
+      )
+    return previous.takeUnless { it.isEmpty() }
+  }
 
   /** The bindings as `ti_run` stored them: for a mapped task, the `param` entries Airflow resolves per instance. */
   internal val storedBindings: List<ArgBinding> by lazy {

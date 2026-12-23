@@ -970,6 +970,9 @@ The ``Client``
    * - ``getTaskStateStore()``
      - This task instance's key/value store, with ``get``, ``set``, ``delete`` and ``clear``. See
        :ref:`java-sdk/task-state-store`.
+   * - ``getPreviousSuccessfulDagRun()``
+     - The previous successful run of this task's Dag, or ``null`` when there is none. See
+       :ref:`java-sdk/previous-dag-run`.
    * - ``setRenderedMapIndex(label)``
      - Labels the running task instance in the UI, as ``map_index_template`` does for a Python task. Nothing renders a
        Jinja template for a Java task, so ``mapIndexTemplate`` and ``config("map_index_template", ...)`` are
@@ -1008,6 +1011,36 @@ names when case and underscores are ignored, and keys that match no field are ig
 the defaults of the Dag's params, and the conf of a scheduled run is empty. For the classes that ``getConf``
 accepts and the cases where it throws, see ``DagRun.getConf`` in the `Java SDK API reference
 <https://airflow.apache.org/docs/java-sdk/stable/>`__.
+
+.. _java-sdk/previous-dag-run:
+
+Reading the previous successful Dag run
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``client.getPreviousSuccessfulDagRun()`` returns the most recent earlier run of the same Dag that succeeded, as
+Python's ``prev_start_date_success``, ``prev_end_date_success``, ``prev_data_interval_start_success`` and
+``prev_data_interval_end_success`` give it:
+
+.. code-block:: java
+
+    PreviousSuccessfulDagRun previous = client.getPreviousSuccessfulDagRun();
+    if (previous == null || previous.dataIntervalEnd == null) {
+      // No earlier run, or one without a data interval: load everything.
+      loadAll();
+    } else {
+      loadSince(previous.dataIntervalEnd);
+    }
+
+The result has the ``OffsetDateTime`` fields ``dataIntervalStart``, ``dataIntervalEnd``, ``startDate`` and ``endDate``
+in UTC, each ``null`` when Airflow has no value for it. Airflow picks the run of the same Dag with the latest logical
+date before this run's whose state is success, of any run type, so a manual run with a logical date counts and a run in
+any other state is skipped.
+
+The result is ``null`` for a first run, for a Dag run without a logical date, and when no earlier run succeeded. In
+Python, ``prev_start_date_success`` and ``prev_end_date_success`` are ``None`` then, and the two
+``prev_data_interval_*_success`` keys are absent when the run has no logical date. Each call asks Airflow again. A
+failed call, or a reply with a value that is not a date-time, throws ``ApiError``, and is never a ``null`` that would
+say there is no previous run.
 
 .. _java-sdk/cancellation:
 

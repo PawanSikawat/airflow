@@ -1275,4 +1275,163 @@ class CommsTest {
     Assertions.assertNull(nothingFailure, "a missing previous result is null, not an error, got $nothingFailure")
     Assertions.assertNull(nothing)
   }
+
+  private fun previousRun(vararg fields: Pair<String, Value>) = bodyFrame("PrevSuccessfulDagRunResult", *fields)
+
+  private fun previous(response: (Int) -> ByteArray): Triple<Map<*, *>, org.apache.airflow.sdk.PreviousSuccessfulDagRun?, Throwable?> {
+    var value: org.apache.airflow.sdk.PreviousSuccessfulDagRun? = null
+    val (body, failure) = roundTrip(response, currentTaskInstance()) { value = it.getPreviousSuccessfulDagRun() }
+    return Triple(body, value, failure)
+  }
+
+  private fun fields(run: org.apache.airflow.sdk.PreviousSuccessfulDagRun) =
+    listOf(run.dataIntervalStart, run.dataIntervalEnd, run.startDate, run.endDate)
+
+  @Test
+  @DisplayName("getPreviousSuccessfulDagRun sends the task instance ID and returns all four times, in UTC")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun previousSuccessfulDagRunReturnsAllFourTimes() {
+    val (body, run, failure) =
+      previous(
+        previousRun(
+          "data_interval_start" to newString("2026-11-30T08:00:00Z"),
+          "data_interval_end" to newString("2026-12-01T10:00:00+02:00"),
+          "start_date" to newString("2026-12-01T08:00:01Z"),
+          "end_date" to newString("2026-12-01T08:00:09Z"),
+        ),
+      )
+
+    Assertions.assertNull(failure, "got $failure")
+    Assertions.assertEquals("GetPrevSuccessfulDagRun", body["type"])
+    Assertions.assertEquals(tiId.toString(), body["ti_id"])
+    Assertions.assertEquals(
+      listOf(
+        "2026-11-30T08:00:00Z",
+        "2026-12-01T08:00:00Z",
+        "2026-12-01T08:00:01Z",
+        "2026-12-01T08:00:09Z",
+      ).map { OffsetDateTime.parse(it) },
+      fields(run!!),
+    )
+    Assertions.assertTrue(fields(run).all { it!!.offset == ZoneOffset.UTC })
+  }
+
+  @Test
+  @DisplayName("getPreviousSuccessfulDagRun reads a time that arrives as a MessagePack timestamp")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun previousSuccessfulDagRunReadsTimestampExtensions() {
+    val seconds = OffsetDateTime.parse("2026-12-01T08:00:01Z").toEpochSecond().toInt()
+    val data =
+      java.nio.ByteBuffer
+        .allocate(4)
+        .putInt(seconds)
+        .array()
+    val (_, run, failure) = previous(previousRun("start_date" to ValueFactory.newExtension(-1, data)))
+
+    Assertions.assertNull(failure, "got $failure")
+    Assertions.assertEquals(OffsetDateTime.parse("2026-12-01T08:00:01Z"), run!!.startDate)
+  }
+
+  @Test
+  @DisplayName("getPreviousSuccessfulDagRun returns only the times Airflow has, for a previous run without a logical date")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun previousSuccessfulDagRunReturnsOnlyTheTimesItHas() {
+    val (_, run, failure) =
+      previous(
+        previousRun("start_date" to newString("2026-12-01T08:00:01Z"), "end_date" to newString("2026-12-01T08:00:09Z")),
+      )
+
+    Assertions.assertNull(failure, "got $failure")
+    Assertions.assertEquals(
+      listOf(null, null, OffsetDateTime.parse("2026-12-01T08:00:01Z"), OffsetDateTime.parse("2026-12-01T08:00:09Z")),
+      fields(run!!),
+    )
+  }
+
+  @Test
+  @DisplayName("getPreviousSuccessfulDagRun returns null for a body with no field, which is how Airflow says there is none")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun previousSuccessfulDagRunReturnsNullWhenThereIsNone() {
+    val (_, run, failure) = previous(previousRun())
+
+    Assertions.assertNull(failure, "got $failure")
+    Assertions.assertNull(run)
+  }
+
+  @Test
+  @DisplayName("getPreviousSuccessfulDagRun raises ApiError for an error frame, a 404 and a 410 included")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun previousSuccessfulDagRunRaisesApiErrorForErrorFrames() {
+    for (response in listOf(
+      ::errorResponseFrame,
+      typedErrorFrame("API_SERVER_ERROR", "status_code", "404"),
+      typedErrorFrame("API_SERVER_ERROR", "status_code", "410"),
+    )) {
+      val (_, run, failure) = previous(response)
+
+      Assertions.assertInstanceOf(ApiError::class.java, failure)
+      Assertions.assertNull(run)
+    }
+  }
+
+  @Test
+  @DisplayName("getPreviousSuccessfulDagRun raises ApiError for a reply of another type, which no field would show")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun previousSuccessfulDagRunRefusesAReplyOfAnotherType() {
+    val (_, run, failure) = previous(::okResponseFrame)
+
+    Assertions.assertInstanceOf(ApiError::class.java, failure)
+    Assertions.assertTrue(failure!!.message!!.startsWith("Unexpected response type"), failure.message)
+    Assertions.assertNull(run)
+  }
+
+  @Test
+  @DisplayName("getPreviousSuccessfulDagRun raises ApiError for a time that is not a date-time, not null")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun previousSuccessfulDagRunRefusesAnUnparsableTime() {
+    val (_, run, failure) = previous(previousRun("end_date" to newString("yesterday")))
+    val (_, other, otherFailure) = previous(previousRun("start_date" to newInteger(5)))
+
+    Assertions.assertEquals(
+      "decoding previous successful Dag run result: end_date is not a date-time: yesterday",
+      failure!!.message,
+    )
+    Assertions.assertEquals(
+      "decoding previous successful Dag run result: start_date is not a date-time: 5",
+      otherFailure!!.message,
+    )
+    Assertions.assertNull(run)
+    Assertions.assertNull(other)
+  }
+
+  @Test
+  @DisplayName("getPreviousSuccessfulDagRun is safe to call from two threads, and each call gets its own reply")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun previousSuccessfulDagRunIsSafeFromTwoThreads() {
+    val toClient = ByteChannel(autoFlush = true)
+    val fromClient = ByteChannel(autoFlush = true)
+    val comm = CoordinatorComm(toClient, fromClient)
+    val client = PublicClient(currentTaskInstance(), CoordinatorClient(comm))
+    val supervisor =
+      Thread {
+        val ids = (1..2).map { readRequest(fromClient).id }
+        // Answer the later request first, so that a mix-up of replies would show.
+        for (id in ids.reversed()) {
+          runBlocking { toClient.writeFrame(previousRun("start_date" to newString("2026-12-0${id + 1}T08:00:00Z"))(id)) }
+        }
+      }
+    supervisor.start()
+
+    val results = ConcurrentLinkedQueue<Any?>()
+    val threads = (1..2).map { thread { results.add(runCatching { client.getPreviousSuccessfulDagRun()!!.startDate }.getOrElse { it }) } }
+    threads.forEach { it.join() }
+    supervisor.join()
+    comm.close()
+
+    // Each request gets the reply for its own id, whichever order the replies arrive in.
+    Assertions.assertEquals(
+      setOf(OffsetDateTime.parse("2026-12-01T08:00:00Z"), OffsetDateTime.parse("2026-12-02T08:00:00Z")),
+      results.toSet(),
+    )
+  }
 }
