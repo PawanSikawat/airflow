@@ -370,3 +370,68 @@ func TestRunnerFailsAPushThatTheSupervisorRefuses(t *testing.T) {
 	assertRetryTask(t, result, "setting the return value XCom")
 	assert.Equal(t, []string{"SetXCom:return_value"}, supervisor.types())
 }
+
+// noPushBundle is a bundle that says which tasks push their return value.
+type noPushBundle struct {
+	testBundle
+	pushes map[string]bool
+}
+
+func (b noPushBundle) PushesReturnValue(_, taskID string) bool {
+	pushes, ok := b.pushes[taskID]
+	return !ok || pushes
+}
+
+// TestRunnerHonoursDoXComPush pins that a task whose do_xcom_push is false pushes no return_value,
+// that a condition of such a task still records and skips, and that a bundle that cannot say pushes.
+func TestRunnerHonoursDoXComPush(t *testing.T) {
+	result := func(contexttest.Context) (string, error) { return "v", nil }
+	branch, err := bundle.NewPositionalBranchFunction(
+		result,
+		func(result any) (any, []string, error) { return result, []string{"other"}, nil },
+	)
+	require.NoError(t, err)
+	tests := []struct {
+		name      string
+		task      bundle.Task
+		pushes    map[string]bool
+		plain     bool
+		wantTypes []string
+	}{
+		{
+			"pushes", newTask(t, result),
+			map[string]bool{"task": true},
+			false,
+			[]string{"SetXCom:return_value"},
+		},
+		{"does not push", newTask(t, result), map[string]bool{"task": false}, false, nil},
+		{
+			"a bundle that cannot say pushes", newTask(t, result), nil, true,
+			[]string{"SetXCom:return_value"},
+		},
+		{
+			"a condition still skips", branch,
+			map[string]bool{"task": false},
+			false,
+			[]string{"SetXCom:skipmixin_key", "SkipDownstreamTasks"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			supervisor := &lifecycleSupervisor{}
+			var b bundle.Bundle = noPushBundle{testBundle{"test_dag": testDag{"task": tt.task}}, tt.pushes}
+			if tt.plain {
+				b = testBundle{"test_dag": testDag{"task": tt.task}}
+			}
+			recorder := &logRecorder{}
+
+			got := RunTask(
+				context.Background(), b, newStartupDetails("task"), supervisor.comm(t),
+				recorder.logger(),
+			)
+
+			assertSucceedTask(t, got)
+			assert.Equal(t, tt.wantTypes, supervisor.types())
+		})
+	}
+}

@@ -311,6 +311,8 @@ var (
 	_ bundle.DagSerializer   = coordinatorSource{}
 	_ bundle.DagSourceLister = coordinatorSource{}
 	_ bundle.DagDocumenter   = coordinatorSource{}
+
+	_ bundle.DoXComPushLookup = coordinatorSource{}
 )
 
 // SerializeDag serializes the one Dag, where SerializeDags serializes every Dag of the bundle,
@@ -343,4 +345,23 @@ func (s coordinatorSource) LookupTask(dagID, taskID string) (bundle.Task, bool) 
 		return task, true
 	}
 	return s.taskHandlerMap.LookupTask(dagID, taskID)
+}
+
+// PushesReturnValue reports whether the task pushes its return value: false when the task of a Dag
+// from airflow.Dag sets DoXComPush to false in its TaskSpec. A task handler belongs to a Python Dag
+// and always pushes.
+func (s coordinatorSource) PushesReturnValue(dagID, taskID string) bool {
+	s.dags.mu.Lock()
+	dag, ok := s.dags.dags[dagID]
+	s.dags.mu.Unlock()
+	if !ok {
+		return true
+	}
+	dag.mu.Lock()
+	defer dag.mu.Unlock()
+	ref, ok := dag.tasksByID[taskID]
+	if !ok || ref.spec.DoXComPush == nil {
+		return true
+	}
+	return *ref.spec.DoXComPush
 }

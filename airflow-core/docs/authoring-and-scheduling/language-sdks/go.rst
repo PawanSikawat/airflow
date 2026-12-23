@@ -674,6 +674,9 @@ A nil pointer or nil interface stores null. A nil slice or map is pushed as an e
 list or mapping, or an empty string for a ``[]byte``. A nil slice or map whose type has its own ``MarshalJSON``
 or ``MarshalText`` method is not replaced, so that method decides what is stored. A nil ``json.RawMessage``
 stores null.
+A task whose ``TaskSpec`` sets ``DoXComPush`` to false pushes nothing, and a condition from ``dag.If`` or
+``dag.Switch`` still skips its tasks. A ``TaskHandler`` always pushes, because the runtime does not read the
+``do_xcom_push`` of a task of a Python Dag.
 A non-nil ``error``, or a panic, fails the task, and retries it if the task has retries.
 
 A task that returns ``airflow.SkipTask``, or an error that wraps it, ends as skipped, as Python's

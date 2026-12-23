@@ -42,6 +42,9 @@ const (
 // operator, construct it from the arguments, execute it, decide which tasks to skip when it is a
 // condition, push its result, and report. Only execute runs under execution_timeout, as in Python.
 //
+// pushesReturnValue is false for a task whose do_xcom_push is false: it pushes no return_value XCom,
+// and a condition still skips its tasks.
+//
 // Every failure leaves through endFailed, and a panic in any step through failPanickedTask.
 func runLifecycle(
 	ctx context.Context,
@@ -51,6 +54,7 @@ func runLifecycle(
 	client *CoordinatorClient,
 	timeout bundle.ExecutionTimeout,
 	logger *slog.Logger,
+	pushesReturnValue bool,
 ) (result any) {
 	shouldRetry := details.TIContext.ShouldRetry
 	defer func() {
@@ -97,7 +101,10 @@ func runLifecycle(
 		}
 	}
 
-	if !bundle.IsNoResult(value) {
+	switch {
+	case !pushesReturnValue:
+		logger.InfoContext(ctx, "Not pushing the return value: do_xcom_push is false")
+	case !bundle.IsNoResult(value):
 		step(stepPush)
 		if err := bundle.PushReturnValue(ctx, value, sdk.XComClient(client)); err != nil {
 			return endFailed(ctx, logger, shouldRetry, err)

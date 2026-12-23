@@ -43,7 +43,8 @@ import (
 // sdk.SkipTask ends as a skipped TaskState. A task from airflow.TriggerDagRun is the only one that
 // defers, and RunTask runs it without a Go function. When RunTask cannot
 // resolve the execution_timeout, finds it has already elapsed, or arg_bindings is invalid, the
-// task fails without running. It also fails without running when the supervisor does not accept
+// task fails without running. A task whose do_xcom_push is false pushes no return_value XCom; the
+// bundle says so through bundle.DoXComPushLookup. It also fails without running when the supervisor does not accept
 // the execution_timeout, which the runtime sends after it reads the task's arguments. A task that
 // runs past its execution_timeout fails; see enabledExecutionTimeout.Run.
 //
@@ -135,7 +136,15 @@ func RunTask(
 		return failTask(details.TIContext.ShouldRetry, err)
 	}
 
-	return runTask(taskCtx, task, details, client, timeout, logger, resolved, isMappedInstance)
+	pushesReturnValue := true
+	if lookup, ok := b.(bundle.DoXComPushLookup); ok {
+		pushesReturnValue = lookup.PushesReturnValue(details.TI.DagID, details.TI.TaskID)
+	}
+
+	return runTask(
+		taskCtx, task, details, client, timeout, logger, resolved, isMappedInstance,
+		pushesReturnValue,
+	)
 }
 
 func runTask(
@@ -147,6 +156,7 @@ func runTask(
 	logger *slog.Logger,
 	resolved []binding.Arg,
 	isResolved bool,
+	pushesReturnValue bool,
 ) any {
 	// The runtime runs a TriggerDagRun task itself. It has no Go function to bind arguments to.
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
@@ -178,7 +188,16 @@ func runTask(
 		return runLoopGate(ctx, gate, args, details, timeout, logger)
 	}
 	if operator, ok := bundle.OperatorTaskOf(task); ok {
-		return runLifecycle(ctx, operator, args, details, client, timeout, logger)
+		return runLifecycle(
+			ctx,
+			operator,
+			args,
+			details,
+			client,
+			timeout,
+			logger,
+			pushesReturnValue,
+		)
 	}
 	return executeTask(ctx, task, args, timeout, details.TIContext.ShouldRetry, logger)
 }

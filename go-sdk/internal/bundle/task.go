@@ -69,6 +69,14 @@ type Bundle interface {
 	LookupTask(dagID, taskID string) (Task, bool)
 }
 
+// DoXComPushLookup is an optional interface of a [Bundle]. It tells the runtime whether a task
+// pushes its result as the return_value XCom, which is what do_xcom_push in the task's spec says.
+// A bundle without it pushes every task's result.
+type DoXComPushLookup interface {
+	// PushesReturnValue reports whether the task pushes its return value.
+	PushesReturnValue(dagID, taskID string) bool
+}
+
 // TaskHandlerInfo identifies a registered task handler by its dag_id and task_id.
 type TaskHandlerInfo struct {
 	DagID  string
