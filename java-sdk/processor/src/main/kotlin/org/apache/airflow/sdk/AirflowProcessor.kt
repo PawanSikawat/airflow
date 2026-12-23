@@ -30,6 +30,7 @@ import com.squareup.javapoet.TypeName
 import com.squareup.javapoet.TypeSpec
 import com.squareup.javapoet.WildcardTypeName
 import org.apache.airflow.sdk.internal.ArgValues
+import org.apache.airflow.sdk.internal.BoundSensor
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
@@ -45,6 +46,7 @@ import org.apache.airflow.sdk.internal.ValueTask
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
 import org.apache.airflow.sdk.internal.foldArgName
 import org.apache.airflow.sdk.internal.registrarName
+import org.apache.airflow.sdk.provider.BaseSensor
 import org.apache.airflow.sdk.provider.Operator
 import org.apache.airflow.sdk.provider.ProviderOperator
 import java.time.Duration
@@ -119,6 +121,8 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.Until",
   "org.apache.airflow.sdk.Airflow.Mapped",
   "org.apache.airflow.sdk.Airflow.TaskHandler",
+  "org.apache.airflow.sdk.Airflow.Task.Sensor",
+  "org.apache.airflow.sdk.Airflow.TaskHandler.Sensor",
   "org.apache.airflow.sdk.Airflow.Deps",
   "org.apache.airflow.sdk.Airflow.OnKill",
   "org.apache.airflow.sdk.Airflow.Param",
@@ -176,6 +180,14 @@ class AirflowProcessor : AbstractProcessor() {
       }
     }
     roundEnv.getElementsAnnotatedWith(Airflow.Mapped::class.java).forEach { el ->
+      if (el.getAnnotation(Airflow.Task.Sensor::class.java) != null || el.getAnnotation(Airflow.TaskHandler.Sensor::class.java) != null) {
+        processingEnv.messager.printMessage(
+          Diagnostic.Kind.ERROR,
+          "@Airflow.Mapped on '${el.simpleName}', which is a sensor; a sensor cannot be mapped",
+          el,
+        )
+        return@forEach
+      }
       val beside =
         listOf(
           Airflow.Setup::class.java,
@@ -214,9 +226,10 @@ class AirflowProcessor : AbstractProcessor() {
         }.onFailure { e -> messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el) }
       }
     }
-    roundEnv
-      .getElementsAnnotatedWith(Airflow.TaskHandler::class.java)
-      .mapNotNull { it.enclosingElement as? TypeElement }
+    (
+      roundEnv.getElementsAnnotatedWith(Airflow.TaskHandler::class.java) +
+        roundEnv.getElementsAnnotatedWith(Airflow.TaskHandler.Sensor::class.java)
+    ).mapNotNull { it.enclosingElement as? TypeElement }
       .distinct()
       .forEach { el ->
         with(processingEnv) {
@@ -288,15 +301,32 @@ class AirflowProcessor : AbstractProcessor() {
     val names = mutableSetOf<String>()
     for (inner in el.enclosedElements) {
       if (inner !is ExecutableElement) continue
-      val handler = inner.getAnnotation(Airflow.TaskHandler::class.java) ?: continue
+      val handler = inner.getAnnotation(Airflow.TaskHandler::class.java)
+      val sensorHandler = inner.getAnnotation(Airflow.TaskHandler.Sensor::class.java)
+      if (handler == null && sensorHandler == null) continue
+      require(handler == null || sensorHandler == null) {
+        "Method '${inner.simpleName}' carries @Airflow.TaskHandler and @Airflow.TaskHandler.Sensor; a task is declared by one of " +
+          "them alone"
+      }
       if (inner.isVarArgs) {
         throw IllegalArgumentException("Cannot create task from vararg function ${inner.simpleName}")
       }
-      require(handler.dag.isNotBlank()) {
-        "@Airflow.TaskHandler on '${inner.simpleName}' must name the Dag the Python file declares"
+      val spelling = if (sensorHandler != null) "@Airflow.TaskHandler.Sensor" else "@Airflow.TaskHandler"
+      val dagId = handler?.dag ?: sensorHandler!!.dag
+      require(dagId.isNotBlank()) {
+        "$spelling on '${inner.simpleName}' must name the Dag the Python file declares"
       }
-      val taskId = handler.task.ifBlank { inner.simpleName.toString() }
-      val decl = TaskDeclaration(inner, taskId, collectDataParams(inner), el, onKill = findKillHook(el, taskId))
+      val taskId = (handler?.task ?: sensorHandler!!.task).ifBlank { inner.simpleName.toString() }
+      val decl =
+        TaskDeclaration(
+          inner,
+          taskId,
+          collectDataParams(inner),
+          el,
+          kind = if (sensorHandler != null) TaskKind.SENSOR else TaskKind.TASK,
+          onKill = findKillHook(el, taskId),
+        )
+      if (sensorHandler != null) checkSensor(inner)
       require(names.add(inner.simpleName.toString())) {
         "Class ${el.simpleName} overloads task-handler method '${inner.simpleName}'; a method's name is " +
           "the name of its generated task class, so rename one and keep its task id with " +
@@ -305,7 +335,7 @@ class AirflowProcessor : AbstractProcessor() {
       registrar.addType(buildTask(decl))
       registerInto.addStatement(
         $$"bundle.register($S, $S, $L.class)",
-        handler.dag,
+        dagId,
         decl.id,
         decl.className,
       )
@@ -701,11 +731,26 @@ class AirflowProcessor : AbstractProcessor() {
           ClassName.get(el),
         )
     val loopResults =
-      scope.allTasks().filter { it.kind == TaskKind.TASK && it.inLoop && !it.mapped }.mapNotNull { boxResult(it.method.returnType) }
+      scope.allTasks().filter { it.inLoop && !it.mapped }.mapNotNull { loopResult(it) }
     dagHasMappedTask = scope.allTasks().any { it.mapped }
     addScope(view, scope, builderName, depsName, loopResults)
     return view.build()
   }
+
+  /**
+   * What a loop body task pushes for each iteration, which a later task can read as a sequence; null for one that pushes nothing: a
+   * `void` task, and a sensor that is done with no value, which is a `boolean` one or one of `PokeResult<Void>`.
+   */
+  private fun loopResult(decl: TaskDeclaration): TypeMirror? =
+    when (decl.kind) {
+      TaskKind.TASK -> boxResult(decl.method.returnType)
+      TaskKind.SENSOR ->
+        (decl.method.returnType as? DeclaredType)
+          ?.typeArguments
+          ?.singleOrNull()
+          ?.takeUnless { processingEnv.typeUtils.isSameType(it, processingEnv.elementUtils.getTypeElement("java.lang.Void").asType()) }
+      else -> null
+    }
 
   /** Whether the Dag being generated has an `@Airflow.Mapped` task, which is when a whole output can reach a parameter. */
   private var dagHasMappedTask = false
@@ -788,7 +833,8 @@ class AirflowProcessor : AbstractProcessor() {
     inGroup: Boolean,
     paramType: (DataParam) -> TypeName,
   ): MethodSpec {
-    val returned = TypeName.get(decl.method.returnType).boxIfPossible()
+    // A sensor's handle is what the sensor pushes, which is the value of its PokeResult, and Void for a boolean.
+    val returned = if (decl.kind == TaskKind.SENSOR) sensorResult(decl.method) else TypeName.get(decl.method.returnType).boxIfPossible()
     val method =
       MethodSpec
         .methodBuilder(decl.method.simpleName.toString())
@@ -808,7 +854,7 @@ class AirflowProcessor : AbstractProcessor() {
     // The view knows the group it belongs to, so the recorder is told where
     // the task goes instead of deriving it from the task's ID.
     val group = if (inGroup) CodeBlock.of("groupId()") else CodeBlock.of($$"$S", "")
-    val loopTask = decl.kind == TaskKind.TASK && decl.inLoop
+    val loopTask = (decl.kind == TaskKind.TASK || decl.kind == TaskKind.SENSOR) && decl.inLoop
     val wrap = { call: CodeBlock ->
       when {
         decl.kind.refType != null -> CodeBlock.of($$"$T.of($L)", decl.kind.refType, call)
@@ -893,6 +939,8 @@ class AirflowProcessor : AbstractProcessor() {
             add($$"new $T($S, new $T().$L())", TASK_DEF_TYPE, decl.id, ClassName.get(decl.owner), decl.method.simpleName)
           } else if (decl.kind == TaskKind.SETUP || decl.kind == TaskKind.TEARDOWN) {
             add($$"$T.$L($S, $L.class)", TASK_DEF_TYPE, decl.kind.factory, decl.id, classRef)
+          } else if (decl.kind == TaskKind.SENSOR) {
+            add($$"$T.sensor($S, $L.class)", TASK_DEF_TYPE, decl.id, classRef)
           } else {
             add($$"new $T($S, $L.class)", TASK_DEF_TYPE, decl.id, classRef)
           }
@@ -906,7 +954,9 @@ class AirflowProcessor : AbstractProcessor() {
       } else {
         SchemaFields.TASK
       }
-    explicitConfig(decl.method, declared.annotation, TASK_STRUCTURAL_ATTRIBUTES, table).forEach { (key, value) ->
+    // A sensor's own settings are not schema keys: Python serializes none of them, and the generated class says them in settings().
+    val structural = if (decl.kind == TaskKind.SENSOR) TASK_STRUCTURAL_ATTRIBUTES + SENSOR_ATTRIBUTES else TASK_STRUCTURAL_ATTRIBUTES
+    explicitConfig(decl.method, declared.annotation, structural, table).forEach { (key, value) ->
       taskDef.add($$".config($S, $L)", key, value)
     }
     var code = taskDef.build()
@@ -979,7 +1029,13 @@ class AirflowProcessor : AbstractProcessor() {
           $$"$T.loopTypes($L, $T.class, $L)",
           REFS_TYPE,
           code,
-          getRawTypeName(decl.method.returnType),
+          if (decl.kind ==
+            TaskKind.SENSOR
+          ) {
+            sensorResult(decl.method).let { if (it is ParameterizedTypeName) it.rawType else it }
+          } else {
+            getRawTypeName(decl.method.returnType)
+          },
           loopValue,
         )
     }
@@ -1078,6 +1134,7 @@ class AirflowProcessor : AbstractProcessor() {
       val annotated = declaredId(inner, declaredKind)
       if (inner.isVarArgs) throw IllegalArgumentException("Cannot create task from vararg function ${inner.simpleName}")
       checkDeciderReturn(kind, inner)
+      if (kind == TaskKind.SENSOR) checkSensor(inner)
       if (kind == TaskKind.TRIGGER) {
         require(inner.parameters.isEmpty()) {
           "${declaredKind.spelling} method '${inner.simpleName}' returns a TriggerDagRun, so it runs when the Dag " +
@@ -1438,7 +1495,7 @@ class AirflowProcessor : AbstractProcessor() {
   ) {
     val returns = method.returnType
     when (kind) {
-      TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER, TaskKind.OPERATOR -> return
+      TaskKind.TASK, TaskKind.SENSOR, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER, TaskKind.OPERATOR -> return
       TaskKind.CONDITION ->
         require(returns.kind == TypeKind.BOOLEAN || with(processingEnv) { isType(returns, BOXED_BOOLEAN_TYPE) }) {
           "@Airflow.If method '${method.simpleName}' returns $returns, but a condition returns boolean: " +
@@ -1508,6 +1565,11 @@ class AirflowProcessor : AbstractProcessor() {
           "@Airflow.OnKill method '$name' names task '$taskId', but class ${owner.simpleName} declares more " +
             "than one such task; move the handlers into separate classes",
         )
+    require(
+      task.getAnnotation(Airflow.Task.Sensor::class.java) == null && task.getAnnotation(Airflow.TaskHandler.Sensor::class.java) == null,
+    ) {
+      "@Airflow.OnKill method '$name' names task '$taskId', which is a sensor; override onKill in a BaseSensor class instead"
+    }
     val declaredAsTask =
       task.annotationMirrors.any { mirror ->
         listOf(TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN).any { mirror.names(it.annotation) }
@@ -1528,7 +1590,10 @@ class AirflowProcessor : AbstractProcessor() {
     val declared =
       when {
         kind != null -> declaredId(method, kind)
-        else -> method.getAnnotation(Airflow.TaskHandler::class.java)?.task ?: return null
+        else ->
+          method.getAnnotation(Airflow.TaskHandler::class.java)?.task
+            ?: method.getAnnotation(Airflow.TaskHandler.Sensor::class.java)?.task
+            ?: return null
       }
     return declared.ifBlank { method.simpleName.toString() }
   }
@@ -1544,6 +1609,7 @@ class AirflowProcessor : AbstractProcessor() {
   }
 
   private fun buildTask(decl: TaskDeclaration): TypeSpec {
+    if (decl.kind == TaskKind.SENSOR) return buildSensor(decl)
     val executeSpec =
       MethodSpec
         .methodBuilder(decl.kind.bodyMethod)
@@ -1551,7 +1617,7 @@ class AirflowProcessor : AbstractProcessor() {
         .addModifiers(Modifier.PUBLIC)
         .returns(
           when (decl.kind) {
-            TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN -> TypeName.OBJECT
+            TaskKind.TASK, TaskKind.SENSOR, TaskKind.SETUP, TaskKind.TEARDOWN -> TypeName.OBJECT
             TaskKind.TRIGGER, TaskKind.OPERATOR -> TypeName.VOID
             TaskKind.CONDITION -> TypeName.BOOLEAN
             TaskKind.SWITCH -> TASK_CLASS_TYPE
@@ -1680,6 +1746,203 @@ class AirflowProcessor : AbstractProcessor() {
         .addMethod(buildKillMethod(owner, hook))
     }
     return task.build()
+  }
+
+  /** The sensor annotation a method carries, which is the declaring one for `@Airflow.Task.Sensor` and the handler's for a stub. */
+  private fun sensorMirror(method: ExecutableElement): AnnotationMirror =
+    method.annotationMirrors.first {
+      it.names(TaskKind.SENSOR.annotation) || it.names("org.apache.airflow.sdk.Airflow.TaskHandler.Sensor")
+    }
+
+  private fun sensorSpelling(method: ExecutableElement): String =
+    if (sensorMirror(method).names(TaskKind.SENSOR.annotation)) TaskKind.SENSOR.spelling else "@Airflow.TaskHandler.Sensor"
+
+  /**
+   * What a sensor method pushes, as the type of its task handle: `Void` for a `boolean` method, and the `T` of a `PokeResult<T>`.
+   * What the generated class could not compile is refused here, on the author's method: any other return type, a raw
+   * `PokeResult`, and a `T` that is a wildcard or holds a type variable, which a class cannot extend.
+   */
+  private fun sensorResult(method: ExecutableElement): TypeName {
+    val spelling = sensorSpelling(method)
+    val returns = method.returnType
+    if (returns.kind == TypeKind.BOOLEAN) return VOID_TYPE
+    require(returns.kind == TypeKind.DECLARED && with(processingEnv) { isErasure(returns, POKE_RESULT_TYPE) }) {
+      "$spelling method '${method.simpleName}' returns $returns; a sensor method returns boolean or PokeResult<T>"
+    }
+    val argument =
+      (returns as DeclaredType).typeArguments.singleOrNull()
+        ?: throw IllegalArgumentException(
+          "$spelling method '${method.simpleName}' returns a raw PokeResult; give it a type argument, as PokeResult<String>",
+        )
+    require(argument.kind != TypeKind.WILDCARD && !containsTypeVariable(argument)) {
+      "$spelling method '${method.simpleName}' returns $returns; the generated class extends BaseSensor of that type, so give " +
+        "PokeResult a concrete type argument, as PokeResult<String>"
+    }
+    return TypeName.get(argument).boxIfPossible()
+  }
+
+  /**
+   * Rejects what the generated sensor could not compile or would refuse at run time: a method that does not return `boolean` or
+   * `PokeResult<T>`, a duration that is not ISO-8601, is negative or is longer than 86399999999999 seconds, and both flags on.
+   */
+  private fun checkSensor(method: ExecutableElement) {
+    val spelling = sensorSpelling(method)
+    sensorResult(method)
+    val written = sensorMirror(method).elementValues.entries.associate { it.key.simpleName.toString() to it.value.value }
+    for (name in listOf("pokeInterval", "timeout", "maxWait")) {
+      val text = written[name] as String? ?: continue
+      // An empty timeout or maxWait is the attribute's own default: Airflow's, and no limit.
+      if (text.isEmpty() && name != "pokeInterval") continue
+      val duration =
+        try {
+          Duration.parse(text)
+        } catch (e: DateTimeParseException) {
+          // Duration.parse gives a cause only for a number it cannot hold, which is valid ISO-8601 and too long.
+          require(e.cause == null) { "Annotation attribute '$name' must be at most $MAX_SENSOR_SECONDS_ANNOTATION seconds: '$text'" }
+          throw IllegalArgumentException("Annotation attribute '$name' is not valid ISO-8601: '$text'")
+        }
+      require(!duration.isNegative) { "Annotation attribute '$name' must not be negative: '$text'" }
+      require(duration <= Duration.ofSeconds(MAX_SENSOR_SECONDS_ANNOTATION)) {
+        "Annotation attribute '$name' must be at most $MAX_SENSOR_SECONDS_ANNOTATION seconds: '$text'"
+      }
+    }
+    require(!(written["softFail"] == true && written["neverFail"] == true)) {
+      "$spelling on '${method.simpleName}' sets softFail and neverFail to true, which are mutually exclusive; set only one"
+    }
+  }
+
+  /**
+   * The `settings()` of a generated sensor: the settings the author wrote on the annotation, and none of the ones left out, so
+   * that what stays unset takes Python's default.
+   */
+  private fun sensorSettingsMethod(method: ExecutableElement): MethodSpec? {
+    val written = sensorMirror(method).elementValues.entries.associate { it.key.simpleName.toString() to it.value.value }
+    val chain = CodeBlock.builder().add($$"return $T.defaults()", SENSOR_SETTINGS_TYPE)
+    var any = false
+    for (name in listOf("mode", "pokeInterval", "timeout", "maxWait", "exponentialBackoff", "softFail", "neverFail", "silentFail")) {
+      val value = written[name] ?: continue
+      any = true
+      when (name) {
+        "mode" -> chain.add($$".mode($T.$L)", SENSOR_MODE_TYPE, (value as VariableElement).simpleName)
+        "pokeInterval", "timeout", "maxWait" -> {
+          val text = value as String
+          if (text.isNotEmpty() || name == "pokeInterval") chain.add($$".$L($T.parse($S))", name, ClassName.get(Duration::class.java), text)
+        }
+        else -> chain.add($$".$L($L)", name, value)
+      }
+    }
+    if (!any) return null
+    return MethodSpec
+      .methodBuilder("settings")
+      .addAnnotation(Override::class.java)
+      .addModifiers(Modifier.PUBLIC)
+      .returns(SENSOR_SETTINGS_TYPE)
+      .addStatement($$"$L", chain.build())
+      .build()
+  }
+
+  /**
+   * Generates a sensor: a `BaseSensor` whose `poke` calls the author's method. Its `bind`, which the runner calls once for the run
+   * before anything else, reads the data parameters and makes the one object of the declaring class that every poke is on, so a
+   * failure to do either fails the task at once and is not a poke failure that `silentFail` or `neverFail` would handle. A
+   * `boolean` method is done with no value.
+   */
+  private fun buildSensor(decl: TaskDeclaration): TypeSpec {
+    val inner = decl.method
+    val result = sensorResult(inner)
+    val owner = ClassName.get(decl.owner)
+    val taken = decl.dataParams.mapTo(mutableSetOf("context", "client", LOOP_LOCAL)) { it.local }
+    val argsLocal = generateSequence("args") { "${it}_" }.first { it !in taken }
+    val ownerField = generateSequence("owner") { "${it}_" }.first { it !in taken }
+    val dataByName = decl.dataParams.associateBy { it.name }
+    val innerArgs =
+      with(processingEnv) {
+        inner.parameters.joinToString { param ->
+          val type = param.asType()
+          when {
+            isType(type, CLIENT_TYPE) -> "client"
+            isType(type, CONTEXT_TYPE) -> "context"
+            isLoop(type) -> LOOP_LOCAL
+            else -> "this.${dataByName.getValue(param.simpleName.toString()).local}"
+          }
+        }
+      }
+    val poke =
+      MethodSpec
+        .methodBuilder("poke")
+        .addAnnotation(Override::class.java)
+        .addModifiers(Modifier.PUBLIC)
+        .returns(ParameterizedTypeName.get(POKE_RESULT_TYPE, result))
+        .addParameter(CONTEXT_TYPE, "context")
+        .addParameter(CLIENT_TYPE, "client")
+        .addException(Exception::class.java)
+    inner.parameters.firstOrNull { with(processingEnv) { isLoop(it.asType()) } }?.let { param ->
+      val value = getLoopValueType(param.asType())
+      val target =
+        when (value) {
+          null -> CodeBlock.of($$"$T.class", TypeName.OBJECT)
+          is DeclaredType ->
+            if (value.typeArguments.isEmpty()) {
+              CodeBlock.of(
+                $$"$T.class",
+                TypeName.get(value),
+              )
+            } else {
+              CodeBlock.of($$"new $T<$T>() {}", TYPE_REF_TYPE, TypeName.get(value))
+            }
+          else -> CodeBlock.of($$"new $T<$T>() {}", TYPE_REF_TYPE, TypeName.get(value))
+        }
+      poke.addStatement($$"$T $L = $T.of(context, $L)", TypeName.get(param.asType()), LOOP_LOCAL, LOOPS_TYPE, target)
+    }
+    if (inner.returnType.kind == TypeKind.BOOLEAN) {
+      poke.addStatement(
+        $$"return this.$L.$L($L) ? $T.<$T>done(null) : $T.<$T>notDone()",
+        ownerField,
+        inner.simpleName,
+        innerArgs,
+        POKE_RESULT_TYPE,
+        VOID_TYPE,
+        POKE_RESULT_TYPE,
+        VOID_TYPE,
+      )
+    } else {
+      poke.addStatement($$"return this.$L.$L($L)", ownerField, inner.simpleName, innerArgs)
+    }
+    // The binding is a step of the run, before preExecute and outside the loop, so that a failure to read an argument or to make the
+    // object fails the task and is retried, which a poke's failure handling (silentFail, neverFail) must not decide.
+    val bind =
+      MethodSpec
+        .methodBuilder("bind")
+        .addAnnotation(Override::class.java)
+        .addModifiers(Modifier.PUBLIC)
+        .addParameter(CONTEXT_TYPE, "context")
+        .addParameter(CLIENT_TYPE, "client")
+        .addException(Exception::class.java)
+    val flatParams = decl.dataParams.filterNot { it.isTaskInput }
+    if (flatParams.isNotEmpty()) {
+      bind.addStatement($$"$T $L = $T.of(context, client, $L)", TASK_ARGS_TYPE, argsLocal, TASK_ARGS_TYPE, flatParams.size)
+    }
+    decl.dataParams.forEach { param ->
+      val paramType = TypeName.get(param.type)
+      if (param.isTaskInput) {
+        bind.addStatement($$"this.$L = $T.bindInput(context, client, $T.class)", param.local, ARG_VALUES_TYPE, paramType)
+      } else {
+        bind.addStatement($$"this.$L = $L", param.local, positionalAccess(argsLocal, param))
+      }
+    }
+    bind.addStatement($$"this.$L = new $T()", ownerField, owner)
+    val sensor =
+      TypeSpec
+        .classBuilder(decl.className)
+        .addModifiers(Modifier.PUBLIC, Modifier.FINAL, Modifier.STATIC)
+        .superclass(ParameterizedTypeName.get(BASE_SENSOR_TYPE, result))
+        .addSuperinterface(BOUND_SENSOR_TYPE)
+        .addField(owner, ownerField, Modifier.PRIVATE)
+    decl.dataParams.forEach { sensor.addField(TypeName.get(it.type), it.local, Modifier.PRIVATE) }
+    sensor.addMethod(bind.build())
+    sensor.addMethod(poke.build())
+    sensorSettingsMethod(inner)?.let { sensor.addMethod(it) }
+    return sensor.build()
   }
 
   /** The generated `onKill`, which calls [hook] on the object that runs the task method, once that object exists. */
@@ -1870,6 +2133,10 @@ private class DataParam(
 )
 
 private val OPERATOR_TYPE = ClassName.get(Operator::class.java)
+private val BASE_SENSOR_TYPE = ClassName.get(BaseSensor::class.java)
+private val POKE_RESULT_TYPE = ClassName.get(PokeResult::class.java)
+private val SENSOR_SETTINGS_TYPE = ClassName.get(SensorSettings::class.java)
+private val SENSOR_MODE_TYPE = ClassName.get(SensorMode::class.java)
 private val FINAL_OBJECT_METHODS = setOf("wait", "notify", "notifyAll", "getClass", "equals")
 private val DAG_DEF_TYPE = ClassName.get(DagDef::class.java)
 private val TASK_DEF_TYPE = ClassName.get(TaskDef::class.java)
@@ -1888,6 +2155,7 @@ private val MAPPED_TASK_REF_TYPE = ClassName.get(MappedTaskRef::class.java)
 private val TASK_HANDLE_TYPE = ClassName.get(TaskRef::class.java)
 private val TASK_TYPE = ClassName.get(Task::class.java)
 private val VALUE_TASK_TYPE = ClassName.get(ValueTask::class.java)
+private val BOUND_SENSOR_TYPE = ClassName.get(BoundSensor::class.java)
 private val STOPPABLE_TASK_TYPE = ClassName.get(StoppableTask::class.java)
 private val CONDITION_TASK_TYPE = ClassName.get(ConditionTask::class.java)
 private val CONDITION_REF_TYPE = ClassName.get(ConditionRef::class.java)
@@ -1912,6 +2180,9 @@ private val XCOM_SEQUENCE_TYPE = ClassName.get(XComSequence::class.java)
 
 /** The local the generated body reads a task method's injected `Loop<T>` into. */
 private const val LOOP_LOCAL = "airflowLoop"
+
+/** The most seconds a sensor duration of an annotation holds, as `SensorSettings` limits it. */
+private const val MAX_SENSOR_SECONDS_ANNOTATION = 86399999999999L
 
 /** Whether [t] is `Loop` or `Loop<T>`. */
 private fun ProcessingEnvironment.isLoop(t: TypeMirror): Boolean = isErasure(t, LOOP_TYPE)
@@ -1952,6 +2223,7 @@ private enum class TaskKind(
   val factory: String? = null,
 ) {
   TASK("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "call", VALUE_TASK_TYPE, null),
+  SENSOR("org.apache.airflow.sdk.Airflow.Task.Sensor", "@Airflow.Task.Sensor", "poke", BASE_SENSOR_TYPE, null),
   SETUP("org.apache.airflow.sdk.Airflow.Setup", "@Airflow.Setup", "call", VALUE_TASK_TYPE, null, "setup"),
   TEARDOWN("org.apache.airflow.sdk.Airflow.Teardown", "@Airflow.Teardown", "call", VALUE_TASK_TYPE, null, "teardown"),
   TRIGGER("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "execute", TASK_TYPE, null),
@@ -1969,7 +2241,7 @@ private enum class TaskKind(
      * The kinds an annotation declares. TRIGGER and OPERATOR are left out: it shares
      * [TASK]'s annotation and is told apart by the method's return type.
      */
-    val declaring = listOf(TASK, SETUP, TEARDOWN, CONDITION, SWITCH, UNTIL)
+    val declaring = listOf(TASK, SENSOR, SETUP, TEARDOWN, CONDITION, SWITCH, UNTIL)
   }
 }
 
@@ -2007,6 +2279,10 @@ private val RESERVED_GROUP_VIEW_NAMES: Set<String> =
 
 private val DAG_STRUCTURAL_ATTRIBUTES = setOf("id", "to")
 private val TASK_STRUCTURAL_ATTRIBUTES = setOf("id")
+
+/** The attributes of the sensor annotations that are Python's sensor settings. */
+private val SENSOR_ATTRIBUTES =
+  setOf("mode", "pokeInterval", "timeout", "maxWait", "exponentialBackoff", "softFail", "neverFail", "silentFail")
 
 private fun TypeName.boxIfPossible(): TypeName = if (this == TypeName.VOID || isPrimitive) box() else this
 

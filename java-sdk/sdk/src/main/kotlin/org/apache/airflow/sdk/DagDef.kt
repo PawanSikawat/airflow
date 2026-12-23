@@ -931,10 +931,14 @@ class TaskDef(
     }
 
     /**
-     * A task that runs the sensor [definition]. The class has no instance until the Dag is serialized or the task runs, so a
-     * constructor with side effects of a sensor that is only declared never runs.
+     * Creates a task that runs the sensor [definition], as [DagDef.task] does for a Dag.
+     *
+     * [DagDef.task] is the spelling user code uses; this is what a generated builder calls. The class has no instance until the Dag
+     * is serialized or the task runs, so a constructor with side effects of a sensor that is only declared never runs. The
+     * task's `definition` is an internal placeholder, because a sensor is not a [Task].
      */
-    internal fun sensor(
+    @JvmStatic
+    fun sensor(
       id: String,
       definition: Class<out BaseSensor<*>>,
     ): TaskDef = TaskDef(id, SensorPlaceholder::class.java).also { it.sensorClass = definition }

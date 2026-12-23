@@ -131,10 +131,10 @@ class Bundle(
    * there is no second name to keep in sync.
    *
    * An [Airflow.Dag] class contributes the Dag its generated builder builds; a
-   * class of [Airflow.TaskHandler] methods contributes each handler, bound to
-   * the Dag the Python file owns. A class can carry both.
+   * class of [Airflow.TaskHandler] or [Airflow.TaskHandler.Sensor] methods contributes each handler, bound to
+   * the Dag the Python file owns, a sensor's [Airflow.TaskHandler.Sensor] included. A class can carry both.
    *
-   * @param annotated A class carrying [Airflow.Dag] or [Airflow.TaskHandler].
+   * @param annotated A class carrying [Airflow.Dag], [Airflow.TaskHandler] or [Airflow.TaskHandler.Sensor].
    * @return This bundle, for chaining.
    * @throws IllegalArgumentException if the class has no generated code,
    *    because annotation processing did not run over it, or if the Dag's
@@ -148,7 +148,11 @@ class Bundle(
       val builder = generated(builderName(annotated.packageName, annotated.simpleName, dag.to), annotated, "builder")
       register(invokeGenerated(builder.getMethod("build")) as DagDef)
     }
-    if (dag == null || annotated.declaredMethods.any { it.isAnnotationPresent(Airflow.TaskHandler::class.java) }) {
+    if (dag == null ||
+      annotated.declaredMethods.any {
+        it.isAnnotationPresent(Airflow.TaskHandler::class.java) || it.isAnnotationPresent(Airflow.TaskHandler.Sensor::class.java)
+      }
+    ) {
       val registrar = generated(registrarName(annotated.name), annotated, "registrar")
       invokeGenerated(registrar.getMethod("registerInto", Bundle::class.java), this)
     }

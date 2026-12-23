@@ -559,6 +559,16 @@ abstract class GenerateDagDslTask : DefaultTask() {
             throw GradleException("Schema key '${it.key}' collides with a structural annotation attribute")
         }
 
+        // The sensor annotations carry the task attributes and then Python's sensor settings, so a schema key that
+        // camel-cases to one of those would declare it twice.
+        taskFields
+            .firstOrNull {
+                it.attribute in
+                    setOf("mode", "pokeInterval", "timeout", "maxWait", "exponentialBackoff", "softFail", "neverFail", "silentFail")
+            }?.let {
+                throw GradleException("Schema key '${it.key}' collides with an attribute of the sensor annotations")
+            }
+
         val outDir = targetDirectory.get().asFile.also { it.deleteRecursively() }
 
         fun attrLines(fields: List<DslField>): String =
@@ -638,7 +648,44 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |    /** Task ID. Empty derives it from the annotated function's name. */
             |    val id: String = "",
             |${attrLines(taskFields)}
-            |  )
+            |  ) {
+            |    /**
+            |     * Annotation to declare a sensor, which pokes until what it waits for is there. It stands where [Task] does, inside
+            |     * a [TaskGroup] class too, and has [Task]'s attributes, then Python's sensor settings. The method returns
+            |     * `boolean`, or a [PokeResult] to be done with a value:
+            |     *
+            |     * ```java
+            |     * @Airflow.Task.Sensor(id = "wait_for_file", mode = SensorMode.RESCHEDULE, pokeInterval = "PT5M")
+            |     * public boolean waitForFile(Client client) { return Files.exists(path); }
+            |     * ```
+            |     *
+            |     * Only the settings written at the use site are applied, so Python's defaults apply to what is left out. A
+            |     * sensor cannot be mapped, and it cannot be a setup, a teardown, a condition or a switch.
+            |     */
+            |    @Target(AnnotationTarget.FUNCTION)
+            |    @MustBeDocumented
+            |    annotation class Sensor(
+            |      /** Task ID. Empty derives it from the annotated function's name. */
+            |      val id: String = "",
+            |${attrLines(taskFields).prependIndent("  ")}
+            |      /** Whether the task keeps its worker slot between pokes ([SensorMode.POKE]) or gives it up ([SensorMode.RESCHEDULE]). */
+            |      val mode: SensorMode = SensorMode.POKE,
+            |      /** How long to wait between two pokes, as an ISO-8601 duration. It is also the base of the backoff. Python's default is a minute. */
+            |      val pokeInterval: String = "PT1M",
+            |      /** How long the sensor may run before it fails with a timeout, as an ISO-8601 duration. Empty takes `[sensors] default_timeout`. */
+            |      val timeout: String = "",
+            |      /** The longest wait between two pokes with an exponential backoff, as an ISO-8601 duration. Empty is no limit. */
+            |      val maxWait: String = "",
+            |      /** Whether the wait grows by a factor of two for each poke. */
+            |      val exponentialBackoff: Boolean = false,
+            |      /** Whether a timeout skips the task instead of failing it. It excludes [neverFail]. */
+            |      val softFail: Boolean = false,
+            |      /** Whether any failure of a poke skips the task. It excludes [softFail]. */
+            |      val neverFail: Boolean = false,
+            |      /** Whether a poke that throws is logged and counts as not done. */
+            |      val silentFail: Boolean = false,
+            |    )
+            |  }
             |
             |  /**
             |   * Annotation to declare a setup task, which provisions what the tasks after it use.
@@ -776,7 +823,43 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  annotation class TaskHandler(
             |    val dag: String,
             |    val task: String = "",
-            |  )
+            |  ) {
+            |    /**
+            |     * Annotation to declare the body of a stub task that is a sensor: the method pokes, and the SDK owns the loop. It
+            |     * takes the settings of [Task.Sensor], which a stub task has no task attributes beside, because the Python file
+            |     * declares those.
+            |     *
+            |     * ```java
+            |     * @Airflow.TaskHandler.Sensor(dag = "etl", task = "wait_for_report", mode = SensorMode.RESCHEDULE)
+            |     * public boolean ready(Client client) { ... }
+            |     * ```
+            |     *
+            |     * @param dag Dag ID as declared in the Python Dag file.
+            |     * @param task Task ID as declared by the `@task.stub` function. Empty derives it from the method's name.
+            |     */
+            |    @Target(AnnotationTarget.FUNCTION)
+            |    @MustBeDocumented
+            |    annotation class Sensor(
+            |      val dag: String,
+            |      val task: String = "",
+            |      /** Whether the task keeps its worker slot between pokes ([SensorMode.POKE]) or gives it up ([SensorMode.RESCHEDULE]). */
+            |      val mode: SensorMode = SensorMode.POKE,
+            |      /** How long to wait between two pokes, as an ISO-8601 duration. It is also the base of the backoff. Python's default is a minute. */
+            |      val pokeInterval: String = "PT1M",
+            |      /** How long the sensor may run before it fails with a timeout, as an ISO-8601 duration. Empty takes `[sensors] default_timeout`. */
+            |      val timeout: String = "",
+            |      /** The longest wait between two pokes with an exponential backoff, as an ISO-8601 duration. Empty is no limit. */
+            |      val maxWait: String = "",
+            |      /** Whether the wait grows by a factor of two for each poke. */
+            |      val exponentialBackoff: Boolean = false,
+            |      /** Whether a timeout skips the task instead of failing it. It excludes [neverFail]. */
+            |      val softFail: Boolean = false,
+            |      /** Whether any failure of a poke skips the task. It excludes [softFail]. */
+            |      val neverFail: Boolean = false,
+            |      /** Whether a poke that throws is logged and counts as not done. */
+            |      val silentFail: Boolean = false,
+            |    )
+            |  }
             |
             |  /**
             |   * Marks the method that stops a task when Airflow asks the task to stop.
