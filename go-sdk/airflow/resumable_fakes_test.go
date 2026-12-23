@@ -100,7 +100,10 @@ func encoded(value any) (any, bool, error) {
 	return decoded, decoded == nil, err
 }
 
-func (s *memStore) Get(_ context.Context, key string) (any, error) {
+func (s *memStore) Get(ctx context.Context, key string) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := s.record(storeCall{op: "get", key: key}); err != nil {
 		return nil, err
 	}
@@ -126,7 +129,10 @@ func (s *memStore) UnmarshalJSONValue(ctx context.Context, key string, pointer a
 	return json.Unmarshal(blob, pointer)
 }
 
-func (s *memStore) Set(_ context.Context, key string, value any, opts ...sdk.SetOption) error {
+func (s *memStore) Set(ctx context.Context, key string, value any, opts ...sdk.SetOption) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	stored, isNull, err := encoded(value)
 	if err != nil {
 		return fmt.Errorf("cannot set task state key %q: %w", key, err)
@@ -257,18 +263,20 @@ func (l *logSink) with(t *testing.T, msg string) []map[string]any {
 type resumableTry struct {
 	actx Context
 	logs *logSink
+	// sleeps are the waits that the try asked for, which the test does not wait for.
+	sleeps []time.Duration
 }
 
 // newResumableTry builds the context of try number try over store. Its context ends at
 // testDeadline, so a hung call fails the test.
-func newResumableTry(t *testing.T, store sdk.TaskStateStore, try int) resumableTry {
+func newResumableTry(t *testing.T, store sdk.TaskStateStore, try int) *resumableTry {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), testDeadline)
 	t.Cleanup(cancel)
 	return newResumableTryIn(ctx, store, try)
 }
 
-func newResumableTryIn(ctx context.Context, store sdk.TaskStateStore, try int) resumableTry {
+func newResumableTryIn(ctx context.Context, store sdk.TaskStateStore, try int) *resumableTry {
 	logs := &logSink{}
 	actx := NewContext(
 		ctx,
@@ -277,7 +285,7 @@ func newResumableTryIn(ctx context.Context, store sdk.TaskStateStore, try int) r
 		TaskInstance{DagID: "d", RunID: "r", TaskID: "t", TryNumber: try},
 		DagRun{DagID: "d", RunID: "r"},
 	)
-	return resumableTry{actx: actx, logs: logs}
+	return &resumableTry{actx: actx, logs: logs}
 }
 
 // tryResult is what a try returned, or that the process died in it.

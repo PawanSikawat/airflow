@@ -43,7 +43,7 @@ func execute[ID any](
 	try int,
 	job ResumableJob[ID],
 	opts ...ResumableOption,
-) (tryResult, resumableTry) {
+) (tryResult, *resumableTry) {
 	t.Helper()
 	return executeAt(t, store, try, testNow, job, opts...)
 }
@@ -56,7 +56,7 @@ func executeAt[ID any](
 	now time.Time,
 	job ResumableJob[ID],
 	opts ...ResumableOption,
-) (tryResult, resumableTry) {
+) (tryResult, *resumableTry) {
 	t.Helper()
 	attempt := newResumableTry(t, store, try)
 	return runWith(t, attempt, now, job, opts...), attempt
@@ -65,13 +65,19 @@ func executeAt[ID any](
 // runWith runs ExecuteResumable in the try attempt, with the clock set to now.
 func runWith[ID any](
 	t *testing.T,
-	attempt resumableTry,
+	attempt *resumableTry,
 	now time.Time,
 	job ResumableJob[ID],
 	opts ...ResumableOption,
 ) tryResult {
 	t.Helper()
-	env := resumableEnv{now: func() time.Time { return now }}
+	env := resumableEnv{
+		now: func() time.Time { return now },
+		sleep: func(_ context.Context, d time.Duration) error {
+			attempt.sleeps = append(attempt.sleeps, d)
+			return nil
+		},
+	}
 	return runTry(
 		t,
 		func() (any, error) { return executeResumable(attempt.actx, job, env, opts...) },
@@ -408,7 +414,7 @@ func TestExecuteResumableCrashPoints(t *testing.T) {
 		assert.Equal(t, "job-2", mustString(t, store, "remote_job_id"))
 	})
 	t.Run(
-		"P1 the job was accepted and the process died: the retry submits again",
+		"P1 accepted, then died: the retry submits again",
 		func(t *testing.T) {
 			// The documented gap, in Python too: no atomic submit and store exists across an external
 			// system. The first job is left running and nothing refers to it.
@@ -472,7 +478,7 @@ func TestExecuteResumableCrashPoints(t *testing.T) {
 		assert.Len(t, attempt.logs.with(t, "Reconnecting to existing job"), 1)
 	})
 	t.Run(
-		"P4 the poll finished and the result was not read: the retry takes it",
+		"P4 poll done, result unread: the retry takes it",
 		func(t *testing.T) {
 			store, job := newMemStore(), stringJobs()
 			job.resultHook = func(string) { crash() }

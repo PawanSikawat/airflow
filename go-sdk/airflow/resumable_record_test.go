@@ -741,7 +741,7 @@ func TestRecordOfAPollThatEnds(t *testing.T) {
 
 func TestRecordAfterACrashInTheSubmitPath(t *testing.T) {
 	t.Run(
-		"P2 the ID was stored and the record was not: the retry has no submitted_at",
+		"P2 ID stored, record not: the retry has no submitted_at",
 		func(t *testing.T) {
 			store, job := newMemStore(), stringJobs()
 			store.before = func(call storeCall) error {
@@ -766,7 +766,7 @@ func TestRecordAfterACrashInTheSubmitPath(t *testing.T) {
 		},
 	)
 	t.Run(
-		"P3 the poll was abandoned: the retry's entry carries the submit time",
+		"P3 poll abandoned: the retry carries the submit time",
 		func(t *testing.T) {
 			store, job := newMemStore(), stringJobs()
 			job.pollHook = func(string) error { crash(); return nil }

@@ -47,6 +47,7 @@ const (
 	decisionResubmitted      durableDecision = "resubmitted"
 	decisionReconnected      durableDecision = "reconnected"
 	decisionAlreadySucceeded durableDecision = "already_succeeded"
+	decisionResumed          durableDecision = "resumed"
 )
 
 // The states a record entry has, besides null.
