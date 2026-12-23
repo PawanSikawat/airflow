@@ -21,7 +21,7 @@ package org.apache.airflow.sdk
 
 /**
  * What a Dag declares as the work of a task by class: the type of the `definition` argument of [DagDef.task],
- * [TaskGroupRef.task] and [Bundle.register]. A [Task] is one; the SDK reads no other implementation, and a class that
- * implements this interface but is neither a [Task] nor a sensor is refused when it is declared.
+ * [TaskGroupRef.task] and [Bundle.register]. A [Task] is one, and so is a [org.apache.airflow.sdk.provider.BaseSensor]. The SDK
+ * reads no other implementation, and a class that implements this interface but is neither is refused when it is declared.
  */
 interface TaskDefinition

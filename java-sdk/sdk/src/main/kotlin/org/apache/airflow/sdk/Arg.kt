@@ -80,7 +80,7 @@ open class TaskRef<T> internal constructor(
    * [DagDef.task] is configured where it is created.
    *
    * See [TaskDef.config] for the keys, including `"on_failure_fail_dagrun"`, which only a teardown takes
-   * as `true`, and `"trigger_rule"`, which a teardown does not take.
+   * as `true`, `"trigger_rule"`, which a teardown does not take, and the sensor keys that only a sensor takes.
    *
    * @param key Airflow task setting name.
    * @param value Value matching the key's schema type.

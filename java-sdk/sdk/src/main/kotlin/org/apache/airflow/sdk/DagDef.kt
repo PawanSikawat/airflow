@@ -22,12 +22,15 @@ package org.apache.airflow.sdk
 import org.apache.airflow.sdk.execution.Logger
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
+import org.apache.airflow.sdk.internal.SENSOR_CONFIG_KEYS
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
+import org.apache.airflow.sdk.internal.applySensorConfig
 import org.apache.airflow.sdk.internal.checkConfigValue
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
 import org.apache.airflow.sdk.internal.deriveTaskId
 import org.apache.airflow.sdk.internal.validateTaskInput
+import org.apache.airflow.sdk.provider.BaseSensor
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.Throws
 
@@ -136,11 +139,12 @@ class DagDef(
    * ```
    *
    * @param id Task identifier, unique within this Dag.
-   * @param definition Class that implements [Task]. Must have a public no-arg
-   *    constructor.
+   * @param definition Class that implements [Task], or that extends [org.apache.airflow.sdk.provider.BaseSensor], which declares
+   *    a sensor. Must have a public no-arg constructor. A sensor takes the sensor keys in [TaskDef.config], and is never made
+   *    until the Dag is serialized or the task runs.
    * @return The handle representing this task.
    * @throws IllegalArgumentException if a task with the same ID is already
-   *    registered, or if [definition] is a [TaskDefinition] that is not a [Task].
+   *    registered, or if [definition] is a [TaskDefinition] that is neither a [Task] nor a sensor.
    */
   fun <T> task(
     id: String,
@@ -830,6 +834,12 @@ class TaskDef(
   /** The operator this task runs and its arguments, for a task declared from an [OperatorTask]; null otherwise. */
   internal var operatorTask: OperatorTaskImpl<*>? = null
 
+  /** The sensor class this task runs, for a task declared from a [BaseSensor]; null otherwise. */
+  internal var sensorClass: Class<out BaseSensor<*>>? = null
+
+  /** What the Dag set with `config` for a sensor: Python's names, never written to the serialized Dag. */
+  internal var sensorConfig: SensorSettings = SensorSettings.defaults()
+
   /** What a mapped task is given for each parameter; null for a task that is not mapped. */
   internal var mapped: MappedSpec? = null
 
@@ -843,6 +853,11 @@ class TaskDef(
    * `"queue"`, `"retry_delay"`); unknown keys, mismatched
    * value types and a blank `"queue"` are rejected on the call, so mistakes
    * surface where the task is defined.
+   *
+   * A sensor, which is a task declared from a [org.apache.airflow.sdk.provider.BaseSensor] class, also takes the keys of Python's
+   * `BaseSensorOperator`: `"mode"` ([SensorMode]), `"poke_interval"`, `"timeout"` and `"max_wait"` ([java.time.Duration], not
+   * negative), and `"exponential_backoff"`, `"soft_fail"`, `"never_fail"` and `"silent_fail"` ([Boolean]). They override what the
+   * class says in its `settings()`, and any other task refuses them as unknown keys.
    *
    * `"on_failure_fail_dagrun"` is a setting of a teardown alone, as in Python: `true` is rejected on any
    * other task, and `false` is accepted and ignored. `"trigger_rule"` is not a setting of a teardown, which
@@ -862,6 +877,18 @@ class TaskDef(
     key: String,
     value: Any?,
   ): TaskDef {
+    when {
+      // A sensor keeps its settings apart from the schema keys: Python serializes none of them.
+      sensorClass != null && key in SENSOR_CONFIG_KEYS -> sensorConfig = applySensorConfig(sensorConfig, key, value)
+      else -> configSchemaKey(key, value)
+    }
+    return this
+  }
+
+  private fun configSchemaKey(
+    key: String,
+    value: Any?,
+  ) {
     when (key) {
       "on_failure_fail_dagrun" -> {
         val enabled = checkConfigValue("task", mapOf(key to SchemaFields.ON_FAILURE_FAIL_DAGRUN), key, value) as Boolean
@@ -884,7 +911,6 @@ class TaskDef(
       }
       else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
     }
-    return this
   }
 
   companion object {
@@ -897,11 +923,21 @@ class TaskDef(
       dagId: String,
       definition: Class<out TaskDefinition>,
     ): TaskDef {
+      if (BaseSensor::class.java.isAssignableFrom(definition)) return sensor(id, definition.asSubclass(BaseSensor::class.java))
       require(Task::class.java.isAssignableFrom(definition)) {
         "Task '$id' of Dag '$dagId' runs class ${definition.name}, which is a TaskDefinition but neither a Task nor a BaseSensor"
       }
       return TaskDef(id, definition.asSubclass(Task::class.java))
     }
+
+    /**
+     * A task that runs the sensor [definition]. The class has no instance until the Dag is serialized or the task runs, so a
+     * constructor with side effects of a sensor that is only declared never runs.
+     */
+    internal fun sensor(
+      id: String,
+      definition: Class<out BaseSensor<*>>,
+    ): TaskDef = TaskDef(id, SensorPlaceholder::class.java).also { it.sensorClass = definition }
 
     /**
      * Creates a setup task, as [DagDef.setup] does for a Dag.

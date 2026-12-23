@@ -25,10 +25,13 @@ import org.apache.airflow.sdk.StoppableTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.execution.comm.StartupDetails
+import org.apache.airflow.sdk.internal.BoundSensor
 import org.apache.airflow.sdk.internal.OperatorSpec
 import org.apache.airflow.sdk.internal.ParamField
 import org.apache.airflow.sdk.internal.ValueTask
 import org.apache.airflow.sdk.internal.decodeParam
+import org.apache.airflow.sdk.internal.overridesOperatorHook
+import org.apache.airflow.sdk.provider.BaseSensor
 import org.apache.airflow.sdk.provider.Operator
 
 /**
@@ -263,4 +266,61 @@ internal class OperatorRun(
     client: Client,
     result: Any?,
   ) = operator.postExecute(context, client, result)
+}
+
+/**
+ * Runs a [BaseSensor]: the loop is its `execute`, and a value it is done with is its result. A sensor is a task with no
+ * arguments of its own, and its optional methods are those of [Operator].
+ *
+ * The result is pushed unless it is `null`: `done(null)` is a sensor that is done with no value, which pushes nothing, as Python's
+ * `PokeReturnValue` with no value does. Whether there is a value is only known once the loop ends, so [returnsValue] is read after
+ * [execute], which is when the runner reads it.
+ */
+@Suppress("UNCHECKED_CAST")
+internal class SensorOperator(
+  sensor: BaseSensor<*>,
+) : LifecycleOperator {
+  private val sensor = sensor as BaseSensor<Any?>
+  private var result: Any? = null
+
+  override val returnsValue: Boolean get() = result != null
+  override val hasPreExecute: Boolean = sensor.javaClass.overridesOperatorHook("preExecute", Context::class.java, Client::class.java)
+  override val hasPostExecute: Boolean =
+    sensor.javaClass.overridesOperatorHook("postExecute", Context::class.java, Client::class.java, Any::class.java)
+  private val hasOnKill = sensor.javaClass.overridesOperatorHook("onKill", Context::class.java, Client::class.java)
+
+  override fun construct(
+    request: StartupDetails,
+    taskDef: TaskDef,
+    context: Context,
+    client: Client,
+  ) {
+    // Before preExecute and outside the loop, so a failure here is not a poke failure that silentFail or neverFail would handle.
+    (sensor as? BoundSensor)?.bind(context, client)
+  }
+
+  override fun templateValues(): Map<String, Any?> = emptyMap()
+
+  override fun setRendered(
+    name: String,
+    rendered: Any?,
+  ) = throw IllegalStateException("A sensor has no template field '$name'")
+
+  override fun stopHook(client: Client): ((Context) -> Unit)? = if (hasOnKill) { context -> sensor.onKill(context, client) } else null
+
+  override fun preExecute(
+    context: Context,
+    client: Client,
+  ) = sensor.preExecute(context, client)
+
+  override fun execute(
+    context: Context,
+    client: Client,
+  ): Any? = sensor.execute(context, client).also { result = it }
+
+  override fun postExecute(
+    context: Context,
+    client: Client,
+    result: Any?,
+  ) = sensor.postExecute(context, client, result)
 }

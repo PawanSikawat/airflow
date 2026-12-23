@@ -41,6 +41,7 @@ import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.internal.MappedArgs
 import org.apache.airflow.sdk.internal.OperatorSpec
+import org.apache.airflow.sdk.provider.BaseSensor
 import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
 import org.apache.airflow.sdk.toDateTime
@@ -229,6 +230,7 @@ internal object TaskRunner {
     request: StartupDetails,
     client: Client,
     cancellation: Cancellation? = null,
+    env: (String) -> String? = System::getenv,
   ): Any {
     val taskDef =
       bundle.taskDef(request.ti.dagId, request.ti.taskId)
@@ -246,7 +248,7 @@ internal object TaskRunner {
     }
     step(request, Steps.RESOLVE)
     val operatorSpec = taskDef.operatorTask?.spec
-    val definition: Class<*> = operatorSpec?.operatorClass ?: taskDef.definition
+    val definition: Class<*> = operatorSpec?.operatorClass ?: taskDef.sensorClass ?: taskDef.definition
     val instance =
       try {
         definition.getDeclaredConstructor().newInstance()
@@ -273,7 +275,7 @@ internal object TaskRunner {
         return TaskResult.failure(request.tiContext.shouldRetry)
       }
     return try {
-      lifecycle(request, taskDef, instance, operatorSpec, client, cancellation)
+      lifecycle(request, taskDef, instance, operatorSpec, client, cancellation, env)
     } catch (e: Throwable) {
       outcomeOf(request, e)
     }
@@ -287,9 +289,14 @@ internal object TaskRunner {
     operatorSpec: OperatorSpec?,
     client: Client,
     cancellation: Cancellation?,
+    env: (String) -> String?,
   ): Any {
     val operator: LifecycleOperator =
-      if (operatorSpec == null) TaskOperator(instance as Task) else OperatorRun(instance, operatorSpec)
+      when {
+        operatorSpec != null -> OperatorRun(instance, operatorSpec)
+        taskDef.sensorClass != null -> SensorOperator(instance as BaseSensor<*>)
+        else -> TaskOperator(instance as Task)
+      }
     step(request, Steps.CONSTRUCT)
     val context = Context.from(request, taskDef, cancellation)
     // Held before anything else runs, so that a stop during construct or render calls onKill too.
@@ -299,6 +306,7 @@ internal object TaskRunner {
         rescheduleCount = request.tiContext?.taskRescheduleCount ?: 0,
         firstStart = request.tiContext?.firstTaskRescheduleStartDate.toDateTime(),
         fetchFirstStart = { client.impl.getTaskRescheduleStartDate(request.ti.id) },
+        getenv = env,
       )
     context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
     operator.construct(request, taskDef, context, client)

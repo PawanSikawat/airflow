@@ -190,6 +190,7 @@ object Refs {
     require(def.id !in active.byTaskId) {
       "Task '${def.id}' is wired more than once with arguments; call it once and reuse the handle it returned"
     }
+    require(def.sensorClass == null) { "Task '${def.id}' is a sensor, which cannot be mapped" }
     val spec = MappedSpec(inputs)
     spec.upstreams().forEach { def.dependsOn(it) }
     def.mapped = spec

@@ -33,6 +33,7 @@ import org.apache.airflow.sdk.MappedSpec
 import org.apache.airflow.sdk.MappedTaskRef
 import org.apache.airflow.sdk.OperatorArg
 import org.apache.airflow.sdk.OperatorTaskImpl
+import org.apache.airflow.sdk.SensorMode
 import org.apache.airflow.sdk.SourceNode
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
@@ -44,7 +45,10 @@ import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
+import org.apache.airflow.sdk.internal.layeredSensorSettings
+import org.apache.airflow.sdk.provider.BaseSensor
 import org.msgpack.core.MessagePack
+import java.lang.reflect.InvocationTargetException
 import java.nio.file.InvalidPathException
 import java.nio.file.Paths
 import java.time.Duration
@@ -180,6 +184,7 @@ private fun serializeTask(
     // is unconditional here too. Java tasks have no template fields.
     data["template_fields"] = emptyList<Any?>()
     argBindings(taskId, def)?.let { data["_arg_bindings"] = it }
+    def.sensorClass?.let { writeSensor(data, taskId, def, it) }
   }
   val mapped = def.mapped
   // The Java runtime runs every task of a Java Dag, a trigger task included, so
@@ -225,6 +230,46 @@ private fun serializeTask(
     "__type" to "operator",
     "__var" to data,
   )
+}
+
+/** The colour Python gives a sensor, which `compare.py` compares. The serializer owns it: a task has no `config` key for it. */
+private const val SENSOR_UI_COLOR = "#e6f1f2"
+
+/**
+ * What Python's serializer writes for a sensor, and nothing else about it: `_is_sensor`, the `reschedule` flag that the Dag
+ * processor and the scheduler read, and the colour. The eight settings are inert there, so they are never written; the runtime
+ * takes them from the sensor class and from the Dag's own bundle when the task runs. `reschedule` is the mode of the sensor as it
+ * will run, so it reads `settings()` of an instance made now, which is the only moment the SDK makes one apart from a run.
+ *
+ * @throws IllegalStateException if the class cannot be created or its `settings()` fails, or both flags are set.
+ */
+private fun writeSensor(
+  data: MutableMap<String, Any?>,
+  taskId: String,
+  def: TaskDef,
+  sensorClass: Class<out BaseSensor<*>>,
+) {
+  val own =
+    try {
+      sensorClass.getDeclaredConstructor().newInstance().settings()
+    } catch (e: InvocationTargetException) {
+      throw IllegalStateException(
+        "Cannot create sensor class ${sensorClass.name} to read its settings(): ${(e.cause ?: e).message}",
+        e.cause ?: e,
+      )
+    } catch (e: ReflectiveOperationException) {
+      throw IllegalStateException(
+        "Cannot create sensor class ${sensorClass.name} to read its settings(): Cannot instantiate task class. " +
+          "A task class must be public, concrete, and declare a public no-argument constructor",
+        e,
+      )
+    } catch (e: Exception) {
+      throw IllegalStateException("Cannot create sensor class ${sensorClass.name} to read its settings(): ${e.message}", e)
+    }
+  val layered = layeredSensorSettings(def.owner?.id ?: "", taskId, own, def.sensorConfig)
+  data["_is_sensor"] = true
+  data["reschedule"] = layered.mode == SensorMode.RESCHEDULE
+  data["ui_color"] = SENSOR_UI_COLOR
 }
 
 /** The settings a mapped task keeps on the task itself; every other one belongs to its `partial_kwargs`. */

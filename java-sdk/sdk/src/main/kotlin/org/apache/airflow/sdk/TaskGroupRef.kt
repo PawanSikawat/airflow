@@ -70,11 +70,11 @@ open class TaskGroupRef internal constructor(
    * its handle.
    *
    * @param id Task ID within this group; the task's ID is `<group ID>.<id>`.
-   * @param definition Class that implements [Task]. Must have a public no-arg
-   *    constructor.
+   * @param definition Class that implements [Task], or that extends [org.apache.airflow.sdk.provider.BaseSensor]. Must have a
+   *    public no-arg constructor.
    * @return The handle representing this task.
    * @throws IllegalArgumentException if the Dag already has a task or task
-   *    group with the resulting ID, or if [definition] is a [TaskDefinition] that is not a [Task].
+   *    group with the resulting ID, or if [definition] is a [TaskDefinition] that is neither a [Task] nor a sensor.
    */
   fun <T> task(
     id: String,

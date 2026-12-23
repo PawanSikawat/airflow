@@ -164,10 +164,11 @@ class Bundle(
    *
    * @param dagId Dag ID as declared in the Python Dag file.
    * @param taskId Task ID as declared by the `@task.stub` function.
-   * @param definition Class that implements [Task].
+   * @param definition Class that implements [Task], or that extends [org.apache.airflow.sdk.provider.BaseSensor], which makes the
+   *    stub task a sensor.
    * @return This bundle, for chaining.
    * @throws IllegalArgumentException if a Dag declared in Java already holds
-   *    that ID, or if [definition] is a [TaskDefinition] that is not a [Task].
+   *    that ID, or if [definition] is a [TaskDefinition] that is neither a [Task] nor a sensor.
    * @throws IllegalStateException if [Server.serve] has already been called.
    */
   fun register(

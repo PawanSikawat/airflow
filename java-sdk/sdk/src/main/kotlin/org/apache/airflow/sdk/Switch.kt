@@ -206,6 +206,9 @@ internal class SwitchDef : DeciderDef {
         "task that triggers a Dag run has none. Put the trigger downstream of an ordinary task and " +
         "let the switch choose that task, since Airflow skips the downstream of a skipped task"
     }
+    require(case.sensorClass == null) {
+      "Switch '${decider.id}' cannot choose '${case.id}': a switch names its case by a Task class, and a sensor is not a Task"
+    }
     // A switch names its case by class, so two cases sharing one would be
     // indistinguishable.
     options.firstOrNull { it.definition == case.definition }?.let { first ->
