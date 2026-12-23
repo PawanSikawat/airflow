@@ -201,6 +201,15 @@ class AirflowClient:
             endpoint = f"{endpoint}/{key}"
         return self._make_request(method="GET", endpoint=f"{endpoint}?map_index={map_index}")
 
+    def get_durable_execution(self, dag_id: str, run_id: str, task_id: str, map_index: int = -1):
+        """Get what each try of a resumable task did with its external job, as the logs banner reads it."""
+        return self._make_request(
+            method="GET",
+            endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/durable",
+            base_url=f"http://{DOCKER_COMPOSE_HOST_PORT}/ui",
+            params={"map_index": map_index},
+        )
+
     def set_variable(self, key: str, value: str, description: str | None = None):
         """Create or replace an Airflow Variable via API."""
         body = {"key": key, "value": value, "description": description}

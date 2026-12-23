@@ -67,6 +67,8 @@ from airflow_e2e_tests.constants import (
     LANG_SDK_XCOM_OBJECT_STORAGE_COMPOSE_PATH,
     LOCALSTACK_PATH,
     LOGS_FOLDER,
+    MOCK_JOB_SERVER_COMPOSE_PATH,
+    MOCK_JOB_SERVER_SCRIPT_PATH,
     NODE_IMAGE,
     OPENLINEAGE_COMPAT_DB_COMPOSE_PATH,
     OPENLINEAGE_COMPOSE_PATH,
@@ -803,6 +805,20 @@ def _setup_go_sdk_integration(dot_env_file, tmp_dir):
     _write_state_store_retention_config(tmp_dir)
 
 
+def _setup_mock_job_server(dot_env_file, tmp_dir):
+    """
+    Add the mock background job API of the resumable job e2e tests to the stack.
+
+    The go_sdk and java_sdk modes share it: the compose override runs ``mock-job-server.mjs`` on ``NODE_IMAGE``
+    as the ``mock-job-server`` service, which the stack reaches at http://mock-job-server:8787. It appends to the
+    ``.env`` file, so call it after the mode's own setup, which writes the file.
+    """
+    copyfile(MOCK_JOB_SERVER_COMPOSE_PATH, tmp_dir / "mock-job-server.yml")
+    with dot_env_file.open("a") as env:
+        env.write(f"NODE_IMAGE={NODE_IMAGE}\n")
+        env.write(f"MOCK_JOB_SERVER_SCRIPT_PATH={MOCK_JOB_SERVER_SCRIPT_PATH}\n")
+
+
 def _setup_yaml_dag_integration(dot_env_file, tmp_dir):
     """Set up the yaml_dag E2E test mode.
 
@@ -1133,6 +1149,10 @@ def spin_up_airflow_environment(tmp_path_factory: pytest.TempPathFactory):
     elif E2E_TEST_MODE == "lang_sdk_xcom_object_storage":
         compose_file_names.extend(["localstack.yml", "ts.yml", "lang-sdk-xcom-object-storage.yml"])
         _setup_lang_sdk_xcom_object_storage_integration(dot_env_file, tmp_dir)
+
+    if E2E_TEST_MODE in {"go_sdk", "java_sdk"}:
+        compose_file_names.append("mock-job-server.yml")
+        _setup_mock_job_server(dot_env_file, tmp_dir)
 
     #
     # Please Do not use this Fernet key in any deployments! Please generate your own key.

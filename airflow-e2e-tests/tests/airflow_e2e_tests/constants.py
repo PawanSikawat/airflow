@@ -127,6 +127,13 @@ NODE_IMAGE = os.environ.get("NODE_IMAGE", "node:22-slim")
 # Writable HOME for the containerized pnpm build; gitignored, caches persist.
 TS_SDK_BUILD_HOME_PATH = AIRFLOW_ROOT_PATH / "files" / "pnpm-home"
 
+# The mock background job API of the resumable job e2e tests of the go_sdk and java_sdk modes. It is a Node script
+# that runs as the ``mock-job-server`` service of mock-job-server.yml, on NODE_IMAGE. The stack reaches it at
+# http://mock-job-server:8787, and the tests on the host at MOCK_JOB_SERVER_URL.
+MOCK_JOB_SERVER_COMPOSE_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "mock-job-server.yml"
+MOCK_JOB_SERVER_SCRIPT_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "mock-job-server.mjs"
+MOCK_JOB_SERVER_URL = os.environ.get("MOCK_JOB_SERVER_URL", "http://localhost:8787")
+
 # YAML Dag E2E test paths
 YAML_DAGS_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "yaml-dags"
 YAML_DAG_COMPOSE_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "yaml-dag.yml"
