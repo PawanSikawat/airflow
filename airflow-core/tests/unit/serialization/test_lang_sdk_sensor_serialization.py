@@ -14,7 +14,13 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""A sensor of a Lang SDK Dag is read from the same keys Python writes for a sensor."""
+"""
+A sensor of a Lang SDK Dag is read from the keys Python writes for a sensor.
+
+Python writes only ``_is_sensor``, ``reschedule`` and the class's ``ui_color`` for a sensor. It leaves
+``mode``, ``poke_interval``, ``timeout`` and the other settings out, because the Python worker reads them from
+the operator it builds, so a Lang SDK writes none of them either.
+"""
 
 from __future__ import annotations
 
@@ -27,14 +33,7 @@ from airflow.ti_deps.deps.ready_to_reschedule import ReadyToRescheduleDep
 SENSOR_KEYS = {
     "_is_sensor": True,
     "reschedule": True,
-    "mode": "reschedule",
-    "poke_interval": 5.0,
-    "timeout": 300.0,
-    "exponential_backoff": True,
-    "max_wait": 8.0,
-    "soft_fail": False,
-    "never_fail": False,
-    "silent_fail": False,
+    "ui_color": "#e6f1f2",
     "is_stub": True,
 }
 
@@ -60,18 +59,15 @@ def test_sensor_payload_gets_the_reschedule_dependency():
     assert any(isinstance(dep, ReadyToRescheduleDep) for dep in task.deps)
     assert task.is_stub
     assert task.reschedule is True
-    assert task.mode == "reschedule"
-    assert task.poke_interval == 5.0
-    assert task.timeout == 300.0
+    assert task.ui_color == "#e6f1f2"
 
 
 def test_poke_mode_sensor_still_gets_the_reschedule_dependency():
     """The scheduler holds a sensor that reschedules itself no matter how its mode is declared."""
-    task = _load_task(_payload(**{**SENSOR_KEYS, "reschedule": False, "mode": "poke"}))
+    task = _load_task(_payload(**{**SENSOR_KEYS, "reschedule": False}))
 
     assert any(isinstance(dep, ReadyToRescheduleDep) for dep in task.deps)
     assert task.reschedule is False
-    assert task.mode == "poke"
 
 
 @pytest.mark.parametrize("task_keys", [{"is_stub": True}, {"is_stub": True, "reschedule": False}])
