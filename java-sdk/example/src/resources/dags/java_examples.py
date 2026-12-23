@@ -124,3 +124,16 @@ def java_task_handler_xcom_casting_example():
 java_task_handler_interface_example()
 java_task_handler_annotation_example()
 java_task_handler_xcom_casting_example()
+
+
+@task.stub(queue="java")
+def wait_for_report(): ...
+
+
+@dag(dag_id="java_task_handler_sensor_example")
+def java_task_handler_sensor_example():
+    """Run a stub task whose body is a Java sensor, which Airflow holds in up_for_reschedule between pokes."""
+    wait_for_report()
+
+
+java_task_handler_sensor_example()

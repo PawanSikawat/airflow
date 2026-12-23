@@ -187,6 +187,26 @@ public class TestBundleBuilder implements BundleBuilder {
     }
   }
 
+  /**
+   * The body of the stub task of {@code java_sensors_stub}, which is a sensor in reschedule mode: Airflow holds the task in
+   * up_for_reschedule between pokes, and the Python Dag declares nothing about it. It is done once the test sets the Variable
+   * of the Dag run.
+   */
+  public static class SensorHandlers {
+    public static final String READY_KEY_PREFIX = "java_sensors_stub_ready_";
+
+    @Airflow.TaskHandler.Sensor(
+        dag = "java_sensors_stub",
+        task = "wait_for_report",
+        mode = SensorMode.RESCHEDULE,
+        pokeInterval = "PT5S",
+        timeout = "PT5M")
+    public PokeResult<String> waitForReport(Context context, Client client) {
+      var value = client.getVariable(READY_KEY_PREFIX + context.dagRun.runId);
+      return value == null ? PokeResult.notDone() : PokeResult.done(value.toString());
+    }
+  }
+
   /** The handler of {@code java_task_context_stub}: reports the task context as plain values. */
   public static class TaskContextHandlers {
     private static String format(OffsetDateTime time) {
@@ -255,7 +275,8 @@ public class TestBundleBuilder implements BundleBuilder {
             .register(OnKillHandlers.class)
             .register(MappedHandlers.class)
             .register(TaskContextHandlers.class)
-            .register(OperatorHandlers.class);
+            .register(OperatorHandlers.class)
+            .register(SensorHandlers.class);
     Server.create(args).serve(bundle);
   }
 }

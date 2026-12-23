@@ -150,7 +150,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no @Airflow.Result annotation or result() method yet |
-| capability: `sensors` | MAY † | ✗ | – | – | no sensor API yet |
+| capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | a BaseSensor class with DagDef.task, or @Airflow.Task.Sensor |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
@@ -159,7 +159,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |
-| capability: `sensors` | MAY | ✗ | – | – | no sensor API yet |
+| capability: `sensors` | MAY | ✓ | 3.5.0 | 1.1.0 | @Airflow.TaskHandler.Sensor, or a BaseSensor class with Bundle.register |
 | **Task runtime** |  |  |  |  |  |
 | capability: `task-logging` | MUST | ✓ | 3.4.0 | 1.0.0 | SLF4J + JPL bridged to the task log |
 | capability: `xcom-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
@@ -180,7 +180,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | state: `up_for_retry` | MUST | ✓ | 3.4.0 | 1.0.0 | RetryTask |
 | state: `skipped` | SHOULD | ✓ | 3.4.0 | 1.0.0 | AirflowSkipException, and a TriggerDagRun task that skips an existing run |
 | state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | a TriggerDagRun task that waits with deferrable |
-| state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
+| state: `up_for_reschedule` | MAY | ✓ | 3.5.0 | 1.1.0 | a sensor in reschedule mode |
 | state: `awaiting_input` | MAY | ✗ | – | – | runtime does not emit AwaitInputTask yet |
 | state: `removed` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 

@@ -45,7 +45,10 @@ public class ExampleBundleBuilder {
         .register(org.apache.airflow.example.nativedag.CappedLoopExample.class)
         .register(org.apache.airflow.example.nativedag.MappedExample.class)
         .register(org.apache.airflow.example.nativedag.TaskContextExample.class)
-        .register(org.apache.airflow.example.nativedag.OperatorExample.class);
+        .register(org.apache.airflow.example.nativedag.OperatorExample.class)
+        .register(org.apache.airflow.example.nativedag.SensorsExample.class)
+        .register(org.apache.airflow.example.nativedag.SensorsExample.buildClassDag())
+        .register(org.apache.airflow.example.nativedag.SensorsExample.Handlers.class);
   }
 
   public static void main(String[] args) {

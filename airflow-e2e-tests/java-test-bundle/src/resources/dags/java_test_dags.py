@@ -152,3 +152,16 @@ def java_operator_stub():
 
 
 java_operator_stub()
+
+
+@task.stub(queue="java-test")
+def wait_for_report(): ...
+
+
+@dag(dag_id="java_sensors_stub")
+def java_sensors_stub():
+    """Run a Java sensor as the body of a stub task, which Airflow holds in up_for_reschedule between pokes."""
+    wait_for_report()
+
+
+java_sensors_stub()

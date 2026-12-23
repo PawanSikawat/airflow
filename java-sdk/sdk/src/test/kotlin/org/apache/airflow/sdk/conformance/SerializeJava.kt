@@ -42,6 +42,8 @@ import org.apache.airflow.sdk.Deps
 import org.apache.airflow.sdk.Label
 import org.apache.airflow.sdk.LoopDecision
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.PokeResult
+import org.apache.airflow.sdk.SensorMode
 import org.apache.airflow.sdk.SwitchRef
 import org.apache.airflow.sdk.SwitchTask
 import org.apache.airflow.sdk.Task
@@ -53,6 +55,7 @@ import org.apache.airflow.sdk.execution.serializeDag
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
 import org.apache.airflow.sdk.internal.SchemaFields
+import org.apache.airflow.sdk.provider.BaseSensor
 import java.io.File
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -173,6 +176,14 @@ class ConformanceUntil : UntilTask {
   ) = LoopDecision(true)
 }
 
+// A sensor that the YAML gives its settings through `config`, which is how a Dag overrides what a sensor class says.
+class ConformanceSensor : BaseSensor<Any?>() {
+  override fun poke(
+    context: Context,
+    client: Client,
+  ): PokeResult<Any?> = PokeResult.done(null)
+}
+
 // Never run, only serialized, so any task class will do.
 class ConformanceSwitch : SwitchTask {
   override fun choose(
@@ -225,6 +236,7 @@ private fun buildDag(case: JsonNode): DagDef {
     val localId = task.path("task_id").asText()
     val branch = task.path("branch")
     val trigger = task.path("trigger_dag_run")
+    val sensor = task.path("sensor")
     val flag = { key: String -> task.path(key).let { !it.isMissingNode && strictBoolean(key, it) } }
     val isSetup = flag("is_setup")
     val isTeardown = flag("is_teardown")
@@ -235,6 +247,7 @@ private fun buildDag(case: JsonNode): DagDef {
     }
     val definition =
       when {
+        !sensor.isMissingNode -> ConformanceTask1::class.java
         branch.isMissingNode -> {
           require(unusedTaskClasses.hasNext()) {
             "Dag '${dag.id}' has more tasks than the ${taskPool.size} classes in taskPool; add a ConformanceTask class"
@@ -246,6 +259,16 @@ private fun buildDag(case: JsonNode): DagDef {
       }
     val ref =
       when {
+        !sensor.isMissingNode -> {
+          require(branch.isMissingNode && trigger.isMissingNode && !isSetup && !isTeardown) {
+            "task '$localId': a sensor is a plain task, and takes no branch, trigger_dag_run, is_setup or is_teardown"
+          }
+          if (groupId.isEmpty()) {
+            dag.task<Any?>(localId, ConformanceSensor::class.java)
+          } else {
+            groups.getValue(groupId).task<Any?>(localId, ConformanceSensor::class.java)
+          }.also { sensor.fields().forEach { (key, value) -> it.config(key, sensorValue(key, value)) } }
+        }
         !trigger.isMissingNode ->
           triggerDagRun(trigger).let {
             val group = if (groupId.isEmpty()) null else groups.getValue(groupId)
@@ -351,6 +374,18 @@ private fun triggerDateTime(text: String): OffsetDateTime = OffsetDateTime.parse
 /** The handle of a task declared as a decider, whose type argument no caller reads. */
 @Suppress("UNCHECKED_CAST")
 private fun asCondition(ref: TaskRef<*>): ConditionRef = ConditionRef.of(ref as TaskRef<Boolean>)
+
+/** Reads a YAML sensor setting as the Java type the `config` key takes: a mode, a duration or a flag. */
+private fun sensorValue(
+  key: String,
+  node: JsonNode,
+): Any =
+  when (key) {
+    "mode" -> SensorMode.valueOf(node.asText().uppercase())
+    // `!timedelta` is a number of seconds.
+    "poke_interval", "timeout", "max_wait" -> Duration.ofNanos((node.asText().toDouble() * 1e9).toLong())
+    else -> strictBoolean(key, node)
+  }
 
 /** Reads a YAML value as the Java type the config key takes. */
 private fun toValue(

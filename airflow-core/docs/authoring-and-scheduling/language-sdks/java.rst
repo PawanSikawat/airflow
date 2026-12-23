@@ -726,6 +726,165 @@ sent as written, so Jinja templates are not rendered.
 The task runs no Java code of yours, takes no inputs and cannot be a case of a switch. With ``deferrable``, it
 waits in the triggerer, which needs the standard provider installed.
 
+.. _java-sdk/sensors:
+
+Waiting for a condition
+~~~~~~~~~~~~~~~~~~~~~~~
+
+A sensor is a task that pokes until what it waits for is there, as Python's sensors do. With annotations, a method
+marked ``@Airflow.Task.Sensor`` is the poke. It returns ``boolean``, or a ``PokeResult<T>`` to be done with a value of
+type ``T`` that the tasks after it read. The settings are Python's, as attributes of the annotation:
+
+.. code-block:: java
+
+    @Airflow.Task.Sensor(
+        id = "wait_for_report_file",
+        mode = SensorMode.RESCHEDULE,
+        pokeInterval = "PT5M",
+        timeout = "PT6H",
+        retries = 1)
+    public PokeResult<String> waitForReportFile(Client client) {
+      var path = (String) client.getVariable("report_path");
+      return path != null && Files.exists(Path.of(path)) ? PokeResult.done(path) : PokeResult.notDone();
+    }
+
+    @Airflow.Task
+    public void load(String path) { ... }
+
+    @Airflow.Deps
+    static class Wiring implements EtlDeps {
+      void depends() {
+        load(waitForReportFile());
+      }
+    }
+
+The method takes the same parameters as a task method: ``Client`` and ``Context`` are injected, and every other
+parameter is an input that the Dag wires. The SDK makes one object of the declaring class for each run, and every poke
+of the run is on it. The inputs are read, and the object is made, before the first poke, and kept for the rest. A
+failure to do either fails the task and follows its retries, whatever ``silentFail`` and ``neverFail`` say. A poke that
+needs a fresh value reads it through the ``Client``.
+
+An attribute that the annotation leaves out is unset and takes Python's default:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 18 22 40
+
+   * - Attribute
+     - Default
+     - ``SensorSettings`` method
+     - Meaning
+   * - ``pokeInterval``
+     - 60 seconds
+     - ``pokeInterval``
+     - The time between pokes, as an ISO-8601 duration.
+   * - ``timeout``
+     - ``[sensors] default_timeout``
+     - ``timeout``
+     - How long the sensor waits before it fails. Airflow's default is 7 days.
+   * - ``mode``
+     - ``SensorMode.POKE``
+     - ``mode``
+     - ``POKE`` keeps the worker slot between pokes. ``RESCHEDULE`` ends the run after a poke that is not done and
+       frees the slot, and Airflow starts the task again, as a new process, when the next poke is due.
+   * - ``exponentialBackoff``
+     - false
+     - ``exponentialBackoff``
+     - Makes the interval grow with each poke, with a jitter.
+   * - ``maxWait``
+     - none
+     - ``maxWait``
+     - Caps the interval of a backoff. Zero or an empty string is no cap.
+   * - ``softFail``
+     - false
+     - ``softFail``
+     - Skips the task when the sensor times out.
+   * - ``neverFail``
+     - false
+     - ``neverFail``
+     - Skips the task when a poke throws. It is exclusive with ``softFail``.
+   * - ``silentFail``
+     - false
+     - ``silentFail``
+     - Logs the exception of a poke and counts the poke as not done.
+
+``@Airflow.TaskHandler.Sensor(dag = ..., task = ...)`` takes the same settings for a stub task of a Python Dag, which
+declares a plain ``@task.stub``.
+
+The interface style takes a class that extends ``BaseSensor<R>``. ``poke`` is the poke, ``settings()`` says how the
+sensor waits, and ``execute`` is the loop, which a subclass cannot override. ``dag.task``, ``group.task`` and
+``bundle.register(dagId, taskId, SensorClass.class)`` take the class as they take a task class:
+
+.. code-block:: java
+
+    public class WaitForReportFile extends BaseSensor<String> {
+      @Override
+      public PokeResult<String> poke(Context context, Client client) { ... }
+
+      @Override
+      public SensorSettings settings() {
+        return SensorSettings.defaults().mode(SensorMode.RESCHEDULE).pokeInterval(Duration.ofMinutes(5));
+      }
+    }
+
+    dag.task("wait_for_report_file", WaitForReportFile.class)
+        .config("timeout", Duration.ofHours(6));
+
+``config`` takes the sensor keys on a sensor, spelled as in Python: ``mode`` (a ``SensorMode``), ``poke_interval``,
+``timeout`` and ``max_wait`` (a ``Duration`` of zero to 86399999999999 seconds), and ``exponential_backoff``,
+``soft_fail``, ``never_fail`` and ``silent_fail`` (a ``Boolean``). They override what ``settings()`` says. Any other
+task takes them as unknown keys. A ``BaseSensor`` is an ``Operator``, so ``preExecute``, ``postExecute`` and ``onKill``
+run around the whole loop as they do for any operator.
+
+A sensor that times out fails without a retry, whatever its retries are. Any other exception from a poke fails the
+task and follows its retries. The annotation processor refuses a duration that is not ISO-8601, is negative or is
+longer than 86399999999999 seconds, ``softFail`` and ``neverFail`` both true, and a method that does not return
+``boolean`` or a ``PokeResult`` of a concrete type. For a class, ``SensorSettings`` and ``config`` refuse a negative
+duration and one longer than that, and a sensor whose settings set ``softFail`` and ``neverFail`` both true fails when
+the Dag is read.
+
+.. note::
+
+    In ``POKE`` mode ``timeout`` counts from the start of the run. In ``RESCHEDULE`` mode it counts from the first
+    reschedule of the try, which Airflow records when the try's first run ends, so it does not count that run, and a
+    retry starts the count again, in both modes. That is how Airflow 3.5.0 and later keep reschedules: Airflow 3.4.x
+    kept them across a retry. A poke always runs at least once, even in a run that starts after the deadline, and the
+    sensor fails only if that poke is not done.
+
+.. note::
+
+    A sensor in ``RESCHEDULE`` mode starts a JVM for each poke, so a short interval fits ``POKE`` mode, and nothing
+    stays in memory between pokes. The task context does not show how often the sensor rescheduled.
+
+.. note::
+
+    The SDK has no timer for ``execution_timeout``, so a sensor in ``POKE`` mode that runs past it is stopped by the
+    supervisor, ``killed_task_cleanup_time`` after the timeout, and the sensor fails or retries whatever ``softFail``
+    and ``neverFail`` say. The sensor's own ``timeout`` is measured by the loop and is exact.
+
+.. note::
+
+    ``silentFail`` and ``neverFail`` apply to the ``Exception`` that a poke throws, except for an
+    ``AirflowSkipException``, which always skips the task. An ``Error`` is a bug and fails the task. A stop request, by
+    ``SIGTERM`` or ``execution_timeout``, is never swallowed or skipped. A sensor class that overrides ``onKill`` is
+    told about the stop, and the wait between two pokes then ends at once; a sensor that does not is ended by the JVM.
+    A sensor that is done with ``null``, as ``PokeResult.done(null)`` or a ``boolean`` method, pushes nothing, as
+    Python's ``PokeReturnValue`` with no value does, where an ordinary task pushes ``null`` for a ``null`` result. Any
+    other value is pushed, ``0``, ``false`` and an empty list included. With ``exponentialBackoff`` the first interval
+    is about half of ``pokeInterval`` plus a jitter, no shorter than a second, and the formula and the jitter are
+    Python's, so Python and Java sensors space their pokes the same way.
+
+.. note::
+
+    A sensor written in Kotlin that can be done with ``null`` declares a nullable type argument, as
+    ``BaseSensor<String?>``: ``postExecute`` then gets ``null``, where a ``BaseSensor<String>`` fails with a
+    ``NullPointerException`` before it runs. A Java sensor has no such limit.
+
+.. note::
+
+    A sensor cannot be mapped, a setup, a teardown, a condition or a switch, and a task written in Java cannot defer,
+    so a long wait uses ``RESCHEDULE`` mode.
+
 A complete example
 ~~~~~~~~~~~~~~~~~~
 
@@ -1718,4 +1877,5 @@ Limitations
 * **An operator's template fields are rendered in Python.** With the built-in context only, as a string, and without
   ``template_ext`` files, ``user_defined_macros`` or the defaults of the Dag's params, which differs from a Python
   operator.
+* **A sensor is a plain task.** It cannot be mapped, a setup, a teardown, a condition or a switch.
 * **One JVM per task instance.** Tasks cannot share in-process state; use XComs or an external store.
