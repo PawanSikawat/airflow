@@ -1160,7 +1160,7 @@ func serveTask(
 		require.True(t, isNilRaw(frame.Err))
 		body := rawToMap(t, frame.Body)
 		switch body["type"] {
-		case "SucceedTask", "TaskState", "RetryTask":
+		case "SucceedTask", "TaskState", "RetryTask", "RescheduleTask":
 			terminal = body
 		}
 		if terminal != nil {

@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
@@ -102,14 +103,41 @@ func runLifecycle(
 	return succeedTask()
 }
 
-// endFailed is the one place where a failed step leaves: it ends the run as skipped for an error
-// that wraps sdk.SkipTask, which is not a failure and so is decided before should_retry is read,
-// and otherwise as a failure that retries when should_retry is set.
+// endFailed is the one place where a failed step leaves. An error that wraps a
+// *bundle.RescheduleRequest ends the run as up_for_reschedule, and one that wraps sdk.SkipTask ends
+// it as skipped. Neither is a failure, so both are decided before should_retry is read, as Python
+// handles AirflowRescheduleException and AirflowSkipException before it decides on a retry. Any
+// other error fails the run, with a retry when should_retry is set, except a
+// *bundle.SensorFailure, which Python's task runner also fails without asking for a retry.
 func endFailed(ctx context.Context, logger *slog.Logger, shouldRetry bool, err error) any {
-	if errors.Is(err, sdk.SkipTask) {
+	var reschedule *bundle.RescheduleRequest
+	var failure *bundle.SensorFailure
+	switch {
+	case errors.As(err, &reschedule):
+		return rescheduleTask(ctx, logger, reschedule.At)
+	case errors.Is(err, sdk.SkipTask):
 		return skipTask(ctx, logger, err)
+	case errors.As(err, &failure):
+		shouldRetry = false
 	}
 	return failTaskWithError(ctx, logger, shouldRetry, err)
+}
+
+// rescheduleTask logs that the task goes up for reschedule at date, and returns the terminal body
+// that says so. The body carries its state, which the schema's default would also give it on decode,
+// so that the frame is complete on the wire.
+func rescheduleTask(
+	ctx context.Context,
+	logger *slog.Logger,
+	date time.Time,
+) genmodels.RescheduleTask {
+	logger.InfoContext(ctx, "Rescheduling task, marking task as UP_FOR_RESCHEDULE",
+		"reschedule_date", date.UTC())
+	return genmodels.RescheduleTask{
+		EndDate:        genmodels.Time(time.Now().UTC()),
+		RescheduleDate: genmodels.Time(date.UTC()),
+		State:          string(genmodels.TaskInstanceStateUpForReschedule),
+	}
 }
 
 // renderTemplateFields asks the supervisor to render the template fields that the call passed as a

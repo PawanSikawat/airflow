@@ -497,6 +497,28 @@ func (c *CoordinatorClient) getDagRunState(
 	return string(result.State), nil
 }
 
+// getTaskRescheduleStartDate asks the supervisor for the date of the first reschedule of the running
+// task instance's try, which a sensor counts its timeout from. It returns nil when the supervisor has
+// none. It sends no try number: Airflow's route ignores it.
+func (c *CoordinatorClient) getTaskRescheduleStartDate(ctx context.Context) (*time.Time, error) {
+	resp, err := c.comm.Communicate(ctx, genmodels.GetTaskRescheduleStartDate{TIID: c.tiID})
+	if err != nil {
+		return nil, err
+	}
+	// A body of another type decodes to no start_date, which would read as "no date".
+	if got := peekBodyType(resp); got != genmodels.TypeTaskRescheduleStartDate {
+		return nil, fmt.Errorf(
+			"decoding the task reschedule start date: unexpected reply type %q",
+			got,
+		)
+	}
+	var result genmodels.TaskRescheduleStartDate
+	if err := decodeBody(resp, &result); err != nil {
+		return nil, fmt.Errorf("decoding the task reschedule start date: %w", err)
+	}
+	return utcPtr(result.StartDate), nil
+}
+
 // isDagPaused asks the supervisor whether a Dag is paused.
 func (c *CoordinatorClient) isDagPaused(ctx context.Context, dagID string) (bool, error) {
 	resp, err := c.comm.Communicate(ctx, genmodels.GetDag{DagID: dagID})

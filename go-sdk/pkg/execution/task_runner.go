@@ -39,8 +39,10 @@ import (
 // It looks up the task in the bundle, creates a CoordinatorClient for SDK
 // calls, executes the task under its execution_timeout, and returns the terminal
 // body to ship as the final response frame:
-// one of genmodels.SucceedTask, TaskState, RetryTask, or DeferTask. A task that returns
-// sdk.SkipTask ends as a skipped TaskState. A task from airflow.TriggerDagRun is the only one that
+// one of genmodels.SucceedTask, TaskState, RetryTask, RescheduleTask, or DeferTask. A task that
+// returns sdk.SkipTask ends as a skipped TaskState. A sensor that returns a
+// *bundle.RescheduleRequest ends as RescheduleTask, and one that returns a *bundle.SensorFailure
+// as a failed TaskState that no retry follows. A task from airflow.TriggerDagRun is the only one that
 // defers, and RunTask runs it without a Go function. When RunTask cannot
 // resolve the execution_timeout, finds it has already elapsed, or arg_bindings is invalid, the
 // task fails without running. A task whose do_xcom_push is false pushes no return_value XCom; the
@@ -92,6 +94,11 @@ func RunTask(
 	ctx = context.WithValue(ctx, sdkcontext.SdkClientContextKey, sdk.Client(client))
 	ctx = context.WithValue(ctx, sdkcontext.RuntimeContextKey, runtimeContext)
 	ctx = bundle.WithSkipDownstreamTasks(ctx, client.skipDownstreamTasks)
+	ctx = bundle.WithSensorRun(ctx, bundle.SensorRun{
+		RescheduleCount: details.TIContext.TaskRescheduleCount,
+		FirstStart:      utcPtr(details.TIContext.FirstTaskRescheduleStartDate),
+		FetchFirstStart: client.getTaskRescheduleStartDate,
+	})
 	ctx = context.WithValue(ctx, sdkcontext.XComSequenceKey, sdkcontext.XComSequenceFunc(
 		func(ctx context.Context, taskID, key string) sdk.XComSequence {
 			return newXComSequence(ctx, client, xcomSequenceRef{
