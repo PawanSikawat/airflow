@@ -459,7 +459,7 @@ func (d *DagRef) addTask(
 	} else {
 		fnType := reflect.TypeOf(fn)
 		if mapped && !slices.ContainsFunc(cfg.inputs, func(in Input) bool {
-			_, ok := in.(*ExpandRef)
+			_, ok := in.(sourceInput)
 			return ok
 		}) {
 			panic(fmt.Sprintf(

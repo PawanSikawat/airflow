@@ -19,6 +19,8 @@ package airflow
 
 import (
 	"encoding/json"
+	"os"
+	"os/exec"
 	"reflect"
 	"testing"
 
@@ -482,4 +484,369 @@ func TestTheBundleHandsTheRuntimeAMappedTaskForAMappedTask(t *testing.T) {
 	plain, _ := source.LookupTask("d", "listStrings")
 	_, isMapped = plain.(*bundle.MappedTask)
 	assert.False(t, isMapped)
+}
+
+func TestRefusedMappedShapesDoNotCompile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("shells out to `go build`")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not on PATH")
+	}
+	tests := map[string]string{
+		"refusedexpandofmap":    "airflow.Expandable",
+		"refusedzipofzip":       "Zip",
+		"refusedmapinzip":       "airflow.ListSource",
+		"refusedconcatofzip":    "Concat",
+		"refusedzipofconcatzip": "airflow.ListSource",
+	}
+	for dir, want := range tests {
+		t.Run(dir, func(t *testing.T) {
+			out, err := exec.Command("go", "build", "-o", os.DevNull, "./testdata/"+dir).
+				CombinedOutput()
+
+			require.Error(t, err, "the shape must not compile")
+			assert.Contains(t, string(out), want)
+		})
+	}
+}
+
+func trimString(s string) (string, error)                { return s, nil }
+func lengthOf(s string) (int, error)                     { return len(s), nil }
+func twoStrings(s []string) (string, error)              { return s[0], nil }
+func entryLabel(e Entry[int]) (string, error)            { return e.Key, nil }
+func toAny(s string) (any, error)                        { return s, nil }
+func takeStringSlice(Context, []string) (int, error)     { return 0, nil }
+func takeStringPair(Context, [2]string) (int, error)     { return 0, nil }
+func takeStringPtrSlice(Context, []*string) (int, error) { return 0, nil }
+func takeStringArray3(Context, [3]string) (int, error)   { return 0, nil }
+
+func expandInput(t *testing.T, dag *DagRef, id string) any {
+	t.Helper()
+	return serializedTask(t, serializedDag(t, dag), id)["op_kwargs_expand_input"].(map[string]any)["value"].(map[string]any)["__var"]
+}
+
+func TestMapZipConcatSerializeAsPythonWritesThem(t *testing.T) {
+	dag := Dag("d")
+	a := dag.Task(listStrings, TaskSpec{TaskID: "a"})
+	b := dag.Task(listStrings, TaskSpec{TaskID: "b"})
+	c := dag.Task(listStrings, TaskSpec{TaskID: "c"})
+	ref := func(id string) string {
+		return `{"key": "return_value", "task_id": "` + id + `"}`
+	}
+	dag.MappedTask(
+		takeStringArg,
+		Inputs(Expand(a).Map(trimString).Map(trimString)),
+		TaskSpec{TaskID: "chained"},
+	)
+	dag.MappedTask(takeStringSlice, Inputs(Expand(a).Zip(Expand(b))), TaskSpec{TaskID: "zip"})
+	dag.MappedTask(
+		takeAnyZip,
+		Inputs(Expand(a).Zip(Expand(b)).FillValue(nil)),
+		TaskSpec{TaskID: "fill_nil"},
+	)
+	dag.MappedTask(
+		takeStringSlice,
+		Inputs(Expand(a).Zip(Expand(b)).FillValue("x")),
+		TaskSpec{TaskID: "fill_x"},
+	)
+	dag.MappedTask(
+		takeStringArg,
+		Inputs(Expand(a).Concat(Expand(b)).Concat(Expand(c))),
+		TaskSpec{TaskID: "concat"},
+	)
+	dag.MappedTask(
+		takeStringArg,
+		Inputs(Expand(a).Concat(Expand(b), Expand(c)).Map(trimString)),
+		TaskSpec{TaskID: "concat_map"},
+	)
+	dag.MappedTask(takeStringSlice, Inputs(Expand(a).Zip()), TaskSpec{TaskID: "zip_one"})
+
+	assertJSON(
+		t,
+		`{"arg0": {"__type": "xcomref", "__var": {"type": "map", "arg": `+ref(
+			"a",
+		)+`, "callables": ["github.com/apache/airflow/go-sdk/airflow.trimString", "github.com/apache/airflow/go-sdk/airflow.trimString"]}}}`,
+		expandInput(t, dag, "chained"),
+	)
+	assertJSON(
+		t,
+		`{"arg0": {"__type": "xcomref", "__var": {"type": "zip", "args": [`+ref(
+			"a",
+		)+`, `+ref(
+			"b",
+		)+`]}}}`,
+		expandInput(t, dag, "zip"),
+	)
+	assertJSON(
+		t,
+		`{"arg0": {"__type": "xcomref", "__var": {"type": "zip", "fillvalue": null, "args": [`+ref(
+			"a",
+		)+`, `+ref(
+			"b",
+		)+`]}}}`,
+		expandInput(t, dag, "fill_nil"),
+	)
+	assertJSON(
+		t,
+		`{"arg0": {"__type": "xcomref", "__var": {"type": "zip", "fillvalue": "x", "args": [`+ref(
+			"a",
+		)+`, `+ref(
+			"b",
+		)+`]}}}`,
+		expandInput(t, dag, "fill_x"),
+	)
+	assertJSON(
+		t,
+		`{"arg0": {"__type": "xcomref", "__var": {"type": "concat", "args": [`+ref(
+			"a",
+		)+`, `+ref(
+			"b",
+		)+`, `+ref(
+			"c",
+		)+`]}}}`,
+		expandInput(t, dag, "concat"),
+	)
+	got := serializedDag(t, dag)
+	assert.Equal(
+		t,
+		[]any{"chained", "concat", "concat_map", "fill_nil", "fill_x", "zip", "zip_one"},
+		serializedTask(t, got, "a")["downstream_task_ids"],
+	)
+}
+
+func TestMapZipConcatRejectWhatTheParameterCannotTake(t *testing.T) {
+	const where = `airflow.DagRef.MappedTask: task "x" of Dag "d": `
+	list := func(d *DagRef, id string) *TaskRef { return d.Task(listStrings, TaskSpec{TaskID: id}) }
+	tests := []struct {
+		name string
+		add  func(d *DagRef)
+		want string
+	}{
+		{"G12 not a func(T) (U, error)", func(d *DagRef) {
+			d.MappedTask(
+				takeStringArg,
+				Inputs(Expand(list(d, "a")).Map(func(s string) string { return s })),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: the Map callable 1 must be a func(T) (U, error), not func(string) string"},
+		{"G12 variadic", func(d *DagRef) {
+			d.MappedTask(
+				takeStringArg,
+				Inputs(
+					Expand(list(d, "a")).Map(func(s ...string) (string, error) { return "", nil }),
+				),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "must be a func(T) (U, error)"},
+		{"G12 nil", func(d *DagRef) {
+			d.MappedTask(
+				takeStringArg,
+				Inputs(Expand(list(d, "a")).Map(nil)),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: the Map callable 1 is nil"},
+		{"G12 second takes the wrong type", func(d *DagRef) {
+			d.MappedTask(
+				takeStringArg,
+				Inputs(Expand(list(d, "a")).Map(trimString).Map(lengthOf).Map(lengthOf)),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: the Map callable 3 takes string, but the callable before it returns int"},
+		{"G12 last result does not fit", func(d *DagRef) {
+			d.MappedTask(
+				takeIntArg,
+				Inputs(Expand(list(d, "a")).Map(trimString)),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: the last Map callable returns string, which cannot be assigned to int"},
+		{"G12 first takes the wrong element", func(d *DagRef) {
+			d.MappedTask(
+				takeIntArg,
+				Inputs(Expand(list(d, "a")).Map(func(n int) (int, error) { return n, nil })),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "the Map callable 1 takes int, which cannot take the elements"},
+		{"G13 literal", func(d *DagRef) {
+			d.MappedTask(
+				takeStringArg,
+				Inputs(Expand(Literal([]string{"a"})).Map(trimString)),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: Map, Zip and Concat read another task's output, and airflow.Expand(airflow.Literal(...)) has no task to read; call them on airflow.Expand of a task"},
+		{"G13 zip over a literal", func(d *DagRef) {
+			d.MappedTask(
+				takeStringSlice,
+				Inputs(Expand(Literal([]string{"a"})).Zip(Expand(list(d, "a")))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "Map, Zip and Concat read another task's output"},
+		{"G14 zip over a map", func(d *DagRef) {
+			d.MappedTask(
+				takeStringSlice,
+				Inputs(Expand(list(d, "a")).Zip(Expand(d.Task(ownersMap)))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + `parameter 1: Zip and Concat cannot read the map that task "ownersMap" returns, because Python hands them a dict's keys and not the airflow.Entry pairs Go gives elsewhere; use Map over the map, or return a slice`},
+		{"G14 concat over a map", func(d *DagRef) {
+			d.MappedTask(
+				takeAnyArg,
+				Inputs(Expand(d.Task(ownersMap)).Concat(Expand(list(d, "a")))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "Zip and Concat cannot read the map"},
+		{"G15 twice", func(d *DagRef) {
+			d.MappedTask(
+				takeStringSlice,
+				Inputs(
+					Expand(list(d, "a")).Zip(Expand(list(d, "b"))).FillValue("x").FillValue("y"),
+				),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: FillValue called twice on one Zip; call it once"},
+		{"G15 does not decode", func(d *DagRef) {
+			d.MappedTask(
+				takeStringSlice,
+				Inputs(Expand(list(d, "a")).Zip(Expand(list(d, "b"))).FillValue(123)),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: the FillValue 123 cannot be decoded into string, the element type of the parameter"},
+		{"G15 nil into string", func(d *DagRef) {
+			d.MappedTask(
+				takeStringSlice,
+				Inputs(Expand(list(d, "a")).Zip(Expand(list(d, "b"))).FillValue(nil)),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: FillValue(nil) pads with null, which string cannot hold; declare the element as any or a pointer"},
+		{"G15 not JSON", func(d *DagRef) {
+			d.MappedTask(
+				takeStringSlice,
+				Inputs(Expand(list(d, "a")).Zip(Expand(list(d, "b"))).FillValue(func() {})),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "the airflow.Literal for parameter 1 is not valid"},
+		{"G15 a map", func(d *DagRef) {
+			d.MappedTask(
+				takeAnyZip,
+				Inputs(
+					Expand(
+						list(d, "a"),
+					).Zip(Expand(list(d, "b"))).
+						FillValue(map[string]any{"a": 1}),
+				),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1: the FillValue holds a map, which the Dag processor cannot read from a zip(); pad with a scalar, nil or a slice of scalars"},
+		{"G15 an empty map", func(d *DagRef) {
+			d.MappedTask(
+				takeAnyZip,
+				Inputs(Expand(list(d, "a")).Zip(Expand(list(d, "b"))).FillValue(map[string]any{})),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "the FillValue holds a map"},
+		{"G15 a list holding a map", func(d *DagRef) {
+			d.MappedTask(
+				takeAnyZip,
+				Inputs(
+					Expand(
+						list(d, "a"),
+					).Zip(Expand(list(d, "b"))).
+						FillValue([]any{map[string]any{}}),
+				),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "the FillValue holds a map"},
+		{"G16 string for a zip of two", func(d *DagRef) {
+			d.MappedTask(
+				takeStringArg,
+				Inputs(Expand(list(d, "a")).Zip(Expand(list(d, "b")))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, where + "parameter 1 takes string, but a Zip of 2 parts gives a slice of its parts; declare it as []any, or a slice or [2]T array whose element every part's element can be assigned to"},
+		{"G16 array of the wrong length", func(d *DagRef) {
+			d.MappedTask(
+				takeStringArray3,
+				Inputs(Expand(list(d, "a")).Zip(Expand(list(d, "b")))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "a Zip of 2 parts gives a slice of its parts"},
+		{"G16 elements that do not fit", func(d *DagRef) {
+			d.MappedTask(
+				takeStringPtrSlice,
+				Inputs(Expand(list(d, "a")).Zip(Expand(list(d, "b")))),
+				TaskSpec{TaskID: "x"},
+			)
+		}, "a Zip of 2 parts gives a slice of its parts"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Contains(t, panicMessage(t, func() { tt.add(Dag("d")) }), tt.want)
+		})
+	}
+}
+
+func takeAnyZip(Context, []any) (int, error) { return 0, nil }
+
+func TestMapZipConcatTakeWhatTheParameterCanHold(t *testing.T) {
+	dag := Dag("d")
+	a := dag.Task(listStrings, TaskSpec{TaskID: "a"})
+	b := dag.Task(listStrings, TaskSpec{TaskID: "b"})
+	owners := dag.Task(ownersMap)
+	counts := dag.Task(sliceResultOf, TaskSpec{TaskID: "counts"})
+	for name, add := range map[string]func(){
+		"zip into []any":     func() { dag.MappedTask(takeAnyZip, Inputs(Expand(a).Zip(Expand(b))), TaskSpec{TaskID: "z1"}) },
+		"zip into [2]string": func() { dag.MappedTask(takeStringPair, Inputs(Expand(a).Zip(Expand(b))), TaskSpec{TaskID: "z2"}) },
+		"zip fill nil into []any": func() {
+			dag.MappedTask(takeAnyZip, Inputs(Expand(a).Zip(Expand(b)).FillValue(nil)), TaskSpec{TaskID: "z3"})
+		},
+		"zip fill string": func() {
+			dag.MappedTask(takeStringSlice, Inputs(Expand(a).Zip(Expand(b)).FillValue("-")), TaskSpec{TaskID: "z4"})
+		},
+		"zip fill list": func() {
+			dag.MappedTask(takeAnyZip, Inputs(Expand(a).Zip(Expand(b)).FillValue([]any{[]any{1}})), TaskSpec{TaskID: "z5"})
+		},
+		"zip then map": func() {
+			dag.MappedTask(takeStringArg, Inputs(Expand(a).Zip(Expand(b)).Map(twoStrings)), TaskSpec{TaskID: "z6"})
+		},
+		"concat of three": func() {
+			dag.MappedTask(takeStringArg, Inputs(Expand(a).Concat(Expand(b)).Concat(Expand(a))), TaskSpec{TaskID: "c1"})
+		},
+		"concat then map": func() {
+			dag.MappedTask(takeStringArg, Inputs(Expand(a).Concat(Expand(b)).Map(trimString)), TaskSpec{TaskID: "c2"})
+		},
+		"zip of a concat": func() {
+			dag.MappedTask(takeAnyZip, Inputs(Expand(a).Zip(Expand(b).Concat(Expand(a)))), TaskSpec{TaskID: "c3"})
+		},
+		"map over a map": func() { dag.MappedTask(takeStringArg, Inputs(Expand(owners).Map(entryLabel)), TaskSpec{TaskID: "m1"}) },
+		"map into any":   func() { dag.MappedTask(takeAnyArg, Inputs(Expand(a).Map(toAny)), TaskSpec{TaskID: "m2"}) },
+		"concat of mapped and plain": func() {
+			dag.MappedTask(takeIntArg, Inputs(Expand(counts).Concat(Expand(counts))), TaskSpec{TaskID: "m3"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) { assert.NotPanics(t, add) })
+	}
+}
+
+func sliceResultOf(Context) ([]int, error) { return nil, nil }
+
+func TestTheBundleHandsTheRuntimeTheMapCallablesOfAnExpandedInput(t *testing.T) {
+	dag := Dag("d")
+	files := dag.Task(listStrings)
+	dag.MappedTask(
+		takeStringArg,
+		Inputs(Expand(files).Map(trimString).Map(trimString)),
+		TaskSpec{TaskID: "m"},
+	)
+	dag.MappedTask(takeStringArg, Inputs(Expand(files)), TaskSpec{TaskID: "plain"})
+	b := Bundle()
+	b.Register(dag)
+	source := coordinatorSource{&b.taskHandlers, &b.dags}
+
+	m, _ := source.LookupTask("d", "m")
+	fns := m.(*bundle.MappedTask).MapFns["arg0"]
+	require.Len(t, fns, 2)
+	assert.Equal(t, "github.com/apache/airflow/go-sdk/airflow.trimString", fns[0].Name)
+	assert.Equal(t, reflect.TypeFor[string](), fns[1].In)
+	plain, _ := source.LookupTask("d", "plain")
+	assert.Empty(t, plain.(*bundle.MappedTask).MapFns)
 }

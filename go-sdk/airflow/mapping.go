@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 
 	"github.com/apache/airflow/go-sdk/pkg/binding"
@@ -116,6 +117,137 @@ type ExpandRef struct {
 
 func (*ExpandRef) input() {}
 
+// MapRef, ZipRef and ConcatRef are the inputs that [ExpandRef.Map], [ExpandRef.Zip] and
+// [ExpandRef.Concat] return. Each is a different type, so that a shape Python refuses, such as a
+// map() inside a zip(), has no method to call and does not compile.
+type (
+	// MapRef is an expanded input whose elements went through Map callables.
+	MapRef struct{ src *source }
+	// ZipRef is an expanded input that pairs the elements of several sources.
+	ZipRef struct{ src *source }
+	// ConcatRef is an expanded input that chains several sources.
+	ConcatRef struct{ src *source }
+)
+
+func (*MapRef) input()    {}
+func (*ZipRef) input()    {}
+func (*ConcatRef) input() {}
+
+// ListSource is a source that Zip and Concat take: the result of Expand or of Concat. Its methods
+// are unexported, so no other type is one.
+type ListSource interface {
+	Input
+	listSource() *source
+}
+
+func (e *ExpandRef) listSource() *source { return e.src }
+func (c *ConcatRef) listSource() *source { return c.src }
+
+// sourceInput is every input that carries a source: what Expand, Map, Zip and Concat return.
+type sourceInput interface {
+	Input
+	sourceOf() *source
+}
+
+func (e *ExpandRef) sourceOf() *source { return e.src }
+func (m *MapRef) sourceOf() *source    { return m.src }
+func (z *ZipRef) sourceOf() *source    { return z.src }
+func (c *ConcatRef) sourceOf() *source { return c.src }
+
+// Map applies fn to each element, as Python's XComArg.map() does. fn is a func(T) (U, error): T
+// takes the element, and each later Map takes the U of the one before. A fn that returns
+// [SkipTask], or an error that wraps it, skips the instance; any other error fails it, and it is
+// retried. The function runs in the SDK, once for each instance, not in Airflow.
+func (e *ExpandRef) Map(fn any) *MapRef { return &MapRef{src: mapOf(e.src, fn)} }
+
+// Map applies another fn after the one before. See [ExpandRef.Map].
+func (m *MapRef) Map(fn any) *MapRef { return &MapRef{src: mapOf(m.src, fn)} }
+
+// Map applies fn to each tuple of the zip, which it takes as a slice of the parts' elements. See
+// [ExpandRef.Map].
+func (z *ZipRef) Map(fn any) *MapRef { return &MapRef{src: mapOf(z.src, fn)} }
+
+// Map applies fn to each element of the chain. See [ExpandRef.Map].
+func (c *ConcatRef) Map(fn any) *MapRef { return &MapRef{src: mapOf(c.src, fn)} }
+
+// mapOf returns the source for the map of operand by fn. Chained maps are one source with several
+// callables, as Python flattens them.
+func mapOf(operand *source, fn any) *source {
+	if operand == nil {
+		panic("airflow.Map: the receiver is an airflow.Expand of nothing")
+	}
+	name := "nil"
+	if fn != nil {
+		if v := reflect.ValueOf(fn); v.Kind() == reflect.Func && !v.IsNil() {
+			name = runtime.FuncForPC(v.Pointer()).Name()
+		}
+	}
+	if operand.kind == sourceMap {
+		chained := *operand
+		chained.callables = append(slices.Clone(operand.callables), name)
+		chained.fns = append(slices.Clone(operand.fns), fn)
+		return &chained
+	}
+	return &source{
+		kind: sourceMap, operands: []*source{operand}, callables: []string{name}, fns: []any{fn},
+	}
+}
+
+// Zip pairs the elements of this source with those of others, element by element, as Python's
+// zip() does: an instance gets a slice of one element from each part. The zip stops at the
+// shortest part, unless [ZipRef.FillValue] pads the others.
+func (e *ExpandRef) Zip(others ...ListSource) *ZipRef {
+	return &ZipRef{src: &source{kind: sourceZip, operands: partsOf(e.src, others)}}
+}
+
+// Concat chains this source and others, as Python's concat() does: an instance gets an element of
+// the first source, then one of the next, and so on.
+func (e *ExpandRef) Concat(others ...ListSource) *ConcatRef {
+	return &ConcatRef{src: &source{kind: sourceConcat, operands: partsOf(e.src, others)}}
+}
+
+// Concat chains more sources after those it already chains, as one chain.
+func (c *ConcatRef) Concat(others ...ListSource) *ConcatRef {
+	return &ConcatRef{src: &source{kind: sourceConcat, operands: partsOf(c.src, others)}}
+}
+
+// partsOf returns the parts of a zip or a concat of first and others. A concat that is a part of
+// a concat is flattened, as Python flattens it.
+func partsOf(first *source, others []ListSource) []*source {
+	if first == nil {
+		panic("airflow.Zip: the receiver is an airflow.Expand of nothing")
+	}
+	var parts []*source
+	if first.kind == sourceConcat {
+		parts = slices.Clone(first.operands)
+	} else {
+		parts = []*source{first}
+	}
+	for i, other := range others {
+		if other == nil || reflect.ValueOf(other).IsNil() || other.listSource() == nil {
+			panic(fmt.Sprintf("airflow.Zip or airflow.Concat: source %d is nil", i+1))
+		}
+		parts = append(parts, other.listSource())
+	}
+	return parts
+}
+
+// FillValue pads the shorter parts of the zip with value, so that the zip is as long as the
+// longest, as Python's fillvalue does. Without it the zip is as long as the shortest. value is
+// JSON, as an [Literal] is, and nil pads with null.
+func (z *ZipRef) FillValue(value any) *ZipRef {
+	if z == nil || z.src == nil {
+		panic("airflow.ZipRef.FillValue: the receiver is not a Zip that ExpandRef.Zip returned")
+	}
+	filled := *z.src
+	filled.fillCalls++
+	if filled.fillCalls == 1 {
+		filled.hasFill = true
+		filled.fill, filled.fillErr = copyLiteral(value)
+	}
+	return &ZipRef{src: &filled}
+}
+
 // Expand marks an input of a mapped task as the one that varies: the task runs once for each
 // element of in, as Python's expand() does for one argument. in is a *[TaskRef], whose result is
 // a slice, an array, or a map with string keys, or a [Literal] of one of them.
@@ -174,10 +306,15 @@ type source struct {
 	// callables names the functions of a sourceMap, in the order they run. Python writes the
 	// source of each; Go has no source to write, so it writes the name, which is for display.
 	callables []string
+	// fns are the callables themselves, in the same order, for the checks and for the runtime.
+	fns []any
 	// hasFill is true when FillValue was called on a sourceZip, even for nil: Python pads with
 	// None only when it is told to.
 	hasFill bool
 	fill    any
+	// fillCalls counts the calls to FillValue, and fillErr says why the fill value is not JSON.
+	fillCalls int
+	fillErr   error
 }
 
 // refs returns every task the source reads, in the order the tree names them.

@@ -143,6 +143,8 @@ func (d *DagRef) checkExpandInput(
 		d.checkExpandLiteral(prefix, param, paramType, src, pre)
 	case sourceRef:
 		d.checkExpandRef(method, taskID, prefix, param, paramType, src.ref)
+	default:
+		d.checkComposite(method, taskID, prefix, param, paramType, src, pre)
 	}
 }
 
@@ -306,7 +308,7 @@ func (d *DagRef) expandRefusal(
 	inputs []Input,
 ) string {
 	hasExpand := slices.ContainsFunc(inputs, func(in Input) bool {
-		_, ok := in.(*ExpandRef)
+		_, ok := in.(sourceInput)
 		return ok
 	})
 	if mapped || !hasExpand {
@@ -366,12 +368,297 @@ func (d *DagRef) checkMappedSpec(method, taskID string, spec TaskSpec, inputs []
 // instance: the type each Expand fills.
 func newMappedTask(task bundle.Task, inputs []taskInput) *bundle.MappedTask {
 	expanded := map[string]reflect.Type{}
+	fns := map[string][]bundle.MapFn{}
 	for i, input := range inputs {
-		if input.expand != nil {
-			expanded[argName(i)] = input.paramType
+		if input.expand == nil {
+			continue
+		}
+		expanded[argName(i)] = input.paramType
+		if input.expand.kind != sourceMap {
+			continue
+		}
+		for n, fn := range input.expand.fns {
+			v := reflect.ValueOf(fn)
+			fns[argName(i)] = append(fns[argName(i)], bundle.MapFn{
+				Fn: v, In: v.Type().In(0), Out: v.Type().Out(0), Name: input.expand.callables[n],
+			})
 		}
 	}
-	return &bundle.MappedTask{Task: task, Expanded: expanded}
+	return &bundle.MappedTask{Task: task, Expanded: expanded, MapFns: fns}
+}
+
+// elemInfo is what an instance receives from a source, before a parameter takes it.
+type elemInfo struct {
+	// typ is the element type, and nil when it is checked at run time because the producer
+	// returns any.
+	typ reflect.Type
+	// pair is the value type of a map's entries, and nil for any other element.
+	pair reflect.Type
+	// zipped holds the parts of a zip, whose element is a slice of the parts' elements.
+	zipped []elemInfo
+	// alternatives holds the parts of a concat, each of which the parameter has to take.
+	alternatives []elemInfo
+	// task is the producer, for the message.
+	task *TaskRef
+}
+
+func accepts(param reflect.Type, info elemInfo) bool {
+	switch {
+	case info.zipped != nil:
+		return zipAccepts(param, info.zipped)
+	case info.alternatives != nil:
+		for _, alternative := range info.alternatives {
+			if !accepts(param, alternative) {
+				return false
+			}
+		}
+		return true
+	case info.pair != nil:
+		return pairAccepts(param, info.pair)
+	case info.typ == nil:
+		return true
+	}
+	return info.typ.AssignableTo(param)
+}
+
+// zipAccepts reports whether param is a slice, or an array of one item per part, that every part's
+// element can be assigned to.
+func zipAccepts(param reflect.Type, parts []elemInfo) bool {
+	switch {
+	case param.Kind() == reflect.Slice:
+	case param.Kind() == reflect.Array && param.Len() == len(parts):
+	default:
+		return false
+	}
+	for _, part := range parts {
+		if !accepts(param.Elem(), part) {
+			return false
+		}
+	}
+	return true
+}
+
+// refInfo returns what an instance gets from one task, for a Map, a Zip or a Concat. forList is
+// true for a Zip or Concat part, which cannot read a map.
+func (d *DagRef) refInfo(prefix string, param int, upstream *TaskRef, forList bool) elemInfo {
+	if upstream.mapped {
+		return elemInfo{typ: upstream.resultType, task: upstream}
+	}
+	if upstream.triggerDagRun != nil || upstream.resultType == nil {
+		panic(fmt.Sprintf(
+			"%sparameter %d expands over task %q, which returns no result",
+			prefix, param, upstream.taskID,
+		))
+	}
+	result := upstream.resultType
+	notExpandable := func() {
+		panic(fmt.Sprintf(
+			"%sparameter %d expands over task %q, which returns %s; airflow.Expand reads a "+
+				"slice, an array or a map[string]T, so return one of them or declare any",
+			prefix, param, upstream.taskID, result,
+		))
+	}
+	if implementsMarshaler(result) {
+		notExpandable()
+	}
+	listed := derefOnce(result)
+	switch {
+	case isBytes(listed):
+		notExpandable()
+	case listed.Kind() == reflect.Slice || listed.Kind() == reflect.Array:
+		elem := listed.Elem()
+		if elem.Kind() == reflect.Interface && elem.NumMethod() == 0 {
+			return elemInfo{task: upstream}
+		}
+		return elemInfo{typ: elem, task: upstream}
+	case listed.Kind() == reflect.Map && listed.Key().Kind() == reflect.String:
+		if forList {
+			panic(fmt.Sprintf(
+				"%sparameter %d: Zip and Concat cannot read the map that task %q returns, "+
+					"because Python hands them a dict's keys and not the airflow.Entry pairs Go "+
+					"gives elsewhere; use Map over the map, or return a slice",
+				prefix, param, upstream.taskID,
+			))
+		}
+		return elemInfo{pair: listed.Elem(), task: upstream}
+	case listed.Kind() == reflect.Interface && listed.NumMethod() == 0:
+		return elemInfo{task: upstream}
+	}
+	notExpandable()
+	return elemInfo{}
+}
+
+// sourceInfo walks a source that is not a literal at its root.
+func (d *DagRef) sourceInfo(prefix string, param int, src *source, forList bool) elemInfo {
+	switch src.kind {
+	case sourceLiteral:
+		panic(fmt.Sprintf(
+			"%sparameter %d: Map, Zip and Concat read another task's output, and "+
+				"airflow.Expand(airflow.Literal(...)) has no task to read; call them on "+
+				"airflow.Expand of a task",
+			prefix, param,
+		))
+	case sourceRef:
+		return d.refInfo(prefix, param, src.ref, forList)
+	case sourceMap:
+		return d.mapInfo(prefix, param, src)
+	}
+	parts := make([]elemInfo, len(src.operands))
+	for i, operand := range src.operands {
+		parts[i] = d.sourceInfo(prefix, param, operand, true)
+	}
+	if src.kind == sourceZip {
+		return elemInfo{zipped: parts}
+	}
+	return elemInfo{alternatives: parts}
+}
+
+var errorType = reflect.TypeFor[error]()
+
+// mapInfo checks the callables of a map, and returns the element the last one returns.
+func (d *DagRef) mapInfo(prefix string, param int, src *source) elemInfo {
+	input := d.sourceInfo(prefix, param, src.operands[0], false)
+	var previous reflect.Type
+	for n, fn := range src.fns {
+		call := n + 1
+		if fn == nil ||
+			(reflect.ValueOf(fn).Kind() == reflect.Func && reflect.ValueOf(fn).IsNil()) {
+			panic(fmt.Sprintf("%sparameter %d: the Map callable %d is nil", prefix, param, call))
+		}
+		t := reflect.TypeOf(fn)
+		if t.Kind() != reflect.Func || t.NumIn() != 1 || t.IsVariadic() || t.NumOut() != 2 ||
+			t.Out(1) != errorType {
+			panic(fmt.Sprintf(
+				"%sparameter %d: the Map callable %d must be a func(T) (U, error), not %s",
+				prefix, param, call, t,
+			))
+		}
+		switch {
+		case n == 0:
+			if !accepts(t.In(0), input) {
+				panic(fmt.Sprintf(
+					"%sparameter %d: the Map callable 1 takes %s, which cannot take the elements "+
+						"of this source; declare its parameter as the element type of the source, "+
+						"or as any",
+					prefix, param, t.In(0),
+				))
+			}
+		case !previous.AssignableTo(t.In(0)):
+			panic(fmt.Sprintf(
+				"%sparameter %d: the Map callable %d takes %s, but the callable before it "+
+					"returns %s",
+				prefix, param, call, t.In(0), previous,
+			))
+		}
+		previous = t.Out(0)
+	}
+	return elemInfo{typ: previous}
+}
+
+// checkComposite checks a Map, a Zip or a Concat that is the input of parameter param.
+func (d *DagRef) checkComposite(
+	method, taskID, prefix string, param int, paramType reflect.Type, src *source,
+	pre decodeResults,
+) {
+	info := d.sourceInfo(prefix, param, src, false)
+	zip := src
+	if src.kind == sourceMap {
+		zip = src.operands[0]
+		if zip.kind != sourceZip {
+			zip = nil
+		}
+		if last := src.fns[len(src.fns)-1]; !info.typ.AssignableTo(paramType) {
+			panic(fmt.Sprintf(
+				"%sparameter %d: the last Map callable returns %s, which cannot be assigned to %s",
+				prefix, param, reflect.TypeOf(last).Out(0), paramType,
+			))
+		}
+		if zip != nil {
+			target := reflect.TypeOf(src.fns[0]).In(0)
+			d.checkFill(prefix, param, target, zip, pre)
+		}
+		return
+	}
+	if info.zipped != nil {
+		if !zipAccepts(paramType, info.zipped) {
+			panic(fmt.Sprintf(
+				"%sparameter %d takes %s, but a Zip of %d parts gives a slice of its parts; "+
+					"declare it as []any, or a slice or [%d]T array whose element every part's "+
+					"element can be assigned to",
+				prefix, param, paramType, len(info.zipped), len(info.zipped),
+			))
+		}
+		d.checkFill(prefix, param, paramType, src, pre)
+		return
+	}
+	for _, part := range info.alternatives {
+		if !accepts(paramType, part) {
+			panic(fmt.Sprintf(
+				"%sparameter %d takes %s from each element of task %q, which returns %s, so "+
+					"each element cannot be assigned to %s",
+				prefix, param, paramType, part.task.taskID, part.task.resultType, paramType,
+			))
+		}
+	}
+}
+
+// holdsMap reports a JSON value that is or holds an object.
+func holdsMap(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		return true
+	case []any:
+		return slices.ContainsFunc(v, holdsMap)
+	}
+	return false
+}
+
+// checkFill checks the FillValue of a zip against the element type of the slice or array that
+// takes the zip's tuples.
+func (d *DagRef) checkFill(
+	prefix string, param int, target reflect.Type, zip *source, pre decodeResults,
+) {
+	if zip == nil || zip.kind != sourceZip {
+		return
+	}
+	if zip.fillCalls > 1 {
+		panic(fmt.Sprintf(
+			"%sparameter %d: FillValue called twice on one Zip; call it once", prefix, param,
+		))
+	}
+	if !zip.hasFill {
+		return
+	}
+	if zip.fillErr != nil {
+		panic(fmt.Sprintf(
+			"%sthe airflow.Literal for parameter %d is not valid: %v", prefix, param, zip.fillErr,
+		))
+	}
+	if holdsMap(zip.fill) {
+		panic(fmt.Sprintf(
+			"%sparameter %d: the FillValue holds a map, which the Dag processor cannot read from "+
+				"a zip(); pad with a scalar, nil or a slice of scalars",
+			prefix, param,
+		))
+	}
+	elem := target.Elem()
+	if zip.fill == nil {
+		if !binding.CanHoldNil(elem) {
+			panic(fmt.Sprintf(
+				"%sparameter %d: FillValue(nil) pads with null, which %s cannot hold; declare "+
+					"the element as any or a pointer",
+				prefix, param, elem,
+			))
+		}
+		return
+	}
+	if err := pre.err(param, partFill, 0, ""); err != nil {
+		panic(fmt.Sprintf(
+			"%sparameter %d: the FillValue %v cannot be decoded into %s, the element type of "+
+				"the parameter",
+			prefix, param, zip.fill, elem,
+		))
+	}
 }
 
 // The parts of an input that decode, which decodeResults keys tell apart.
@@ -379,6 +666,7 @@ const (
 	partLiteral = 'l' // a plain literal
 	partItem    = 'i' // an item of an expanded literal list
 	partEntry   = 'e' // an entry of an expanded literal map
+	partFill    = 'f' // the fill value of a zip
 )
 
 type decodeKey struct {
@@ -424,10 +712,11 @@ func prepassDecode(fn any, opts []TaskOption) decodeResults {
 				if input.err == nil && paramType != xcomSequenceType {
 					results.decode(decodeKey{param: param, part: partLiteral}, input.value, paramType)
 				}
-			case *ExpandRef:
-				if input != nil && input.src != nil {
-					results.prepassSource(param, paramType, input.src)
+			case sourceInput:
+				if reflect.ValueOf(input).IsNil() || input.sourceOf() == nil {
+					continue
 				}
+				results.prepassSource(param, paramType, input.sourceOf())
 			}
 		}
 	}
@@ -455,5 +744,25 @@ func (r decodeResults) prepassSource(param int, paramType reflect.Type, src *sou
 				r.decode(decodeKey{param: param, part: partEntry, key: key}, []any{key, item}, paramType)
 			}
 		}
+	case sourceZip:
+		r.prepassFill(param, paramType, src)
+	case sourceMap:
+		// The callable that takes the zip's tuples decides the type the fill value decodes into.
+		if len(src.operands) == 1 && src.operands[0].kind == sourceZip && len(src.fns) > 0 {
+			if t := reflect.TypeOf(src.fns[0]); t != nil && t.Kind() == reflect.Func &&
+				t.NumIn() == 1 {
+				r.prepassFill(param, t.In(0), src.operands[0])
+			}
+		}
 	}
+}
+
+func (r decodeResults) prepassFill(param int, target reflect.Type, zip *source) {
+	if !zip.hasFill || zip.fillErr != nil || zip.fill == nil || holdsMap(zip.fill) {
+		return
+	}
+	if target.Kind() != reflect.Slice && target.Kind() != reflect.Array {
+		return
+	}
+	r.decode(decodeKey{param: param, part: partFill}, zip.fill, target.Elem())
 }

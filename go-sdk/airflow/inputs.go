@@ -213,8 +213,8 @@ func (d *DagRef) checkInputs(
 	checked := make([]taskInput, len(in))
 	for i, input := range in {
 		switch input := input.(type) {
-		case *ExpandRef:
-			if input == nil || input.src == nil {
+		case sourceInput:
+			if reflect.ValueOf(input).IsNil() || input.sourceOf() == nil {
 				panic(fmt.Sprintf(
 					"%s: task %q of Dag %q: airflow.Inputs got an airflow.Expand of nothing at index %d",
 					method, taskID, d.dagID, i,
@@ -223,10 +223,10 @@ func (d *DagRef) checkInputs(
 			if noExpand != "" {
 				panic(noExpand)
 			}
-			for _, ref := range input.src.refs() {
+			for _, ref := range input.sourceOf().refs() {
 				d.checkInputRef(method, taskID, i, ref)
 			}
-			checked[i] = taskInput{expand: input.src}
+			checked[i] = taskInput{expand: input.sourceOf()}
 		case nil:
 			panic(fmt.Sprintf(
 				"%s: task %q of Dag %q: airflow.Inputs got a nil input at index %d",

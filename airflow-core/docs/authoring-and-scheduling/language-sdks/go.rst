@@ -420,6 +420,22 @@ fastest. A task that takes a mapped task's result without ``Expand`` declares th
 ``airflow.XComSequence``, which reads every instance's result. ``MappedTask`` is on ``*airflow.TaskGroupRef`` too. A
 mapped task is not a setup, a teardown, a condition, a switch or the gate of a loop.
 
+``Expand(files).Map(f)`` runs ``f``, a ``func(T) (U, error)``, on each element before the instance gets it. Chained
+``Map`` calls run in order, and a callable that returns ``airflow.SkipTask`` skips the instance. A callable runs in
+the Go bundle, once per instance. ``Expand(a).Zip(b)`` gives each instance a slice of one element from each part,
+and stops at the shortest; ``.FillValue(v)`` pads the others with ``v``, which can be ``nil``.
+``Expand(a).Concat(b)`` chains the sources. ``Map``, ``Zip`` and ``Concat`` need a task to read, so ``MappedTask``
+panics for an ``Expand`` of a ``Literal`` that has one of them. ``Zip`` and ``Concat`` take other ``Expand``
+results and read a task whose result is a slice; over a map, use ``Map``, because Python hands ``zip()`` and
+``concat()`` a dict's keys and not the ``Entry`` pairs. A fill value cannot be or hold a map.
+
+.. code-block:: go
+
+    trimmed := func(file string) (string, error) { return strings.TrimSpace(file), nil }
+
+    dag.MappedTask(measure, airflow.Inputs(airflow.Literal("csv"), airflow.Expand(files).Map(trimmed)))
+    dag.MappedTask(compare, airflow.Inputs(airflow.Expand(old).Zip(airflow.Expand(fresh)).FillValue("")))
+
 The method panics when the element cannot be assigned to its parameter, when a literal is not a list or a dict, when
 nothing is marked ``Expand``, and when the task has the trigger rule ``airflow.TriggerRuleAlways`` over a task it
 expands.
