@@ -74,13 +74,13 @@ open class TaskGroupRef internal constructor(
    *    constructor.
    * @return The handle representing this task.
    * @throws IllegalArgumentException if the Dag already has a task or task
-   *    group with the resulting ID.
+   *    group with the resulting ID, or if [definition] is a [TaskDefinition] that is not a [Task].
    */
   fun <T> task(
     id: String,
-    definition: Class<out Task>,
+    definition: Class<out TaskDefinition>,
   ): TaskRef<T> {
-    val def = TaskDef(qualify(id), definition)
+    val def = TaskDef.of(qualify(id), dag.id, definition)
     adopt(def)
     return TaskRef(def)
   }

@@ -167,20 +167,21 @@ class Bundle(
    * @param definition Class that implements [Task].
    * @return This bundle, for chaining.
    * @throws IllegalArgumentException if a Dag declared in Java already holds
-   *    that ID.
+   *    that ID, or if [definition] is a [TaskDefinition] that is not a [Task].
    * @throws IllegalStateException if [Server.serve] has already been called.
    */
   fun register(
     dagId: String,
     taskId: String,
-    definition: Class<out Task>,
+    definition: Class<out TaskDefinition>,
   ): Bundle {
     checkOpen()
     require(dagId !in dags) {
       "Dag '$dagId' is declared in Java; attach its tasks with addTask(...) rather than " +
         "registering task handlers for them"
     }
-    taskHandlers.getOrPut(dagId) { DagDef(dagId) }.addTask(taskId, definition)
+    val def = TaskDef.of(taskId, dagId, definition)
+    taskHandlers.getOrPut(dagId) { DagDef(dagId) }.addTask(def)
     return this
   }
 

@@ -140,13 +140,13 @@ class DagDef(
    *    constructor.
    * @return The handle representing this task.
    * @throws IllegalArgumentException if a task with the same ID is already
-   *    registered.
+   *    registered, or if [definition] is a [TaskDefinition] that is not a [Task].
    */
   fun <T> task(
     id: String,
-    definition: Class<out Task>,
+    definition: Class<out TaskDefinition>,
   ): TaskRef<T> {
-    val def = TaskDef(id, definition)
+    val def = TaskDef.of(id, this@DagDef.id, definition)
     addTask(def)
     return TaskRef(def)
   }
@@ -889,6 +889,21 @@ class TaskDef(
 
   companion object {
     /**
+     * The task that runs [definition], which a Dag declares as a [TaskDefinition]. [dagId] only names the Dag in the message of
+     * a refusal.
+     */
+    internal fun of(
+      id: String,
+      dagId: String,
+      definition: Class<out TaskDefinition>,
+    ): TaskDef {
+      require(Task::class.java.isAssignableFrom(definition)) {
+        "Task '$id' of Dag '$dagId' runs class ${definition.name}, which is a TaskDefinition but neither a Task nor a BaseSensor"
+      }
+      return TaskDef(id, definition.asSubclass(Task::class.java))
+    }
+
+    /**
      * Creates a setup task, as [DagDef.setup] does for a Dag.
      *
      * [DagDef.setup] is the spelling user code uses; this is what a generated builder calls.
@@ -965,7 +980,7 @@ class TaskDef(
  * @see InputTask
  * @see StoppableTask
  */
-interface Task {
+interface Task : TaskDefinition {
   /**
    * Executes this task.
    *
