@@ -3251,6 +3251,36 @@ class AirflowProcessorTest {
   }
 
   @Test
+  @DisplayName("keep lowering doXcomPush = false of a task, a setup and a teardown into config, which the runner now reads")
+  fun lowerDoXcomPush() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Task(doXcomPush = false) public String quiet() { return "q"; }
+          @Airflow.Setup(doXcomPush = false) public String setup() { return "s"; }
+          @Airflow.Teardown(doXcomPush = false) public void teardown() {}
+          @Airflow.Task public String loud() { return "l"; }
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps {
+            void depends() { quiet(); setup(); teardown(); loud(); }
+          }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    val view = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.TestExampleDeps").contentsAsUtf8String()
+    view.contains("new TaskDef(\"quiet\", TestExampleBuilder.Quiet.class).config(\"do_xcom_push\", false)")
+    view.contains("TaskDef.setup(\"setup\", TestExampleBuilder.Setup.class).config(\"do_xcom_push\", false)")
+    view.contains("TaskDef.teardown(\"teardown\", TestExampleBuilder.Teardown.class).config(\"do_xcom_push\", false)")
+    view.contains("new TaskDef(\"loud\", TestExampleBuilder.Loud.class))")
+  }
+
+  @Test
   @DisplayName("generate a stoppable task that makes its instance in execute and calls the hook on it")
   fun generateStoppableTaskForOnKillMethod() {
     val compilation =

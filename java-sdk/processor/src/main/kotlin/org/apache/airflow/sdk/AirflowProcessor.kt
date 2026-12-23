@@ -99,7 +99,7 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
  * through [TaskArgs], by their position among the data parameters, and
  * [TaskInput] fields through [ArgValues], by argument name. A task's generated class implements
  * [ValueTask]: it returns the method's result and the runner pushes it, `null` included, and only a
- * `void` method has none. For a task with an [Airflow.OnKill] method, the processor
+ * `void` method has none; `doXcomPush = false` makes the runner push nothing. For a task with an [Airflow.OnKill] method, the processor
  * generates a [StoppableTask], which calls that method on the object that runs the task
  * method.
  */

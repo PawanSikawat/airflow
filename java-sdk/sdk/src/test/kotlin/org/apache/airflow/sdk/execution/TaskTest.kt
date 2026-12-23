@@ -519,6 +519,45 @@ class TaskTest {
   }
 
   @Test
+  @DisplayName("Should push nothing when do_xcom_push is false, for a task of every kind that has a result")
+  fun shouldPushNothingWhenDoXComPushIsFalse() {
+    TestCondition.decision = true
+    val results: List<Any?> = listOf(null, "", 0, false, emptyList<Any>(), mapOf("a" to 1))
+    for (unset in listOf(true, false)) {
+      for (result in results) {
+        ConfiguredValueTask.result = result
+        ConfiguredValueTask.returnsValue = true
+        val task = TaskDef("t", ConfiguredValueTask::class.java)
+        if (!unset) task.config("do_xcom_push", false)
+        val transport = RecordingTransport()
+        val details = startupDetails(taskId = "t")
+
+        val outcome = runTask(Bundle(listOf(DagDef("test_dag").addTask(task))), details, Client(details, transport))
+
+        Assertions.assertInstanceOf(SucceedTask::class.java, outcome)
+        Assertions.assertEquals(if (unset) listOf("return_value" to result) else emptyList(), transport.xComs, "result $result")
+      }
+    }
+
+    // A condition still skips what it did not choose; only its own result is not pushed.
+    val dag = DagDef("test_dag")
+    val load = dag.task<Unit>("load", SuccessTask::class.java)
+    val reportEmpty = dag.task<Unit>("report_empty", SuccessTask::class.java)
+    dag
+      .If("gate", TestCondition::class.java)
+      .Then(load)
+      .Else(reportEmpty)
+      .config("do_xcom_push", false)
+    val transport = RecordingTransport()
+    val details = startupDetails(taskId = "gate")
+
+    runTask(Bundle(listOf(dag)), details, Client(details, transport))
+
+    Assertions.assertEquals(listOf("skipmixin_key" to mapOf("skipped" to listOf("report_empty"))), transport.xComs)
+    Assertions.assertEquals(listOf("report_empty"), transport.skipped)
+  }
+
+  @Test
   @DisplayName("Should push once when a hand-written task pushes its own result, and push no second value")
   fun shouldLeaveAHandWrittenTasksOwnPushAlone() {
     val transport = RecordingTransport()

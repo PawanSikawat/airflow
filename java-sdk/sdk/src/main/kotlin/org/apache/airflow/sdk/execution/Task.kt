@@ -217,6 +217,12 @@ internal class TaskOperator(
     }
 }
 
+/**
+ * Whether the task pushes its result: its `do_xcom_push` setting, which is on unless the Dag turned it off with
+ * `config("do_xcom_push", false)`. A task handler of a Python Dag has no setting, so it always pushes.
+ */
+private val TaskDef.pushesReturnValue: Boolean get() = configValues["do_xcom_push"] != false
+
 internal object TaskRunner {
   val logger = Logger(TaskRunner::class)
 
@@ -308,7 +314,9 @@ internal object TaskRunner {
       value = decision.value
       pushes = true
     }
-    if (pushes) {
+    if (pushes && !taskDef.pushesReturnValue) {
+      logger.info("Not pushing the return value: do_xcom_push is false", mapOf("ti" to request.ti))
+    } else if (pushes) {
       step(request, Steps.PUSH)
       client.setXCom(value = value)
     }

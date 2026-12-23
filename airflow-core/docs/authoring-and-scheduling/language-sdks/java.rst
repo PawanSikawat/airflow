@@ -934,11 +934,25 @@ details, so a ``StartupDetails`` that a test builds by hand needs ``startDate``.
 
 A value a method returns, or a ``Task`` class passes to ``client.setXCom``, becomes the task's ``return_value``
 XCom, and is what a downstream task receives. A ``void`` method pushes nothing. Any other method's result is
-pushed, so returning ``null`` stores a null XCom. An uncaught exception fails the task, and retries it if the
-task has retries. Throwing ``AirflowSkipException`` instead skips the task, as in Python: it is not retried and pushes
-no XCom. Only the exception itself skips: one that wraps it as the cause of another exception fails the task, as
-Python's ``except AirflowSkipException`` does not match it either. A loop's ``@Airflow.Until`` method that throws it
-ends the gate skipped.
+pushed, so returning ``null`` stores a null XCom. A task whose ``doXcomPush`` is ``false`` pushes nothing, whatever
+it returns; ``@Airflow.Task(doXcomPush = false)`` and ``config("do_xcom_push", false)`` set it. A
+``@Airflow.TaskHandler`` method of a Python Dag always pushes, because Airflow does not send the setting to the JVM.
+An uncaught exception fails the task, and retries it if the task has retries. Throwing ``AirflowSkipException``
+instead skips the task, as in Python: it is not retried and pushes no XCom. Only the exception itself skips: one that
+wraps it as the cause of another exception fails the task, as Python's ``except AirflowSkipException`` does not match
+it either. A loop's ``@Airflow.Until`` method that throws it ends the gate skipped.
+
+.. note::
+
+    ``doXcomPush`` is honoured by the runner, so a class that the annotation processor generated before this
+    version pushes for itself and ignores it, as the classes of 1.0.0 do. Rebuild the bundle with the processor
+    of this SDK version for the setting to take effect.
+
+.. note::
+
+    Python fails a task whose ``do_xcom_push`` is ``false`` with ``XComForMappingNotPushed`` when a mapped task
+    expands over its result. The Java SDK pushes nothing and raises nothing, so the mapped task fails when
+    Airflow finds no value to expand over.
 
 The ``Client``
 ~~~~~~~~~~~~~~
