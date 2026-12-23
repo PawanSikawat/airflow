@@ -93,7 +93,8 @@ type KwargsTask interface {
 }
 
 // OperatorTask is a [Task] that the runtime runs through the lifecycle steps. Its Execute method
-// fails: the runtime does not call it.
+// runs them through [ExecuteOperatorTask], for a caller with no runtime; the runtime does not call
+// it.
 type OperatorTask interface {
 	Task
 	// NewOperator creates the operator of one task run. It is the resolve step.

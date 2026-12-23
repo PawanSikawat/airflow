@@ -31,32 +31,24 @@ import (
 	"github.com/apache/airflow/go-sdk/sdk"
 )
 
-// The steps of one task run, in the order the runner takes them. Each logs "Operator step" with
-// its name, so that a log shows how far a run got.
+// stepResolve is the step that the runner takes itself, before bundle.RunSteps. stepRender names the
+// step that RunSteps takes through the Render function the runner gives it.
 const (
-	stepResolve     = "resolve"
-	stepConstruct   = "construct"
-	stepRender      = "render"
-	stepPreExecute  = "preExecute"
-	stepExecute     = "execute"
-	stepDecide      = "decide"
-	stepPostExecute = "postExecute"
-	stepPush        = "push"
+	stepResolve = bundle.StepResolve
+	stepRender  = bundle.StepRender
 )
 
 // runLifecycle runs task through the steps that every task of a bundle takes: resolve the
-// operator, construct it from the arguments, execute it, decide which tasks to skip when it is a
-// condition, push its result, and report. Only execute runs under execution_timeout, as in Python.
+// operator, then bundle.RunSteps for the rest (construct, render, preExecute, execute, decide,
+// postExecute, push and skip), and report. Only execute runs under execution_timeout, as in
+// Python.
 //
 // pushesReturnValue is false for a task whose do_xcom_push is false: it pushes no return_value XCom,
 // and a condition still skips its tasks.
 //
 // An operator with an OnKill method has it called when the task's context is cancelled, by the
-// execution_timeout or a stop of the runtime, from the moment the operator exists until the body is
-// built; the runner waits for it before it reports. An operator with template fields takes the render step after construct, which asks the supervisor
-// to render them. An operator with hooks also takes the preExecute step before execute and the postExecute step
-// after decide. A failed hook, or a hook that panics, ends the run as a failed execute does, and
-// nothing is pushed.
+// execution_timeout or a stop of the runtime, from the moment the operator exists until the body
+// is built; the runner waits for it before it reports.
 //
 // Every failure leaves through endFailed, and a panic in any step through failPanickedTask.
 func runLifecycle(
@@ -90,68 +82,22 @@ func runLifecycle(
 		defer watch.disarm()
 	}
 
-	step(stepConstruct)
-	if err := operator.Bind(ctx, logger, args); err != nil {
+	steps := bundle.Steps{
+		Step: step,
+		Render: func(ctx context.Context, renderer bundle.Renderer) error {
+			return renderTemplateFields(ctx, logger, details, client, renderer)
+		},
+		NotPushed: func() {
+			logger.InfoContext(ctx, "Not pushing the return value: do_xcom_push is false")
+		},
+	}
+	if pushesReturnValue {
+		steps.Push = func(ctx context.Context, value any) error {
+			return bundle.PushReturnValue(ctx, value, sdk.XComClient(client))
+		}
+	}
+	if err := bundle.RunSteps(ctx, logger, operator, args, timeout, steps); err != nil {
 		return endFailed(ctx, logger, shouldRetry, err)
-	}
-
-	if renderer, ok := operator.(bundle.Renderer); ok {
-		if err := renderTemplateFields(ctx, logger, details, client, renderer); err != nil {
-			return endFailed(ctx, logger, shouldRetry, err)
-		}
-	}
-
-	if hooks, ok := operator.(bundle.PreExecuter); ok && hooks.HasPreExecute() {
-		step(stepPreExecute)
-		if err := hooks.PreExecute(ctx, logger); err != nil {
-			return endFailed(ctx, logger, shouldRetry, err)
-		}
-	}
-
-	step(stepExecute)
-	var out struct {
-		result any
-		err    error
-	}
-	if err := timeout.Run(func() {
-		out.result, out.err = operator.Execute(ctx, logger)
-	}); err != nil {
-		return endFailed(ctx, logger, shouldRetry, err)
-	}
-	if out.err != nil {
-		return endFailed(ctx, logger, shouldRetry, out.err)
-	}
-
-	value := out.result
-	decider, decides := operator.(bundle.Decider)
-	var skipped []string
-	if decides {
-		step(stepDecide)
-		if value, skipped, err = decider.Decide(ctx, logger, value); err != nil {
-			return endFailed(ctx, logger, shouldRetry, err)
-		}
-	}
-
-	if hooks, ok := operator.(bundle.PostExecuter); ok && hooks.HasPostExecute() {
-		step(stepPostExecute)
-		if err := hooks.PostExecute(ctx, logger, value); err != nil {
-			return endFailed(ctx, logger, shouldRetry, err)
-		}
-	}
-
-	switch {
-	case !pushesReturnValue:
-		logger.InfoContext(ctx, "Not pushing the return value: do_xcom_push is false")
-	case !bundle.IsNoResult(value):
-		step(stepPush)
-		if err := bundle.PushReturnValue(ctx, value, sdk.XComClient(client)); err != nil {
-			return endFailed(ctx, logger, shouldRetry, err)
-		}
-	}
-	if decides {
-		if err := decider.SkipDownstream(ctx, logger, skipped); err != nil {
-			return endFailed(ctx, logger, shouldRetry, err)
-		}
 	}
 	return succeedTask()
 }

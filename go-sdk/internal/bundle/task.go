@@ -167,48 +167,15 @@ func newTaskFunction(
 	return f, nil
 }
 
-// Execute binds the supplied TaskFlow arguments, runs the task and pushes its result. The runtime
-// runs a task function through the lifecycle runner and does not call it; it stays for callers
-// that hold a plain [Task].
+// Execute runs the task through [ExecuteOperatorTask]. The runtime runs a task function through its
+// lifecycle runner and does not call Execute; it stays for callers that hold a plain [Task].
 func (f *taskFunction) Execute(
 	ctx context.Context,
 	logger *slog.Logger,
 	args []binding.Arg,
 	timeout ExecutionTimeout,
 ) error {
-	operator, err := f.NewOperator()
-	if err != nil {
-		return err
-	}
-	if err := operator.Bind(ctx, logger, args); err != nil {
-		return err
-	}
-	var result any
-	var execErr error
-	if err := timeout.Run(func() { result, execErr = operator.Execute(ctx, logger) }); err != nil {
-		return err
-	}
-	if execErr != nil {
-		return execErr
-	}
-	client, err := clientFrom(ctx)
-	if err != nil {
-		return err
-	}
-	if decider, ok := operator.(Decider); ok {
-		value, skipped, err := decider.Decide(ctx, logger, result)
-		if err != nil {
-			return err
-		}
-		if err := PushReturnValue(ctx, value, client); err != nil {
-			return err
-		}
-		return decider.SkipDownstream(ctx, logger, skipped)
-	}
-	if IsNoResult(result) {
-		return nil
-	}
-	return PushReturnValue(ctx, result, client)
+	return ExecuteOperatorTask(ctx, logger, f, args, timeout)
 }
 
 func clientFrom(ctx context.Context) (sdk.Client, error) {

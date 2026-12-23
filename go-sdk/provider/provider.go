@@ -142,13 +142,12 @@ func (t *operatorTask[A, R]) ResultType() reflect.Type { return t.resultType }
 // ReadsOperatorKwargs marks a task whose arguments come from ti_context.provider_operator.
 func (t *operatorTask[A, R]) ReadsOperatorKwargs() {}
 
-// Execute fails: the runtime runs an operator task through its lifecycle.
+// Execute runs the operator through the same steps as the runtime, with none of its supervisor
+// calls. The runtime runs an operator task through its lifecycle runner and does not call it.
 func (t *operatorTask[A, R]) Execute(
-	context.Context, *slog.Logger, []binding.Arg, bundle.ExecutionTimeout,
+	ctx context.Context, logger *slog.Logger, args []binding.Arg, timeout bundle.ExecutionTimeout,
 ) error {
-	return errors.New(
-		"an operator task runs through the lifecycle runner, so Execute is never called",
-	)
+	return bundle.ExecuteOperatorTask(ctx, logger, t, args, timeout)
 }
 
 // NewOperator creates the operator of one run.
