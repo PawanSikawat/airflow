@@ -65,6 +65,31 @@ type LiteralArg genmodels.LiteralArgBinding
 // mapped task, or every iteration of a loop task read from outside its loop.
 type SequenceArg genmodels.XComSequenceArgBinding
 
+// ResolvedArg is a literal that the Python sidecar resolved for one instance of a mapped task.
+// ApplyMap says the Dag's own Map callables still have to run on Value.
+type ResolvedArg struct {
+	Name        string
+	Value       any
+	ValueSchema *genmodels.ArgValueSchema
+	ApplyMap    bool
+}
+
+// ValueArg is a Go value that the runtime built for one parameter, such as the result of a Map
+// callable. Resolve assigns it without a JSON round trip.
+type ValueArg struct {
+	Name  string
+	Value reflect.Value
+}
+
+func (a ResolvedArg) ArgName() string { return a.Name }
+func (a ValueArg) ArgName() string    { return a.Name }
+
+func (a ResolvedArg) Schema() *genmodels.ArgValueSchema { return a.ValueSchema }
+func (a ValueArg) Schema() *genmodels.ArgValueSchema    { return nil }
+
+func (ResolvedArg) sealedArg() {}
+func (ValueArg) sealedArg()    {}
+
 func (a XComArg) ArgName() string     { return a.Name }
 func (a LiteralArg) ArgName() string  { return a.Name }
 func (a SequenceArg) ArgName() string { return a.Name }
@@ -242,7 +267,9 @@ func (p *Plan) resolveFlatParams(
 		}
 		errCtx := fmt.Sprintf("argument %d (parameter %d)", flatIdx, plan.index)
 		var v reflect.Value
-		if plan.typ == xcomSequenceType {
+		if value, ok := args[flatIdx].(ValueArg); ok {
+			v, err = p.assignValue(value, plan.typ, errCtx)
+		} else if plan.typ == xcomSequenceType {
 			v, err = p.bindSequence(ctx, args[flatIdx], errCtx)
 		} else {
 			v, err = p.decodeArg(args[flatIdx], raws[flatIdx], plan.typ, errCtx)
@@ -253,6 +280,33 @@ func (p *Plan) resolveFlatParams(
 		out[i] = v
 		flatIdx++
 	}
+	return out, nil
+}
+
+// assignValue returns the value of arg for a parameter of type target, which it must be assignable
+// to, as the argument of a Go call is.
+func (p *Plan) assignValue(
+	arg ValueArg,
+	target reflect.Type,
+	errCtx string,
+) (reflect.Value, error) {
+	if !arg.Value.IsValid() {
+		if isNilableType(target) {
+			return reflect.Zero(target), nil
+		}
+		return reflect.Value{}, fmt.Errorf(
+			"task function %s: %s: the value is nil but the parameter type %s is not nilable",
+			p.fnName, errCtx, target,
+		)
+	}
+	if !arg.Value.Type().AssignableTo(target) {
+		return reflect.Value{}, fmt.Errorf(
+			"task function %s: %s: a value of type %s cannot be assigned to the parameter type %s",
+			p.fnName, errCtx, arg.Value.Type(), target,
+		)
+	}
+	out := reflect.New(target).Elem()
+	out.Set(arg.Value)
 	return out, nil
 }
 
@@ -495,6 +549,8 @@ func (p *Plan) fetchArgValues(
 		switch a := a.(type) {
 		case LiteralArg:
 			raws[i] = a.Value
+		case ResolvedArg:
+			raws[i] = a.Value
 		case XComArg:
 			xcomIdxs = append(xcomIdxs, i)
 		}
@@ -565,6 +621,8 @@ func (p *Plan) decodeArg(
 	switch a := arg.(type) {
 	case LiteralArg:
 		source = "literal value"
+	case ResolvedArg:
+		source = "resolved value"
 	case XComArg:
 		source = fmt.Sprintf("xcom from task %q", a.TaskID)
 	case SequenceArg:

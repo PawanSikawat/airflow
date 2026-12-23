@@ -116,6 +116,18 @@ func RunTask(
 		)
 	}
 
+	// A mapped instance's arguments are resolved before execution_timeout is sent, as Python
+	// resolves them before the task function it times: the sidecar's start, the Dag rebuild, the
+	// XCom reads and the Map callables stay out of the supervisor's clock for the task.
+	var resolved []binding.Arg
+	mapped, isMappedInstance := mappedTaskOf(task, details)
+	if isMappedInstance {
+		var terminal any
+		if resolved, terminal = resolveMappedArgs(ctx, b, mapped, details, comm, logger); terminal != nil {
+			return terminal
+		}
+	}
+
 	taskCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	timeout, err := resolveExecutionTimeout(
@@ -135,7 +147,7 @@ func RunTask(
 		return failTask(details.TIContext.ShouldRetry, err)
 	}
 
-	return runTask(taskCtx, task, details, client, timeout, logger)
+	return runTask(taskCtx, task, details, client, timeout, logger, resolved, isMappedInstance)
 }
 
 func runTask(
@@ -145,6 +157,8 @@ func runTask(
 	client *CoordinatorClient,
 	timeout bundle.ExecutionTimeout,
 	logger *slog.Logger,
+	resolved []binding.Arg,
+	isResolved bool,
 ) any {
 	// The runtime runs a TriggerDagRun task itself. It has no Go function to bind arguments to.
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
@@ -158,7 +172,10 @@ func runTask(
 		return result
 	}
 
-	args, err := convertArgBindings(details.TIContext.ArgBindings)
+	args, err := resolved, error(nil)
+	if !isResolved {
+		args, err = convertArgBindings(details.TIContext.ArgBindings)
+	}
 	if err != nil {
 		logger.Error("Invalid arg_bindings spec from supervisor",
 			"dag_id", details.TI.DagID,
