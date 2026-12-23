@@ -246,14 +246,21 @@ type PreviousSuccessfulDagRun struct {
 	EndDate           *time.Time
 }
 
-// DagRunClient reads the previous successful Dag run of the running task instance. It is not part
-// of [Client], so a fake client that implements Client keeps compiling; the client the runtime gives
-// a task implements both. See airflow.GetPreviousSuccessfulDagRun.
+// DagRunClient reads the previous successful Dag run of the running task instance and sets the
+// note of its Dag run. It is not part of [Client], so a fake client that implements Client keeps
+// compiling; the client the runtime gives a task implements both. See
+// airflow.GetPreviousSuccessfulDagRun and airflow.UpdateDagRunNote.
 type DagRunClient interface {
 	// GetPreviousSuccessfulDagRun returns the run of the same Dag with the latest logical date before
 	// this run's, in any run type, whose state is success. It returns nil, nil when there is none:
 	// for a first run, for a run without a logical date, or when no earlier run succeeded.
 	GetPreviousSuccessfulDagRun(ctx context.Context) (*PreviousSuccessfulDagRun, error)
+
+	// UpdateDagRunNote sets the note of the task instance's Dag run to note, replacing any note
+	// the run has. An empty note removes it. A note has at most 1000 characters (Unicode code
+	// points) and must be valid UTF-8; the call returns an error for any other and sends nothing.
+	// Airflow stores the note without an author.
+	UpdateDagRunNote(ctx context.Context, note string) error
 }
 
 // Client is the full task-facing API: read/write Variables, read Connections,

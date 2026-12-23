@@ -772,6 +772,30 @@ Each call asks Airflow again. A client that cannot read it, such as a fake clien
 reading belongs to ``sdk.DagRunClient``, which is not part of ``sdk.Client``, so a fake that implements
 ``sdk.Client`` keeps compiling.
 
+.. _go-sdk/dag-run-note:
+
+Setting the Dag run note
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``airflow.UpdateDagRunNote(actx, note)`` sets the note of the task's Dag run, as Python's ``update_dagrun_note``
+does. The note shows in the Airflow UI with no author. A note replaces the one the run has, and an empty note
+removes it:
+
+.. code-block:: go
+
+    if err := airflow.UpdateDagRunNote(actx, "loaded 3 rows"); err != nil {
+        return err
+    }
+
+A note has at most 1000 characters, counted in Unicode code points as Python counts them, so one emoji counts
+once. It must be valid UTF-8. The call returns an error and sends nothing for a longer note or an invalid
+one, with the text ``UpdateDagRunNote: the note has 1001 characters; Airflow takes a note of at most 1000``
+or ``UpdateDagRunNote: the note is not valid UTF-8; the supervisor cannot decode it``. A NUL is sent unchanged.
+A refusal by Airflow, or a transport failure, comes back as the error of the call.
+
+``actx.DagRun().Note`` is the note as the task started. It does not show a note set since, including one the task
+set, so a retry sees the note as it was when the retry started.
+
 .. _go-sdk/client:
 
 The ``sdk.Client``

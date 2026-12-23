@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vmihailenco/msgpack/v5"
 
@@ -376,6 +377,30 @@ func (c *CoordinatorClient) GetPreviousSuccessfulDagRun(
 		return nil, nil
 	}
 	return prev, nil
+}
+
+// maxDagRunNoteChars is the longest note Airflow takes, counted in Unicode code points as Python's
+// len counts them: the Note model of the Execution API has max_length=1000.
+const maxDagRunNoteChars = 1000
+
+// UpdateDagRunNote sets the note of the running task instance's Dag run, and waits for the
+// supervisor to acknowledge. It refuses, and sends nothing, a note that is not valid UTF-8, which the
+// supervisor cannot decode, and one over maxDagRunNoteChars characters, which Airflow rejects. A NUL is
+// sent unchanged.
+func (c *CoordinatorClient) UpdateDagRunNote(ctx context.Context, note string) error {
+	if !utf8.ValidString(note) {
+		return errors.New(
+			"UpdateDagRunNote: the note is not valid UTF-8; the supervisor cannot decode it",
+		)
+	}
+	if n := utf8.RuneCountInString(note); n > maxDagRunNoteChars {
+		return fmt.Errorf(
+			"UpdateDagRunNote: the note has %d characters; Airflow takes a note of at most %d",
+			n, maxDagRunNoteChars,
+		)
+	}
+	_, err := c.comm.Communicate(ctx, genmodels.UpdateDagRunNote{TIID: c.tiID, Note: note})
+	return err
 }
 
 // skipDownstreamTasks asks the supervisor to mark the tasks with the given task_ids as skipped

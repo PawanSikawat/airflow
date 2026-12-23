@@ -19,7 +19,6 @@ package airflow
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/apache/airflow/go-sdk/sdk"
 )
@@ -47,9 +46,25 @@ func GetPreviousSuccessfulDagRun(actx Context) (*PreviousSuccessfulDagRun, error
 			"airflow.GetPreviousSuccessfulDagRun: this client cannot read the previous successful Dag run",
 		)
 	}
-	prev, err := reader.GetPreviousSuccessfulDagRun(actx)
-	if err != nil {
-		return nil, fmt.Errorf("airflow.GetPreviousSuccessfulDagRun: %w", err)
+	return reader.GetPreviousSuccessfulDagRun(actx)
+}
+
+// UpdateDagRunNote sets the note of the Dag run of actx's task, as Python's update_dagrun_note does.
+// A note replaces the one the run has, and an empty note removes it. Airflow stores the note without
+// an author.
+//
+// A note has at most 1000 characters (Unicode code points, so one emoji counts once) and must be
+// valid UTF-8; the call returns an error for any other and sends nothing. A NUL is sent unchanged.
+//
+// It does not change [DagRun.Note] of actx, which is the note as the task started, so a read after
+// the call still shows the note from before it. Server and transport failures, such as a Dag run
+// cleared while the task runs, are returned as the
+// [github.com/apache/airflow/go-sdk/pkg/execution.APIError] they arrive as. A client that cannot
+// update the note, such as a test double, gets an error.
+func UpdateDagRunNote(actx Context, note string) error {
+	updater, ok := actx.Client().(sdk.DagRunClient)
+	if !ok {
+		return errors.New("airflow.UpdateDagRunNote: this client cannot update the Dag run note")
 	}
-	return prev, nil
+	return updater.UpdateDagRunNote(actx, note)
 }

@@ -31,6 +31,7 @@ import (
 	"os"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -2063,4 +2064,91 @@ func TestCoordinatorClientGetPreviousSuccessfulDagRunFromSeveralGoroutines(t *te
 		seen[start] = true
 	}
 	assert.Len(t, seen, callers)
+}
+
+// TestCoordinatorClientUpdateDagRunNote verifies the frame, that the client waits for the
+// supervisor's acknowledgement, and which notes it refuses before sending anything.
+func TestCoordinatorClientUpdateDagRunNote(t *testing.T) {
+	sent := map[string]struct {
+		note string
+	}{
+		"empty note, which removes it":        {note: ""},
+		"a short note":                        {note: "loaded 3 rows"},
+		"exactly 1000 characters":             {note: strings.Repeat("a", 1000)},
+		"1000 characters that are 3000 bytes": {note: strings.Repeat("\u20ac", 1000)},
+		"1000 characters outside the BMP":     {note: strings.Repeat("\U0001F600", 1000)},
+		"a NUL is sent unchanged":             {note: "a\x00b"},
+		"a newline and a combining mark":      {note: "line1\nline2 e\u0301"},
+		"a note of 1000 characters and a NUL": {note: strings.Repeat("a", 999) + "\x00"},
+	}
+	for name, tc := range sent {
+		t.Run("sends "+name, func(t *testing.T) {
+			client, requests := clientWithReply(t, map[string]any{"type": "OKResponse"}, nil)
+
+			require.NoError(t, client.UpdateDagRunNote(context.Background(), tc.note))
+
+			frame, err := readFrame(requests)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{
+				"type":  "UpdateDagRunNote",
+				"ti_id": testTIID,
+				"note":  tc.note,
+			}, rawToMap(t, frame.Body))
+		})
+	}
+
+	refused := map[string]struct {
+		note string
+		want string
+	}{
+		"1001 characters": {
+			note: strings.Repeat("a", 1001),
+			want: "UpdateDagRunNote: the note has 1001 characters; Airflow takes a note of at most 1000",
+		},
+		"1001 characters outside the BMP": {
+			note: strings.Repeat("\U0001F600", 1001),
+			want: "UpdateDagRunNote: the note has 1001 characters; Airflow takes a note of at most 1000",
+		},
+		"invalid UTF-8": {
+			note: "ok\xff\xfe",
+			want: "UpdateDagRunNote: the note is not valid UTF-8; the supervisor cannot decode it",
+		},
+		"an encoded surrogate, which UTF-8 forbids": {
+			note: "\xed\xa0\x80",
+			want: "UpdateDagRunNote: the note is not valid UTF-8; the supervisor cannot decode it",
+		},
+		"invalid UTF-8 is reported before the length": {
+			note: strings.Repeat("a", 1001) + "\xff",
+			want: "UpdateDagRunNote: the note is not valid UTF-8; the supervisor cannot decode it",
+		},
+	}
+	for name, tc := range refused {
+		t.Run("refuses "+name, func(t *testing.T) {
+			client, requests := clientWithReply(t, map[string]any{"type": "OKResponse"}, nil)
+
+			err := client.UpdateDagRunNote(context.Background(), tc.note)
+
+			assert.EqualError(t, err, tc.want)
+			assert.Zero(t, requests.Len(), "a refused note must send nothing")
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{{"not found", 404}, {"gone", 410}, {"validation", 422}} {
+		t.Run("returns the supervisor's error: "+tc.name, func(t *testing.T) {
+			client, _ := clientWithReply(t, nil, map[string]any{
+				"type":   "ErrorResponse",
+				"error":  "API_SERVER_ERROR",
+				"detail": map[string]any{"status_code": tc.status},
+			})
+
+			err := client.UpdateDagRunNote(context.Background(), "x")
+
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, "API_SERVER_ERROR", apiErr.Err)
+		})
+	}
 }

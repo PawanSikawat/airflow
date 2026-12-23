@@ -35,6 +35,14 @@ type dagRunClient struct {
 	prev *sdk.PreviousSuccessfulDagRun
 	err  error
 	ctxs []context.Context
+	// notes is every note UpdateDagRunNote was given, in order.
+	notes []string
+}
+
+func (c *dagRunClient) UpdateDagRunNote(ctx context.Context, note string) error {
+	c.ctxs = append(c.ctxs, ctx)
+	c.notes = append(c.notes, note)
+	return c.err
 }
 
 func (c *dagRunClient) GetPreviousSuccessfulDagRun(
@@ -68,15 +76,14 @@ func TestGetPreviousSuccessfulDagRun(t *testing.T) {
 		require.NoError(t, err)
 		assert.Nil(t, got)
 	})
-	t.Run("returns the client's error, wrapped", func(t *testing.T) {
+	t.Run("returns the client's error unchanged", func(t *testing.T) {
 		sendErr := errors.New("supervisor said no")
 		actx := NewContext(context.Background(), logger, &dagRunClient{err: sendErr}, ti, dagRun)
 
 		got, err := GetPreviousSuccessfulDagRun(actx)
 
 		assert.Nil(t, got)
-		assert.ErrorIs(t, err, sendErr)
-		assert.EqualError(t, err, "airflow.GetPreviousSuccessfulDagRun: supervisor said no")
+		assert.Same(t, sendErr, err, "the client's error is returned unchanged")
 	})
 	t.Run("a client that cannot read it is an error, not a missing run", func(t *testing.T) {
 		actx := NewContext(context.Background(), logger, &fakeClient{}, ti, dagRun)
@@ -94,4 +101,39 @@ func TestGetPreviousSuccessfulDagRun(t *testing.T) {
 
 func TestPreviousSuccessfulDagRunIsTheSdkType(t *testing.T) {
 	var _ sdk.PreviousSuccessfulDagRun = PreviousSuccessfulDagRun{}
+}
+
+func TestUpdateDagRunNote(t *testing.T) {
+	logger, _, ti, dagRun := testValues()
+
+	t.Run("sends the note through the client, with the task's context", func(t *testing.T) {
+		client := &dagRunClient{}
+		actx := NewContext(context.Background(), logger, client, ti, dagRun)
+
+		require.NoError(t, UpdateDagRunNote(actx, "loaded 3 rows"))
+
+		assert.Equal(t, []string{"loaded 3 rows"}, client.notes)
+		require.Len(t, client.ctxs, 1)
+		assert.Equal(t, actx, client.ctxs[0])
+	})
+	t.Run("an empty note is passed on, to remove the note", func(t *testing.T) {
+		client := &dagRunClient{}
+		actx := NewContext(context.Background(), logger, client, ti, dagRun)
+
+		require.NoError(t, UpdateDagRunNote(actx, ""))
+
+		assert.Equal(t, []string{""}, client.notes)
+	})
+	t.Run("returns the client's error unchanged", func(t *testing.T) {
+		sendErr := errors.New("the note has 1001 characters")
+		actx := NewContext(context.Background(), logger, &dagRunClient{err: sendErr}, ti, dagRun)
+
+		assert.Same(t, sendErr, UpdateDagRunNote(actx, "x"))
+	})
+	t.Run("a client that cannot update it is an error", func(t *testing.T) {
+		actx := NewContext(context.Background(), logger, &fakeClient{}, ti, dagRun)
+
+		assert.EqualError(t, UpdateDagRunNote(actx, "x"),
+			"airflow.UpdateDagRunNote: this client cannot update the Dag run note")
+	})
 }
