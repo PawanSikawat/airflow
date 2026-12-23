@@ -21,6 +21,8 @@
 
 package org.apache.airflow.sdk.internal
 
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.MapperFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.json.JsonMapper
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +65,24 @@ import java.lang.reflect.Type
  * the task still runs on what it can bind.
  */
 object ArgValues {
-  private val mapper: ObjectMapper = JsonMapper.builder().build().registerDiscoveredModules()
+  private val mapper: ObjectMapper =
+    JsonMapper
+      .builder()
+      .build()
+      .registerDiscoveredModules()
+      .registerModule(MapEntryValues())
+
+  // For one object per instance of a mapped task: a key the object leaves out is an error, as Python fails a missing
+  // argument, and so is null for a primitive field. Only a type Jackson builds through its constructor can tell, as
+  // a record is, so a class with a field a task leaves unset still defaults it.
+  private val strictMapper: ObjectMapper =
+    mapper
+      .copy()
+      .configure(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES, true)
+      .configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, true)
+      // A fraction into a long, or a string into a number, is a different value, not the one the Dag meant.
+      .configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false)
+      .configure(MapperFeature.ALLOW_COERCION_OF_SCALARS, false)
   private val logger = Logger(ArgValues::class)
 
   /**
@@ -401,6 +420,29 @@ object ArgValues {
   }
 
   /**
+   * Decodes one element of a mapped task's source into the object a parameter declares, failing on a key the
+   * object leaves out and on null for a primitive field, where [decode] reads the first as zero.
+   *
+   * @throws IllegalArgumentException if the element does not fit [type].
+   */
+  internal fun decodeObject(
+    value: Any?,
+    type: Type,
+  ): Any? {
+    if (value == null) return null
+    if (type is Class<*>) {
+      if (type.isInstance(value)) return value
+      if (value is Number) {
+        require(!(value is Double || value is Float) || type == java.lang.Float::class.java || type == java.lang.Double::class.java) {
+          "The number $value is a fraction, which cannot be read into ${type.simpleName}"
+        }
+        numberConverter(type)?.let { return it(value) }
+      }
+    }
+    return strictMapper.convertValue(value, strictMapper.constructType(type))
+  }
+
+  /**
    * The run's bindings, addressable by the exact argument name and by the
    * cross-language fold, and tracking which of them a field has taken. A fold
    * two arguments share matches neither: either could be the one meant, and
@@ -459,12 +501,28 @@ object ArgValues {
 
   private fun numberConverter(type: Class<*>): ((Number) -> Any)? =
     when (type) {
-      java.lang.Byte::class.java -> { n -> n.toByte() }
-      java.lang.Short::class.java -> { n -> n.toShort() }
-      java.lang.Integer::class.java -> { n -> n.toInt() }
-      java.lang.Long::class.java -> { n -> n.toLong() }
+      java.lang.Byte::class.java -> { n -> fitting(n, Byte.MIN_VALUE.toLong(), Byte.MAX_VALUE.toLong(), type).toByte() }
+      java.lang.Short::class.java -> { n -> fitting(n, Short.MIN_VALUE.toLong(), Short.MAX_VALUE.toLong(), type).toShort() }
+      java.lang.Integer::class.java -> { n -> fitting(n, Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong(), type).toInt() }
+      java.lang.Long::class.java -> { n -> fitting(n, Long.MIN_VALUE, Long.MAX_VALUE, type) }
       java.lang.Float::class.java -> { n -> n.toFloat() }
       java.lang.Double::class.java -> { n -> n.toDouble() }
       else -> null
     }
+
+  /** [n] as a long within [min] and [max], so a number that does not fit its type fails rather than wraps. */
+  private fun fitting(
+    n: Number,
+    min: Long,
+    max: Long,
+    type: Class<*>,
+  ): Long {
+    val value =
+      when (n) {
+        is java.math.BigInteger -> if (n.bitLength() < 64) n.toLong() else null
+        else -> n.toLong()
+      }
+    require(value != null && value in min..max) { "The number $n does not fit ${type.simpleName}" }
+    return value
+  }
 }

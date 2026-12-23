@@ -1124,6 +1124,9 @@ longer than one character.
 A value declared as ``Object``, such as the values of a ``Map<String, Object>`` parameter or ``getConf`` field, reads
 as a ``java.util.Map`` for a JSON object and a ``java.util.List`` for an array.
 
+An item of a Python ``dict``, which Airflow hands to a task as a ``[key, value]`` array, arrives in a
+``Map.Entry<K, V>`` parameter, and its value can be ``null``.
+
 .. note::
 
    A Scala bundle needs ``jackson-module-scala`` to encode Scala values with ``setXCom`` or the task-state store.
