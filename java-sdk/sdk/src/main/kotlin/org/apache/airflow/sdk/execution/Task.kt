@@ -23,7 +23,7 @@ import org.apache.airflow.sdk.AirflowSkipException
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
-import org.apache.airflow.sdk.DeciderDef
+import org.apache.airflow.sdk.Decision
 import org.apache.airflow.sdk.FixedCountGate
 import org.apache.airflow.sdk.LoopDecision
 import org.apache.airflow.sdk.SKIPMIXIN_SKIPPED
@@ -40,6 +40,7 @@ import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.internal.MappedArgs
+import org.apache.airflow.sdk.internal.ValueTask
 import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
 import java.lang.reflect.InvocationTargetException
@@ -81,23 +82,18 @@ internal object TaskResult {
 }
 
 /**
- * Runs a deciding task: Airflow skips every case it did not choose, and its
- * choice becomes the task's return value.
+ * Records what a deciding task chose: the choice is written before the skip so that a cleared case is skipped again,
+ * as SkipMixin does, and Airflow then skips every case that was not chosen. The choice itself is the task's return
+ * value, which the runner pushes after this.
  */
-private fun decide(
-  decider: DeciderDef,
-  taskDef: TaskDef,
-  instance: Task,
-  context: Context,
+private fun skipUnchosen(
+  decision: Decision,
   client: Client,
 ) {
-  val decision = decider.decide(taskDef, instance, context, client)
   if (decision.skipped.isNotEmpty()) {
-    // Written before the skip so a cleared case is skipped again, as SkipMixin does.
     client.setXCom(SKIPMIXIN_XCOM_KEY, mapOf(SKIPMIXIN_SKIPPED to decision.skipped))
     client.impl.skipDownstreamTasks(decision.skipped)
   }
-  client.setXCom(value = decision.value)
 }
 
 /**
@@ -187,8 +183,47 @@ private fun resolveMappedArgs(
   MappedArgs.resolve(taskDef, mapped, client)
 }
 
+/**
+ * The steps of one task run, in the order the runner takes them. Each logs `Operator step` with its name, so that a
+ * log shows how far a run got.
+ */
+internal object Steps {
+  const val RESOLVE = "resolve"
+  const val CONSTRUCT = "construct"
+  const val EXECUTE = "execute"
+  const val DECIDE = "decide"
+  const val PUSH = "push"
+}
+
+/**
+ * Runs a [Task] as the runner's one kind of operator: the task's `execute`, or for a generated [ValueTask] its `call`,
+ * which also gives the task's result.
+ */
+internal class TaskOperator(
+  private val task: Task,
+) {
+  /** Whether the task has a result to push: a `void` method and a hand-written [Task] have none, a `null` result is one. */
+  val returnsValue: Boolean get() = task is ValueTask && task.returnsValue()
+
+  fun execute(
+    context: Context,
+    client: Client,
+  ): Any? =
+    if (task is ValueTask) {
+      task.call(context, client)
+    } else {
+      task.execute(context, client)
+      null
+    }
+}
+
 internal object TaskRunner {
   val logger = Logger(TaskRunner::class)
+
+  private fun step(
+    request: StartupDetails,
+    name: String,
+  ) = logger.info("Operator step", mapOf("task_id" to request.ti.taskId, "step" to name))
 
   internal fun runTask(
     bundle: Bundle,
@@ -210,6 +245,7 @@ internal object TaskRunner {
         TaskResult.failure(request.tiContext.shouldRetry)
       }
     }
+    step(request, Steps.RESOLVE)
     val definition = taskDef.definition
     val instance =
       try {
@@ -237,41 +273,82 @@ internal object TaskRunner {
         return TaskResult.failure(request.tiContext.shouldRetry)
       }
     return try {
-      val context = Context.from(request, taskDef, cancellation)
-      context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
-      resolveMappedArgs(taskDef, request, client)
-      if (instance is StoppableTask) cancellation?.hold(instance, context)
-      if (taskDef.loopGate != null) return runLoopGate(request, instance as UntilTask, context, client)
-      val decider = taskDef.decider
-      if (decider == null) instance.execute(context, client) else decide(decider, taskDef, instance, context, client)
-      TaskResult.success()
-    } catch (e: ArgBindingFailure) {
-      when (e.outcome) {
-        ArgBindingsFailed.Outcome.SKIP -> {
-          logger.info(e.message ?: "Skipping task", mapOf("ti" to request.ti))
-          TaskResult.of(TaskState.State.SKIPPED)
-        }
-        ArgBindingsFailed.Outcome.FAIL -> {
-          logger.error(e.message ?: "Failed to resolve the task's arguments", mapOf("ti" to request.ti))
-          TaskResult.failure(request.tiContext.shouldRetry)
-        }
-        ArgBindingsFailed.Outcome.FAIL_WITHOUT_RETRY -> {
-          logger.error(e.message ?: "Failed to resolve the task's arguments", mapOf("ti" to request.ti))
-          TaskResult.failure(shouldRetry = false)
-        }
-      }
-    } catch (e: AirflowSkipException) {
-      // A skip is neither a failure nor a retry, and the task pushed nothing: the method threw before its result was pushed.
-      logger.info(if (e.message.isNullOrEmpty()) "Skipping task" else "Skipping task: ${e.message}", mapOf("ti" to request.ti))
-      TaskResult.of(TaskState.State.SKIPPED)
+      lifecycle(request, taskDef, instance, client, cancellation)
     } catch (e: Throwable) {
-      // Throwable includes CancellationException, which a task gets from a future that onKill cancelled.
-      // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
-      // from the task.
-      logger.error("Error executing task", mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()))
-      TaskResult.failure(request.tiContext.shouldRetry && e !is NonRetryableException)
+      outcomeOf(request, e)
     }
   }
+
+  /** The steps after the task exists: construct, execute, decide and push. Any failure leaves through [outcomeOf]. */
+  private fun lifecycle(
+    request: StartupDetails,
+    taskDef: TaskDef,
+    instance: Task,
+    client: Client,
+    cancellation: Cancellation?,
+  ): Any {
+    step(request, Steps.CONSTRUCT)
+    val context = Context.from(request, taskDef, cancellation)
+    context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
+    resolveMappedArgs(taskDef, request, client)
+    if (instance is StoppableTask) cancellation?.hold(instance, context)
+    step(request, Steps.EXECUTE)
+    if (taskDef.loopGate != null) return runLoopGate(request, instance as UntilTask, context, client)
+    val operator = TaskOperator(instance)
+    val decider = taskDef.decider
+    val value: Any?
+    val pushes: Boolean
+    if (decider == null) {
+      value = operator.execute(context, client)
+      pushes = operator.returnsValue
+    } else {
+      val decision = decider.decide(taskDef, instance, context, client)
+      step(request, Steps.DECIDE)
+      skipUnchosen(decision, client)
+      value = decision.value
+      pushes = true
+    }
+    if (pushes) {
+      step(request, Steps.PUSH)
+      client.setXCom(value = value)
+    }
+    return TaskResult.success()
+  }
+
+  /** The single place every failure of a run leaves through, which says how the run ends. */
+  private fun outcomeOf(
+    request: StartupDetails,
+    e: Throwable,
+  ): Any =
+    when (e) {
+      is ArgBindingFailure ->
+        when (e.outcome) {
+          ArgBindingsFailed.Outcome.SKIP -> {
+            logger.info(e.message ?: "Skipping task", mapOf("ti" to request.ti))
+            TaskResult.of(TaskState.State.SKIPPED)
+          }
+          ArgBindingsFailed.Outcome.FAIL -> {
+            logger.error(e.message ?: "Failed to resolve the task's arguments", mapOf("ti" to request.ti))
+            TaskResult.failure(request.tiContext.shouldRetry)
+          }
+          ArgBindingsFailed.Outcome.FAIL_WITHOUT_RETRY -> {
+            logger.error(e.message ?: "Failed to resolve the task's arguments", mapOf("ti" to request.ti))
+            TaskResult.failure(shouldRetry = false)
+          }
+        }
+      is AirflowSkipException -> {
+        // A skip is neither a failure nor a retry, and the task pushed nothing: the method threw before its result was pushed.
+        logger.info(if (e.message.isNullOrEmpty()) "Skipping task" else "Skipping task: ${e.message}", mapOf("ti" to request.ti))
+        TaskResult.of(TaskState.State.SKIPPED)
+      }
+      else -> {
+        // Throwable includes CancellationException, which a task gets from a future that onKill cancelled.
+        // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
+        // from the task.
+        logger.error("Error executing task", mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()))
+        TaskResult.failure(request.tiContext.shouldRetry && e !is NonRetryableException)
+      }
+    }
 }
 
 internal fun runTask(

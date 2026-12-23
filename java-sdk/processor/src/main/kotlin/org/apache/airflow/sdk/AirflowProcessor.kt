@@ -39,6 +39,7 @@ import org.apache.airflow.sdk.internal.Refs
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TaskArgs
 import org.apache.airflow.sdk.internal.TypeRef
+import org.apache.airflow.sdk.internal.ValueTask
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
 import org.apache.airflow.sdk.internal.foldArgName
 import org.apache.airflow.sdk.internal.registrarName
@@ -80,7 +81,7 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
  * For each class annotated with [Airflow.Dag], generates:
  *
  * - A `*Builder` class containing one inner class per [Airflow.Task]-annotated
- *   method (implementing [Task]), and a static `build()` that constructs the
+ *   method (implementing [ValueTask]), and a static `build()` that constructs the
  *   [DagDef], lowers every explicitly-written `@Airflow.Dag` attribute into a
  *   `DagDef.config` call, then runs the class's [Airflow.Deps] class and
  *   verifies it registered every task.
@@ -96,8 +97,9 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
  * In the generated `execute` bodies, a task's data parameters resolve against
  * the arg bindings the supervisor delivered for the run: flat parameters
  * through [TaskArgs], by their position among the data parameters, and
- * [TaskInput] fields through [ArgValues], by argument name. Non-`void` return values are
- * forwarded to `client.setXCom`. For a task with an [Airflow.OnKill] method, the processor
+ * [TaskInput] fields through [ArgValues], by argument name. A task's generated class implements
+ * [ValueTask]: it returns the method's result and the runner pushes it, `null` included, and only a
+ * `void` method has none. For a task with an [Airflow.OnKill] method, the processor
  * generates a [StoppableTask], which calls that method on the object that runs the task
  * method.
  */
@@ -1196,7 +1198,8 @@ class AirflowProcessor : AbstractProcessor() {
         .addModifiers(Modifier.PUBLIC)
         .returns(
           when (decl.kind) {
-            TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN, TaskKind.TRIGGER -> TypeName.VOID
+            TaskKind.TASK, TaskKind.SETUP, TaskKind.TEARDOWN -> TypeName.OBJECT
+            TaskKind.TRIGGER -> TypeName.VOID
             TaskKind.CONDITION -> TypeName.BOOLEAN
             TaskKind.SWITCH -> TASK_CLASS_TYPE
             TaskKind.UNTIL -> LOOP_DECISION_TYPE
@@ -1286,8 +1289,9 @@ class AirflowProcessor : AbstractProcessor() {
       // The SDK pushes a decider's choice itself, after it has skipped what the choice rules out, and
       // a gate's decision once it has told Airflow.
       decl.kind.refType != null || decl.kind == TaskKind.UNTIL -> $$"return $L.$L($L)"
+      // The runner pushes what call returns; a void method has no result, which returnsValue says.
       inner.returnType.kind == TypeKind.VOID -> $$"$L.$L($L)"
-      else -> $$"client.setXCom($L.$L($L))"
+      else -> $$"return $L.$L($L)"
     }.also {
       executeSpec.addStatement(
         it,
@@ -1297,13 +1301,25 @@ class AirflowProcessor : AbstractProcessor() {
       )
     }
 
+    val returnsNothing = inner.returnType.kind == TypeKind.VOID && decl.kind.taskInterface == VALUE_TASK_TYPE
+    if (returnsNothing) executeSpec.addStatement("return null")
     val task =
       TypeSpec
         .classBuilder(decl.className)
         .addModifiers(Modifier.PUBLIC, Modifier.FINAL, Modifier.STATIC)
         .addMethod(executeSpec.build())
-    // StoppableTask extends Task, so a class with a hook does not also need to implement Task.
-    if (hook == null || decl.kind.taskInterface != TASK_TYPE) task.addSuperinterface(decl.kind.taskInterface)
+        .addSuperinterface(decl.kind.taskInterface)
+    if (returnsNothing) {
+      task.addMethod(
+        MethodSpec
+          .methodBuilder("returnsValue")
+          .addAnnotation(Override::class.java)
+          .addModifiers(Modifier.PUBLIC)
+          .returns(TypeName.BOOLEAN)
+          .addStatement("return false")
+          .build(),
+      )
+    }
     if (hook != null) {
       task
         .addSuperinterface(STOPPABLE_TASK_TYPE)
@@ -1516,6 +1532,7 @@ private val MAP_INPUT_TYPE = ClassName.get(MapInput::class.java)
 private val MAPPED_TASK_REF_TYPE = ClassName.get(MappedTaskRef::class.java)
 private val TASK_HANDLE_TYPE = ClassName.get(TaskRef::class.java)
 private val TASK_TYPE = ClassName.get(Task::class.java)
+private val VALUE_TASK_TYPE = ClassName.get(ValueTask::class.java)
 private val STOPPABLE_TASK_TYPE = ClassName.get(StoppableTask::class.java)
 private val CONDITION_TASK_TYPE = ClassName.get(ConditionTask::class.java)
 private val CONDITION_REF_TYPE = ClassName.get(ConditionRef::class.java)
@@ -1578,9 +1595,9 @@ private enum class TaskKind(
   /** The `TaskDef` factory that declares the task with its role, for a setup or a teardown. */
   val factory: String? = null,
 ) {
-  TASK("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "execute", TASK_TYPE, null),
-  SETUP("org.apache.airflow.sdk.Airflow.Setup", "@Airflow.Setup", "execute", TASK_TYPE, null, "setup"),
-  TEARDOWN("org.apache.airflow.sdk.Airflow.Teardown", "@Airflow.Teardown", "execute", TASK_TYPE, null, "teardown"),
+  TASK("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "call", VALUE_TASK_TYPE, null),
+  SETUP("org.apache.airflow.sdk.Airflow.Setup", "@Airflow.Setup", "call", VALUE_TASK_TYPE, null, "setup"),
+  TEARDOWN("org.apache.airflow.sdk.Airflow.Teardown", "@Airflow.Teardown", "call", VALUE_TASK_TYPE, null, "teardown"),
   TRIGGER("org.apache.airflow.sdk.Airflow.Task", "@Airflow.Task", "execute", TASK_TYPE, null),
   CONDITION("org.apache.airflow.sdk.Airflow.If", "@Airflow.If", "decide", CONDITION_TASK_TYPE, CONDITION_REF_TYPE),
   SWITCH("org.apache.airflow.sdk.Airflow.Switch", "@Airflow.Switch", "choose", SWITCH_TASK_TYPE, SWITCH_REF_TYPE),

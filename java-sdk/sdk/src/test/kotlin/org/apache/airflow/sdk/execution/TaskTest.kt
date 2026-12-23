@@ -41,6 +41,7 @@ import org.apache.airflow.sdk.execution.comm.TIRunContext
 import org.apache.airflow.sdk.execution.comm.TaskInstance
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.internal.TaskArgs
+import org.apache.airflow.sdk.internal.ValueTask
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -455,6 +456,112 @@ class TaskTest {
     }
   }
 
+  @Test
+  @DisplayName("Should log the steps a task of each kind takes, and only the steps it takes")
+  fun shouldLogTheStepsOfEachKindOfTask() {
+    TestCondition.decision = true
+    val cases =
+      listOf(
+        Triple("a hand-written Task", bundleWith("t", SuccessTask::class.java), listOf("resolve", "construct", "execute")),
+        Triple("a StoppableTask", bundleWith("t", StoppableSuccessTask::class.java), listOf("resolve", "construct", "execute")),
+        Triple("a ValueTask with a result", bundleWith("t", ResultTask::class.java), listOf("resolve", "construct", "execute", "push")),
+        Triple("a ValueTask over void", bundleWith("t", VoidValueTask::class.java), listOf("resolve", "construct", "execute")),
+        Triple(
+          "a condition",
+          conditionBundle(withElse = true),
+          listOf("resolve", "construct", "execute", "decide", "push"),
+        ),
+      )
+    for ((name, bundle, expected) in cases) {
+      val taskId = if (name == "a condition") "gate" else "t"
+      LogSender.messages.clear()
+      val details = startupDetails(taskId = taskId)
+      runTask(bundle, details, Client(details, RecordingTransport()))
+      Assertions.assertEquals(expected, stepsLogged(), name)
+    }
+  }
+
+  @Test
+  @DisplayName("Should log no step past the one that failed, and push nothing")
+  fun shouldStopTheStepsAtTheFailure() {
+    LogSender.messages.clear()
+    val transport = RecordingTransport()
+    val details = startupDetails(taskId = "t")
+
+    val result = runTask(bundleWith("t", FailingValueTask::class.java), details, Client(details, transport))
+
+    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    Assertions.assertEquals(listOf("resolve", "construct", "execute"), stepsLogged())
+    Assertions.assertEquals(emptyList<Pair<String, Any?>>(), transport.xComs)
+  }
+
+  @Test
+  @DisplayName("Should push the result of a value task, a null included, and nothing for a void method or a hand-written task")
+  fun shouldPushWhatAValueTaskReturns() {
+    val results: List<Any?> = listOf(null, "", 0, false, emptyList<Any>(), emptyMap<String, Any>(), mapOf("a" to 1), Long.MAX_VALUE)
+    for (result in results) {
+      for (returnsValue in listOf(true, false)) {
+        ConfiguredValueTask.result = result
+        ConfiguredValueTask.returnsValue = returnsValue
+        val transport = RecordingTransport()
+        val details = startupDetails(taskId = "t")
+
+        val outcome = runTask(bundleWith("t", ConfiguredValueTask::class.java), details, Client(details, transport))
+
+        Assertions.assertInstanceOf(SucceedTask::class.java, outcome)
+        Assertions.assertEquals(
+          if (returnsValue) listOf("return_value" to result) else emptyList(),
+          transport.xComs,
+          "result $result, returnsValue $returnsValue",
+        )
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("Should push once when a hand-written task pushes its own result, and push no second value")
+  fun shouldLeaveAHandWrittenTasksOwnPushAlone() {
+    val transport = RecordingTransport()
+    val details = startupDetails(taskId = "t")
+
+    runTask(bundleWith("t", SelfPushingTask::class.java), details, Client(details, transport))
+
+    Assertions.assertEquals(listOf("return_value" to "own"), transport.xComs)
+  }
+
+  @Test
+  @DisplayName("Should run a value task's call when a caller asks it to execute")
+  fun shouldExecuteAValueTaskThroughItsCall() {
+    ResultTask.calls = 0
+
+    val context =
+      Context(
+        dagRun =
+          org.apache.airflow.sdk
+            .DagRun("d", "r", null, null, null, null, null, emptyMap()),
+        ti =
+          org.apache.airflow.sdk
+            .TaskInstance("d", "r", "t", null, 1),
+      )
+    ResultTask().execute(context, noOpClient())
+
+    Assertions.assertEquals(1, ResultTask.calls)
+    Assertions.assertTrue(ResultTask().returnsValue(), "a value task has a result unless it says otherwise")
+  }
+
+  @Test
+  @DisplayName("Should create one task object for each run")
+  fun shouldCreateOneTaskObjectPerRun() {
+    CountedTask.created = 0
+    val details = startupDetails(taskId = "t")
+
+    runTask(bundleWith("t", CountedTask::class.java), details, Client(details, RecordingTransport()))
+
+    Assertions.assertEquals(1, CountedTask.created)
+  }
+
+  private fun stepsLogged(): List<String> = LogSender.messages.filter { it.event == "Operator step" }.map { it.arguments["step"] as String }
+
   /** The shape the annotation processor generates for a task handler with one data parameter. */
   class BindsOneArgument : Task {
     override fun execute(
@@ -745,6 +852,75 @@ class TaskTest {
     override fun isDagPaused(dagId: String): Boolean = throw UnsupportedOperationException("not used in test")
   }
 
+  class ResultTask : ValueTask {
+    override fun call(
+      context: Context,
+      client: Client,
+    ): Any? {
+      calls++
+      return "result"
+    }
+
+    companion object {
+      var calls = 0
+    }
+  }
+
+  class VoidValueTask : ValueTask {
+    override fun call(
+      context: Context,
+      client: Client,
+    ): Any? = null
+
+    override fun returnsValue() = false
+  }
+
+  class FailingValueTask : ValueTask {
+    override fun call(
+      context: Context,
+      client: Client,
+    ): Any? = throw IllegalStateException("boom")
+  }
+
+  class ConfiguredValueTask : ValueTask {
+    override fun call(
+      context: Context,
+      client: Client,
+    ): Any? = result
+
+    override fun returnsValue() = returnsValue
+
+    companion object {
+      var result: Any? = null
+      var returnsValue = true
+    }
+  }
+
+  class SelfPushingTask : Task {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ) {
+      client.setXCom(value = "own")
+    }
+  }
+
+  class CountedTask : Task {
+    init {
+      created++
+    }
+
+    override fun execute(
+      context: Context,
+      client: Client,
+    ) {
+    }
+
+    companion object {
+      var created = 0
+    }
+  }
+
   class SuccessTask : Task {
     override fun execute(
       context: Context,
@@ -771,23 +947,19 @@ class TaskTest {
   }
 
   /** What the processor generates for a task method that returns a reference type and returns null. */
-  class NullResultTask : Task {
-    override fun execute(
+  class NullResultTask : ValueTask {
+    override fun call(
       context: Context,
       client: Client,
-    ) {
-      client.setXCom(value = null)
-    }
+    ): Any? = null
   }
 
   /** The shape the annotation processor generates: the method's result is pushed, so a throw pushes nothing. */
-  class SkippingTask : Task {
-    override fun execute(
+  class SkippingTask : ValueTask {
+    override fun call(
       context: Context,
       client: Client,
-    ) {
-      client.setXCom(value = skipping())
-    }
+    ): Any? = skipping()
 
     private fun skipping(): Long = throw AirflowSkipException("no rows to process")
   }

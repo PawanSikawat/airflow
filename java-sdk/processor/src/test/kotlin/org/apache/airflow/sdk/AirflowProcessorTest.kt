@@ -24,6 +24,7 @@ import com.google.testing.compile.CompilationSubject.assertThat
 import com.google.testing.compile.Compiler
 import com.google.testing.compile.JavaFileObjectSubject
 import com.google.testing.compile.JavaFileObjects
+import org.apache.airflow.sdk.internal.ValueTask
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
@@ -91,15 +92,16 @@ class AirflowProcessorTest {
 
          import java.lang.Exception;
          import java.lang.Integer;
+         import java.lang.Object;
          import java.lang.Override;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.DagDef;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
          import org.apache.airflow.sdk.internal.TaskArgs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -107,26 +109,38 @@ class AirflowProcessorTest {
              return Refs.record(dag, List.of("t1", "t2", "t3"), List.of(), new TestExample.Wiring()::depends);
            }
 
-           public static final class T1 implements Task {
+           public static final class T1 implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                new TestExample().t1();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
 
-           public static final class T2 implements Task {
+           public static final class T2 implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
-               client.setXCom(new TestExample().t2(client));
+             public Object call(Context context, Client client) throws Exception {
+               return new TestExample().t2(client);
              }
            }
 
-           public static final class T3 implements Task {
+           public static final class T3 implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TaskArgs args = TaskArgs.of(context, client, 1);
                int value = args.require(0, Integer.class);
                new TestExample().t3(context, value);
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -206,16 +220,17 @@ class AirflowProcessorTest {
          import java.lang.Exception;
          import java.lang.Integer;
          import java.lang.Long;
+         import java.lang.Object;
          import java.lang.Override;
          import java.lang.String;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.DagDef;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
          import org.apache.airflow.sdk.internal.TaskArgs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -223,14 +238,20 @@ class AirflowProcessorTest {
              return Refs.record(dag, List.of("t"), List.of(), new TestExample.Wiring()::depends);
            }
 
-           public static final class T implements Task {
+           public static final class T implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TaskArgs args = TaskArgs.of(context, client, 3);
                long first = args.require(0, Long.class);
                String second = args.get(1, String.class);
                Integer third = args.get(2, Integer.class);
                new TestExample().t(first, client, second, context, third);
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -273,6 +294,7 @@ class AirflowProcessorTest {
          import java.lang.Double;
          import java.lang.Exception;
          import java.lang.Float;
+         import java.lang.Object;
          import java.lang.Override;
          import java.lang.String;
          import java.util.List;
@@ -280,11 +302,11 @@ class AirflowProcessorTest {
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.DagDef;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
          import org.apache.airflow.sdk.internal.TaskArgs;
          import org.apache.airflow.sdk.internal.TypeRef;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -292,9 +314,9 @@ class AirflowProcessorTest {
              return Refs.record(dag, List.of("t"), List.of(), new TestExample.Wiring()::depends);
            }
 
-           public static final class T implements Task {
+           public static final class T implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TaskArgs args = TaskArgs.of(context, client, 5);
                boolean flag = args.require(0, Boolean.class);
                float fraction = args.require(1, Float.class);
@@ -302,6 +324,12 @@ class AirflowProcessorTest {
                List<String> tags = args.get(3, new TypeRef<List<String>>() {});
                Map raw = args.get(4, Map.class);
                new TestExample().t(flag, fraction, boxed, tags, raw);
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -429,15 +457,16 @@ class AirflowProcessorTest {
          package org.apache.airflow.example;
 
          import java.lang.Exception;
+         import java.lang.Object;
          import java.lang.Override;
          import java.time.OffsetDateTime;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.DagDef;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -450,10 +479,16 @@ class AirflowProcessorTest {
              return Refs.record(dag, List.of("t1"), List.of(), new TestExample.Wiring()::depends);
            }
 
-           public static final class T1 implements Task {
+           public static final class T1 implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                new TestExample().t1();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -520,29 +555,36 @@ class AirflowProcessorTest {
 
          import java.lang.Exception;
          import java.lang.Integer;
+         import java.lang.Object;
          import java.lang.Override;
          import java.lang.String;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.DagDef;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
          import org.apache.airflow.sdk.internal.TaskArgs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
              var dag = DagSource.declaredBy(new DagDef("TestExample"), TestExample.class);
              return Refs.record(dag, List.of("t"), List.of(), new TestExample.Wiring()::depends);
            }
-           public static final class T implements Task {
+           public static final class T implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TaskArgs args_ = TaskArgs.of(context, client, 2);
                String args = args_.get(0, String.class);
                int other = args_.require(1, Integer.class);
                new TestExample().t(args, other);
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -590,17 +632,18 @@ class AirflowProcessorTest {
 
          import java.lang.Exception;
          import java.lang.Integer;
+         import java.lang.Object;
          import java.lang.Override;
          import java.lang.String;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.DagDef;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.ArgValues;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
          import org.apache.airflow.sdk.internal.TaskArgs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -608,21 +651,33 @@ class AirflowProcessorTest {
              return Refs.record(dag, List.of("flat", "named"), List.of(), new TestExample.Wiring()::depends);
            }
 
-           public static final class Flat implements Task {
+           public static final class Flat implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TaskArgs args = TaskArgs.of(context, client, 2);
                String client_ = args.get(0, String.class);
                int context_ = args.require(1, Integer.class);
                new TestExample().flat(client_, context_);
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
 
-           public static final class Named implements Task {
+           public static final class Named implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TestExample.ScoreInput context_ = ArgValues.bindInput(context, client, TestExample.ScoreInput.class);
                new TestExample().named(context_);
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -901,14 +956,15 @@ class AirflowProcessorTest {
          package org.apache.airflow.example;
 
          import java.lang.Exception;
+         import java.lang.Object;
          import java.lang.Override;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.DagDef;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -916,10 +972,16 @@ class AirflowProcessorTest {
              return Refs.record(dag, List.of("foo"), List.of(), new TestExample.Wiring()::depends);
            }
 
-           public static final class T1 implements Task {
+           public static final class T1 implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                new TestExample().t1();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -1343,7 +1405,7 @@ class AirflowProcessorTest {
     assertThat(compilation)
       .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
       .contentsAsUtf8String()
-      .contains("public static final class Staging_Checks_Nulls implements Task {")
+      .contains("public static final class Staging_Checks_Nulls implements ValueTask {")
   }
 
   @Test
@@ -1378,7 +1440,7 @@ class AirflowProcessorTest {
     assertThat(compilation)
       .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
       .contentsAsUtf8String()
-      .contains("public static final class First_Run implements Task {")
+      .contains("public static final class First_Run implements ValueTask {")
   }
 
   @Test
@@ -2224,15 +2286,16 @@ class AirflowProcessorTest {
          package org.apache.airflow.example;
 
          import java.lang.Exception;
+         import java.lang.Object;
          import java.lang.Override;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.DagDef;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.ArgValues;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -2240,11 +2303,11 @@ class AirflowProcessorTest {
              return Refs.record(dag, List.of("score"), List.of(), new TestExample.Wiring()::depends);
            }
 
-           public static final class Score implements Task {
+           public static final class Score implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TestExample.ScoreInput input = ArgValues.bindInput(context, client, TestExample.ScoreInput.class);
-               client.setXCom(new TestExample().score(client, input));
+               return new TestExample().score(client, input);
              }
            }
          }
@@ -2281,12 +2344,13 @@ class AirflowProcessorTest {
 
          import java.lang.Exception;
          import java.lang.Long;
+         import java.lang.Object;
          import java.lang.Override;
          import org.apache.airflow.sdk.Bundle;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.TaskArgs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          /**
           * Registers {@link TestExample}'s task handlers against the Dags the Python file owns.
@@ -2297,19 +2361,25 @@ class AirflowProcessorTest {
              bundle.register("etl", "audit", Audit.class);
            }
 
-           public static final class Score implements Task {
+           public static final class Score implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TaskArgs args = TaskArgs.of(context, client, 1);
                long rows = args.require(0, Long.class);
-               client.setXCom(new TestExample().score(client, rows));
+               return new TestExample().score(client, rows);
              }
            }
 
-           public static final class Audit implements Task {
+           public static final class Audit implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                new TestExample().audit();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -2364,12 +2434,13 @@ class AirflowProcessorTest {
 
          import java.lang.Exception;
          import java.lang.Long;
+         import java.lang.Object;
          import java.lang.Override;
          import org.apache.airflow.sdk.Bundle;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.TaskArgs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          /**
           * Registers {@link TestExample.Inner}'s task handlers against the Dags the Python file owns.
@@ -2379,12 +2450,12 @@ class AirflowProcessorTest {
              bundle.register("etl", "score", Score.class);
            }
 
-           public static final class Score implements Task {
+           public static final class Score implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TaskArgs args = TaskArgs.of(context, client, 1);
                long rows = args.require(0, Long.class);
-               client.setXCom(new TestExample.Inner().score(rows));
+               return new TestExample.Inner().score(rows);
              }
            }
          }
@@ -2454,15 +2525,16 @@ class AirflowProcessorTest {
          package org.apache.airflow.example;
 
          import java.lang.Exception;
+         import java.lang.Object;
          import java.lang.Override;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.ConditionTask;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.DagDef;
-         import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -2477,10 +2549,16 @@ class AirflowProcessorTest {
              }
            }
 
-           public static final class Load implements Task {
+           public static final class Load implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                new TestExample().load();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -2636,6 +2714,7 @@ class AirflowProcessorTest {
 
          import java.lang.Class;
          import java.lang.Exception;
+         import java.lang.Object;
          import java.lang.Override;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
@@ -2645,6 +2724,7 @@ class AirflowProcessorTest {
          import org.apache.airflow.sdk.Task;
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -2659,17 +2739,29 @@ class AirflowProcessorTest {
              }
            }
 
-           public static final class HandleLong implements Task {
+           public static final class HandleLong implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                new TestExample().handleLong();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
 
-           public static final class HandleShort implements Task {
+           public static final class HandleShort implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                new TestExample().handleShort();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -3094,6 +3186,71 @@ class AirflowProcessorTest {
   }
 
   @Test
+  @DisplayName("generate a value task that returns the method's result for each return type, and pushes nothing itself")
+  fun generateValueTasksForEveryReturnType() {
+    val compilation =
+      compile(
+        """
+        package org.apache.airflow.example;
+        import java.util.List;
+        import org.apache.airflow.sdk.Airflow;
+        @Airflow.Dag
+        public class TestExample {
+          @Airflow.Task public void nothing() {}
+          @Airflow.Task public int number() { return 7; }
+          @Airflow.Task public String text() { return "t"; }
+          @Airflow.Task public String missing() { return null; }
+          @Airflow.Task public List<String> list() { return List.of("a"); }
+          @Airflow.Task public java.util.Map<String, List<Integer>> generic() { return null; }
+          @Airflow.Task public Object any() { return 1.5; }
+          @Airflow.Setup public String setup() { return "s"; }
+          @Airflow.Teardown public void teardown() {}
+          @Airflow.Deps
+          static class Wiring implements TestExampleDeps {
+            void depends() { nothing(); number(); text(); missing(); list(); generic(); any(); setup(); teardown(); }
+          }
+        }
+      """,
+      )
+
+    assertThat(compilation).succeeded()
+    assertThat(compilation)
+      .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
+      .contentsAsUtf8String()
+      .doesNotContain("setXCom")
+    val loader = loadGeneratedClasses(compilation)
+    val context =
+      Context(
+        dagRun = DagRun("d", "r", null, null, null, null, null, emptyMap()),
+        ti = TaskInstance("d", "r", "t", null, 1),
+      )
+    // name to the result `call` returns and whether the task has a result: only a void method has none, a null result is one.
+    val expected =
+      mapOf(
+        "Nothing" to (null to false),
+        "Number" to (7 to true),
+        "Text" to ("t" to true),
+        "Missing" to (null to true),
+        "List" to (listOf("a") to true),
+        "Generic" to (null to true),
+        "Any" to (1.5 to true),
+        "Setup" to ("s" to true),
+        "Teardown" to (null to false),
+      )
+    for ((name, outcome) in expected) {
+      val task =
+        loader
+          .loadClass("org.apache.airflow.example.TestExampleBuilder\$$name")
+          .getDeclaredConstructor()
+          .newInstance() as ValueTask
+      // The generated methods do not use their client, and a real one needs a running server.
+      val result = task.javaClass.getMethod("call", Context::class.java, Client::class.java).invoke(task, context, null)
+      Assertions.assertEquals(outcome.first, result, name)
+      Assertions.assertEquals(outcome.second, task.returnsValue(), name)
+    }
+  }
+
+  @Test
   @DisplayName("generate a stoppable task that makes its instance in execute and calls the hook on it")
   fun generateStoppableTaskForOnKillMethod() {
     val compilation =
@@ -3129,6 +3286,7 @@ class AirflowProcessorTest {
          import java.lang.Exception;
          import java.lang.IllegalStateException;
          import java.lang.Integer;
+         import java.lang.Object;
          import java.lang.Override;
          import java.util.List;
          import org.apache.airflow.sdk.Client;
@@ -3138,6 +3296,7 @@ class AirflowProcessorTest {
          import org.apache.airflow.sdk.internal.DagSource;
          import org.apache.airflow.sdk.internal.Refs;
          import org.apache.airflow.sdk.internal.TaskArgs;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          public final class TestExampleBuilder {
            public static DagDef build() {
@@ -3145,18 +3304,18 @@ class AirflowProcessorTest {
              return Refs.record(dag, List.of("build_report"), List.of(), new TestExample.Wiring()::depends);
            }
 
-           public static final class BuildReport implements StoppableTask {
+           public static final class BuildReport implements ValueTask, StoppableTask {
              private volatile TestExample instance;
 
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                TaskArgs args = TaskArgs.of(context, client, 1);
                int instance = args.require(0, Integer.class);
                this.instance = new TestExample();
                if (context.isCancelled()) {
                  throw new IllegalStateException("Airflow asked the task to stop before it started");
                }
-               client.setXCom(this.instance.buildReport(context, instance));
+               return this.instance.buildReport(context, instance);
              }
 
              @Override
@@ -3210,12 +3369,13 @@ class AirflowProcessorTest {
 
          import java.lang.Exception;
          import java.lang.IllegalStateException;
+         import java.lang.Object;
          import java.lang.Override;
          import org.apache.airflow.sdk.Bundle;
          import org.apache.airflow.sdk.Client;
          import org.apache.airflow.sdk.Context;
          import org.apache.airflow.sdk.StoppableTask;
-         import org.apache.airflow.sdk.Task;
+         import org.apache.airflow.sdk.internal.ValueTask;
 
          /**
           * Registers {@link TestExample}'s task handlers against the Dags the Python file owns.
@@ -3227,16 +3387,22 @@ class AirflowProcessorTest {
              bundle.register("etl", "plain", Plain.class);
            }
 
-           public static final class ComputeScore implements StoppableTask {
+           public static final class ComputeScore implements ValueTask, StoppableTask {
              private volatile TestExample instance;
 
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                this.instance = new TestExample();
                if (context.isCancelled()) {
                  throw new IllegalStateException("Airflow asked the task to stop before it started");
                }
                this.instance.computeScore();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
 
              @Override
@@ -3248,16 +3414,22 @@ class AirflowProcessorTest {
              }
            }
 
-           public static final class Audit implements StoppableTask {
+           public static final class Audit implements ValueTask, StoppableTask {
              private volatile TestExample instance;
 
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                this.instance = new TestExample();
                if (context.isCancelled()) {
                  throw new IllegalStateException("Airflow asked the task to stop before it started");
                }
                this.instance.audit();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
 
              @Override
@@ -3269,10 +3441,16 @@ class AirflowProcessorTest {
              }
            }
 
-           public static final class Plain implements Task {
+           public static final class Plain implements ValueTask {
              @Override
-             public void execute(Context context, Client client) throws Exception {
+             public Object call(Context context, Client client) throws Exception {
                new TestExample().plain();
+               return null;
+             }
+
+             @Override
+             public boolean returnsValue() {
+               return false;
              }
            }
          }
@@ -3382,7 +3560,7 @@ class AirflowProcessorTest {
     Assertions.assertEquals(emptyList<String>(), events, "there is no instance to stop before the task starts")
 
     // The generated method does not use its client, and a real one needs a running server.
-    task.javaClass.getMethod("execute", Context::class.java, Client::class.java).invoke(task, context, null)
+    task.javaClass.getMethod("call", Context::class.java, Client::class.java).invoke(task, context, null)
     task.onKill(context)
     Assertions.assertEquals(listOf("run", "stop, after run on this instance: true"), events)
   }
@@ -3651,7 +3829,7 @@ class AirflowProcessorTest {
     assertThat(compilation)
       .generatedSourceFile("org.apache.airflow.example.TestExampleBuilder")
       .contentsAsUtf8String()
-      .contains("public static final class DeleteCluster implements Task {")
+      .contains("public static final class DeleteCluster implements ValueTask {")
   }
 
   @Test
