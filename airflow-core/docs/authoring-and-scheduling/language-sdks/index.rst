@@ -629,6 +629,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.0.0
      - ✓ 1.0.0
      - ✓ 1.0.0
+   * - ``operator-interface`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
    * - ``dynamic-dag-generation`` (MAY †)
      - ✓ 1.0.0
      - ✓ 1.0.0

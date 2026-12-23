@@ -566,6 +566,14 @@ in its own language they are *not applicable* (``n/a``) rather than unsupported.
     A Dag definition can declare a task that triggers a run of another Dag, like
     ``TriggerDagRunOperator``.
 
+``operator-interface`` (MAY †)
+    A Dag definition can declare a task written as an operator class, the equivalent of a Python
+    ``BaseOperator`` subclass. The SDK creates one instance per task run, has Airflow render its
+    template fields, and calls the optional ``pre_execute`` hook, then ``execute``, then the optional
+    ``post_execute`` hook. The optional ``on_kill`` hook runs when the task is stopped or times out.
+    An error in a hook fails or retries the task and pushes no XCom, and a result that is not null is
+    pushed as ``return_value``.
+
 ``dynamic-dag-generation`` (MAY †)
     One artifact can generate several Dags from code, for example in a loop.
 
