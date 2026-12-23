@@ -1295,6 +1295,76 @@ cases: a path with no scheme, and an empty connection ID. Only the envelope has 
     A scheme that no backend serves, such as ``foo://x``, builds, and a read or a write of it fails with
     ``airflow.ErrNoStorageBackend``, where Python refuses the scheme when it builds the path.
 
+A path reads and writes the object it names. Every method takes the ``airflow.Context`` of the task, which is the
+context of each call to the storage and stops a transfer when the task is stopped:
+
+.. code-block:: go
+
+    func archive(actx airflow.Context) error {
+        report := airflow.ObjectStoragePath("file:///tmp/reports").Join("daily.json")
+        if err := report.Parent().Mkdir(actx, true); err != nil {
+            return err
+        }
+        if err := report.WriteBytes(actx, []byte(`{"rows": 3}`)); err != nil {
+            return err
+        }
+        found, err := report.Exists(actx) // a missing object is false, not an error
+        if err != nil {
+            return err
+        }
+        if !found {
+            return fmt.Errorf("%s was not written", report)
+        }
+        for child, err := range report.Parent().List(actx) {
+            if err != nil {
+                return err
+            }
+            actx.Logger().Info("found", "path", child.String())
+        }
+        return nil
+    }
+
+``Exists``, ``Stat``, ``List``, ``OpenRead``, ``OpenWrite``, ``ReadBytes``, ``WriteBytes``, ``Mkdir`` and ``Remove``
+work on one path. ``List`` yields the direct children as paths on the same connection, never the directory itself. A
+child whose name cannot be part of a path, which is a tab, a carriage return or a line feed, and on a store a ``?`` or
+a ``#``, ends the list with an error that names the child, after the children before it.
+``OpenWrite`` and ``WriteBytes`` commit the object when the writer is closed, so a write that fails, or that a
+stopped task interrupts, leaves the object as it was. The writers are not buffered: wrap one in a ``bufio.Writer`` for
+many small writes, and check the error of its ``Flush``, because a ``bufio.Writer`` that holds data back, or whose
+error the caller drops, can let a task succeed with a partial object. A writer that failed keeps returning the error
+of the write, and ``Close`` discards the write and returns that error too, so a body that dropped the error of a write
+still sees it from ``Close``. A body that gives up on the writer after it caught the error of a write closes it and
+ignores the error of that close. A second ``Close`` does nothing. A missing object is an error that wraps
+``fs.ErrNotExist``, and ``Mkdir`` of one that exists, without ``existOK``, wraps ``fs.ErrExist``. A file path below a
+file, such as ``/tmp/file/x``, is answered by the disk with ``ENOTDIR``, as Python raises ``NotADirectoryError``, and
+the error does not wrap ``fs.ErrNotExist``. ``Exists`` is false for it, and for any other failure of the disk to look
+the path up, such as a path that the task may not look up, one that loops through symbolic links, a name that is too
+long or an I/O error, as Python's ``exists`` is, so an I/O error reads as false. ``Stat`` and the reads say why.
+
+This SDK serves the ``file`` and ``local`` schemes, from the disk of the worker. A path with another scheme, such as
+``s3://``, builds and travels between tasks, but a read or a write of it fails with an error that wraps
+``airflow.ErrNoStorageBackend``. The ``file`` backend ignores the connection and takes no storage options, because
+it cannot honour them, so a path with one fails instead of dropping it. It writes through a temporary file in the
+directory of the target, and a path is written as ``container/key`` for every backend, so the root of a bucket is
+``bucket/``.
+
+.. note::
+
+    The ``file`` backend writes by renaming a temporary file over the target, so that a reader never sees half a
+    file. A write follows a symbolic link and writes the file it points at, and it refuses a file that the task may
+    not write, as Python's does. Because the file is replaced, a write loses what belongs to the old file and not to
+    its name: the owner when the task runs as another user, ACLs and extended attributes, and the setuid, setgid and
+    sticky bits, while the permission bits are kept. Another hard link to the file keeps the old content, where Python
+    writes in place and every name sees the new content, so a write to a hard-linked target does not reach its other
+    names. A directory that the task cannot write refuses a write even when the file in it is writable. The
+    temporary file, named ``.<name>.<number>.tmp`` with the name cut to 64 bytes at a character, is in the directory
+    of the target, so ``List`` shows it while the write runs, and a task that is killed with SIGKILL leaves it behind.
+    Nothing is fsynced before the rename, as in Python's local file system.
+
+    A target that exists and is not a regular file, such as a named pipe or ``/dev/null``, is written in place, as
+    Python opens it, because a regular file could not stand in for it. Such a write is not atomic: a task that is
+    stopped leaves what was written, and the write to a pipe waits until a reader has opened it.
+
 A path travels between tasks as an XCom, in the form that Python writes for an ``ObjectStoragePath``, so a Python
 task, a Go task and a stub task all read each other's paths. Return a ``*airflow.ObjectStoragePathRef`` from a
 task, put one in a ``[]``, a ``map`` or a struct that the task returns, or pass one with ``airflow.Literal``. A
@@ -1583,6 +1653,10 @@ Limitations
 * **Some CLI commands do not take a Dag declared in Go.** ``airflow dags test``, ``tasks test`` and
   ``tasks render`` refuse it, and ``airflow dags reserialize`` skips it.
 * **One process per task instance.** Tasks cannot share in-process state; use XComs or an external store.
+* **Object storage reads and writes only files.** ``airflow.ObjectStoragePath`` builds a path for any scheme and
+  carries it between tasks, but a read or a write of an ``s3://``, ``gs://`` or ``abfs://`` path fails with
+  ``airflow.ErrNoStorageBackend``. ``sign``, ``checksum``, ``read_block``, ``glob``, ``walk`` and the lineage that
+  Python's path emits have no Go form.
 * **Resumable jobs have no metrics or traces, and a task function written in Go cannot defer.**
   ``ExecuteResumable`` does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for
   the job in the task, which holds its worker slot.
