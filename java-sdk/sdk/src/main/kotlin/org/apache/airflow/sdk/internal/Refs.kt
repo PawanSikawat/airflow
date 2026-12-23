@@ -22,6 +22,8 @@ package org.apache.airflow.sdk.internal
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.MappedInput
+import org.apache.airflow.sdk.MappedSpec
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
@@ -149,14 +151,54 @@ object Refs {
     inputs.filterIsInstance<TaskRef<*>>().forEach { def.dependsOn(it.def) }
     def.inputs += inputs
     def.inputNames += names
+    adopt(active.dag, groupId, def)
+    return TaskRef<T>(def).also { active.byTaskId[def.id] = it }
+  }
+
+  /**
+   * Records a mapped task, called with an argument for each of its parameters, in the order [names] gives. Each upstream
+   * a parameter reads draws a dependency edge, as an argument of [call] does.
+   *
+   * @return The handle representing this task.
+   * @throws IllegalArgumentException if the task was wired already: a mapped task always has arguments.
+   */
+  internal fun <T> callMapped(
+    groupId: String,
+    def: TaskDef,
+    names: List<String>,
+    inputs: List<MappedInput>,
+  ): TaskRef<T> {
+    require(names.size == inputs.size) {
+      "Task '${def.id}' was wired with ${inputs.size} argument(s) under ${names.size} name(s)"
+    }
+    val active =
+      checkNotNull(recording.get()) {
+        "Task '${def.id}' was wired outside an @Airflow.Deps class; the wiring view's methods " +
+          "only record while the generated builder is running depends()"
+      }
+    require(def.id !in active.byTaskId) {
+      "Task '${def.id}' is wired more than once with arguments; call it once and reuse the handle it returned"
+    }
+    val spec = MappedSpec(inputs)
+    spec.upstreams().forEach { def.dependsOn(it) }
+    def.mapped = spec
+    def.inputNames += names
+    adopt(active.dag, groupId, def)
+    return TaskRef<T>(def).also { active.byTaskId[def.id] = it }
+  }
+
+  private fun adopt(
+    dag: DagDef,
+    groupId: String,
+    def: TaskDef,
+  ) {
     if (groupId.isEmpty()) {
-      active.dag.addTask(def)
+      dag.addTask(def)
     } else {
-      active.dag.groups
+      dag.groups
         .getValue(groupId)
         .adopt(def)
     }
-    return TaskRef<T>(def).also { active.byTaskId[def.id] = it }
   }
 
   /**

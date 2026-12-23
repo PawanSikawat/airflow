@@ -736,6 +736,12 @@ class TaskDef(
   /** The Dag run this task starts, for a task declared from a [TriggerDagRun]; null otherwise. */
   internal var trigger: TriggerDagRun? = null
 
+  /** What a mapped task is given for each parameter; null for a task that is not mapped. */
+  internal var mapped: MappedSpec? = null
+
+  /** Whether the task runs once for each element of what it expands over. */
+  internal val isMapped: Boolean get() = mapped != null
+
   /**
    * Sets one task-level configuration value.
    *

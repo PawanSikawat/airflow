@@ -233,7 +233,8 @@ the graph by calling the task methods:
 
 The annotation processor generates the ``EtlPipelineDeps`` interface, with one method per task. Passing the
 value one call returned into another call makes the second task wait for the first and receive its value.
-``lit(...)`` passes a constant instead, which must be a string, number, boolean, list or map.
+``lit(...)`` passes a constant instead, which must be a string, number, boolean, list or map. A map's keys are
+written sorted, whatever order the map keeps, so the Dag does not change between JVMs.
 
 * Every task method is called in the wiring class. A task the wiring leaves out fails when the Dag is read.
 * A task method that takes arguments is called once; keep its result in a local variable to use it twice.
