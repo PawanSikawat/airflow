@@ -87,11 +87,31 @@ abstract class GeneratePointersTask : DefaultTask() {
                 it.mkdirs()
             }
 
-        srcFile.copyTo(outDir.resolve(srcFile.name), overwrite = true)
+        val mapper =
+            com.fasterxml.jackson.databind
+                .ObjectMapper()
+        val root = mapper.readTree(srcFile)
 
-        com.fasterxml.jackson.databind
-            .ObjectMapper()
-            .readTree(srcFile)
+        // jsonschema2pojo, with additional properties off, turns an object that holds only additionalProperties into
+        // an empty class, which drops every entry it is given. Such an object is a map, so type it as one.
+        fun mapOpenObjects(node: com.fasterxml.jackson.databind.JsonNode) {
+            if (node is com.fasterxml.jackson.databind.node.ObjectNode) {
+                if (node.path("type").asText() == "object" &&
+                    !node.has("properties") &&
+                    node.has("additionalProperties") &&
+                    node.path("additionalProperties").let { it.isObject || it.asBoolean(false) }
+                ) {
+                    node.put("existingJavaType", "java.util.Map<String,Object>")
+                }
+                node.elements().forEach { mapOpenObjects(it) }
+            } else {
+                node.elements().forEach { mapOpenObjects(it) }
+            }
+        }
+        mapOpenObjects(root)
+        outDir.resolve(srcFile.name).writeText(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n")
+
+        root
             .path("\$defs")
             .fieldNames()
             .forEach { type ->
