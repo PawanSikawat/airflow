@@ -31,6 +31,7 @@ import (
 	"os"
 	"reflect"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -1892,4 +1893,174 @@ func TestCoordinatorClientSetRenderedMapIndex(t *testing.T) {
 		require.ErrorAs(t, err, &apiErr)
 		assert.Equal(t, "API_SERVER_ERROR", apiErr.Err)
 	})
+}
+
+// TestCoordinatorClientGetPreviousSuccessfulDagRun verifies the request, each shape of the reply, and
+// that no reply is ever read as "no previous run" unless it says so.
+func TestCoordinatorClientGetPreviousSuccessfulDagRun(t *testing.T) {
+	var _ sdk.DagRunClient = (*CoordinatorClient)(nil)
+
+	start := time.Date(2026, 11, 30, 1, 2, 3, 0, time.UTC)
+	end := start.Add(time.Hour)
+	zone := time.FixedZone("UTC+2", 2*3600)
+
+	tests := []struct {
+		name string
+		body map[string]any
+		want *sdk.PreviousSuccessfulDagRun
+	}{
+		{
+			name: "all four set",
+			body: map[string]any{
+				"type":                "PrevSuccessfulDagRunResult",
+				"data_interval_start": start.In(zone),
+				"data_interval_end":   end,
+				"start_date":          start,
+				"end_date":            end,
+			},
+			want: &sdk.PreviousSuccessfulDagRun{
+				DataIntervalStart: &start, DataIntervalEnd: &end, StartDate: &start, EndDate: &end,
+			},
+		},
+		{
+			name: "a previous run without a logical date has no data interval",
+			body: map[string]any{
+				"type": "PrevSuccessfulDagRunResult", "start_date": start, "end_date": end,
+			},
+			want: &sdk.PreviousSuccessfulDagRun{StartDate: &start, EndDate: &end},
+		},
+		{
+			name: "explicit nulls are the same as absent keys",
+			body: map[string]any{
+				"type": "PrevSuccessfulDagRunResult", "data_interval_start": nil, "start_date": start,
+			},
+			want: &sdk.PreviousSuccessfulDagRun{StartDate: &start},
+		},
+		{
+			name: "the type alone, as the supervisor answers a first run",
+			body: map[string]any{"type": "PrevSuccessfulDagRunResult"},
+			want: nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client, requests := clientWithReply(t, tc.body, nil)
+
+			got, err := client.GetPreviousSuccessfulDagRun(context.Background())
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			if got != nil && got.DataIntervalStart != nil {
+				assert.Equal(t, time.UTC, got.DataIntervalStart.Location())
+			}
+			sent, err := readFrame(requests)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{
+				"type":  "GetPrevSuccessfulDagRun",
+				"ti_id": testTIID,
+			}, rawToMap(t, sent.Body))
+		})
+	}
+}
+
+func TestCoordinatorClientGetPreviousSuccessfulDagRunFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{{"not found", 404}, {"gone", 410}, {"server error", 500}} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, _ := clientWithReply(t, nil, map[string]any{
+				"type":   "ErrorResponse",
+				"error":  "API_SERVER_ERROR",
+				"detail": map[string]any{"status_code": tc.status},
+			})
+
+			got, err := client.GetPreviousSuccessfulDagRun(context.Background())
+
+			assert.Nil(t, got)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr)
+			assert.Equal(t, "API_SERVER_ERROR", apiErr.Err)
+		})
+	}
+	t.Run("a reply of another type is an error, not a missing run", func(t *testing.T) {
+		client, _ := clientWithReply(t, map[string]any{"type": "OKResponse", "ok": true}, nil)
+
+		got, err := client.GetPreviousSuccessfulDagRun(context.Background())
+
+		assert.Nil(t, got)
+		assert.EqualError(t, err,
+			`decoding previous successful Dag run result: unexpected reply type "OKResponse"`)
+	})
+	t.Run("a reply that does not decode is an error", func(t *testing.T) {
+		client, _ := clientWithReply(t, map[string]any{
+			"type": "PrevSuccessfulDagRunResult", "start_date": "yesterday",
+		}, nil)
+
+		got, err := client.GetPreviousSuccessfulDagRun(context.Background())
+
+		assert.Nil(t, got)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "decoding previous successful Dag run result: ")
+	})
+}
+
+// Several goroutines of one task may read it at once, as they may call the other client methods.
+func TestCoordinatorClientGetPreviousSuccessfulDagRunFromSeveralGoroutines(t *testing.T) {
+	const callers = 6
+	reqR, reqW := io.Pipe()
+	respR, respW := io.Pipe()
+	t.Cleanup(func() {
+		reqR.Close()
+		reqW.Close()
+		respR.Close()
+		respW.Close()
+	})
+	client := NewCoordinatorClient(
+		NewCoordinatorComm(respR, reqW, slog.New(slog.NewTextHandler(io.Discard, nil))), testTIID,
+	)
+
+	// The supervisor reads every request, then answers in reverse order. Each reply carries its
+	// request id as the start date, so a reply routed to the wrong caller shows as a duplicate.
+	go func() {
+		ids := make([]int64, 0, callers)
+		for range callers {
+			frame, err := readFrame(reqR)
+			if err != nil {
+				return
+			}
+			ids = append(ids, frame.ID)
+		}
+		for i := len(ids) - 1; i >= 0; i-- {
+			payload, err := encodeRequest(ids[i], map[string]any{
+				"type":       "PrevSuccessfulDagRunResult",
+				"start_date": time.Unix(1_700_000_000+ids[i], 0).UTC(),
+			})
+			if err != nil || writeFrame(respW, payload) != nil {
+				return
+			}
+		}
+	}()
+
+	starts := make(chan time.Time, callers)
+	var wg sync.WaitGroup
+	for range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := client.GetPreviousSuccessfulDagRun(context.Background())
+			if assert.NoError(t, err) && assert.NotNil(t, got) && assert.NotNil(t, got.StartDate) {
+				starts <- *got.StartDate
+			}
+		}()
+	}
+	wg.Wait()
+	close(starts)
+
+	seen := map[time.Time]bool{}
+	for start := range starts {
+		assert.False(t, seen[start], "a reply reached two callers")
+		seen[start] = true
+	}
+	assert.Len(t, seen, callers)
 }

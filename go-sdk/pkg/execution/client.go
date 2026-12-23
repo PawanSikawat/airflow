@@ -345,6 +345,39 @@ func (c *CoordinatorClient) SetRenderedMapIndex(ctx context.Context, label strin
 	return err
 }
 
+// GetPreviousSuccessfulDagRun asks the supervisor for the previous successful Dag run of the running
+// task instance. It returns nil, nil when the supervisor has none: it answers with a body that
+// carries no field then, which is also how it answers a run without a logical date.
+func (c *CoordinatorClient) GetPreviousSuccessfulDagRun(
+	ctx context.Context,
+) (*sdk.PreviousSuccessfulDagRun, error) {
+	resp, err := c.comm.Communicate(ctx, genmodels.GetPrevSuccessfulDagRun{TIID: c.tiID})
+	if err != nil {
+		return nil, err
+	}
+	// decodeBody does not look at the type, and a body of another type would decode to no field at
+	// all, which would read as "no previous run".
+	if got := peekBodyType(resp); got != genmodels.TypePrevSuccessfulDagRunResult {
+		return nil, fmt.Errorf(
+			"decoding previous successful Dag run result: unexpected reply type %q", got,
+		)
+	}
+	var result genmodels.PrevSuccessfulDagRunResult
+	if err := decodeBody(resp, &result); err != nil {
+		return nil, fmt.Errorf("decoding previous successful Dag run result: %w", err)
+	}
+	prev := &sdk.PreviousSuccessfulDagRun{
+		DataIntervalStart: (*time.Time)(result.DataIntervalStart),
+		DataIntervalEnd:   (*time.Time)(result.DataIntervalEnd),
+		StartDate:         (*time.Time)(result.StartDate),
+		EndDate:           (*time.Time)(result.EndDate),
+	}
+	if *prev == (sdk.PreviousSuccessfulDagRun{}) {
+		return nil, nil
+	}
+	return prev, nil
+}
+
 // skipDownstreamTasks asks the supervisor to mark the tasks with the given task_ids as skipped
 // in the Dag run of the running task. Airflow does not change a task instance that is running,
 // has succeeded or has failed.

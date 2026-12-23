@@ -236,6 +236,26 @@ type RenderedMapIndexClient interface {
 	SetRenderedMapIndex(ctx context.Context, label string) error
 }
 
+// PreviousSuccessfulDagRun is the most recent earlier run of the same Dag that succeeded. Each field
+// is nil when Airflow has no value for it, such as the data interval of a run without a logical
+// date. The times are in UTC.
+type PreviousSuccessfulDagRun struct {
+	DataIntervalStart *time.Time
+	DataIntervalEnd   *time.Time
+	StartDate         *time.Time
+	EndDate           *time.Time
+}
+
+// DagRunClient reads the previous successful Dag run of the running task instance. It is not part
+// of [Client], so a fake client that implements Client keeps compiling; the client the runtime gives
+// a task implements both. See airflow.GetPreviousSuccessfulDagRun.
+type DagRunClient interface {
+	// GetPreviousSuccessfulDagRun returns the run of the same Dag with the latest logical date before
+	// this run's, in any run type, whose state is success. It returns nil, nil when there is none:
+	// for a first run, for a run without a logical date, or when no earlier run succeeded.
+	GetPreviousSuccessfulDagRun(ctx context.Context) (*PreviousSuccessfulDagRun, error)
+}
+
 // Client is the full task-facing API: read/write Variables, read Connections,
 // read/write XCom, and read/write the task state store. A task gets one from
 // its airflow.Context by calling actx.Client(). A helper that needs only one

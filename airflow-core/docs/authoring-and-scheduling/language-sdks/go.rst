@@ -737,6 +737,41 @@ For a run triggered with the conf ``{"target_table": "sales", "since": "2024-01-
 For how keys match fields and when it returns an error,
 see `DagRun.UnmarshalConf <https://pkg.go.dev/github.com/apache/airflow/go-sdk/sdk#DagRun.UnmarshalConf>`__.
 
+.. _go-sdk/previous-dag-run:
+
+Reading the previous successful Dag run
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``airflow.GetPreviousSuccessfulDagRun(actx)`` returns the most recent earlier run of the same Dag that succeeded,
+as Python's ``prev_start_date_success``, ``prev_end_date_success``, ``prev_data_interval_start_success`` and
+``prev_data_interval_end_success`` give it:
+
+.. code-block:: go
+
+    prev, err := airflow.GetPreviousSuccessfulDagRun(actx)
+    if err != nil {
+        return err
+    }
+    if prev == nil || prev.DataIntervalEnd == nil {
+        // No earlier run, or one without a data interval: load everything.
+        return loadAll(actx)
+    }
+    return loadSince(actx, *prev.DataIntervalEnd)
+
+The result has the ``*time.Time`` fields ``DataIntervalStart``, ``DataIntervalEnd``, ``StartDate`` and
+``EndDate``, each ``nil`` when Airflow has no value for it. Airflow picks the run of the same Dag with the
+latest logical date before this run's whose state is success, of any run type, so a manual run with a logical
+date counts and a run in any other state is skipped.
+
+The result is ``nil`` with no error for a first run, for a Dag run without a logical date, and when no earlier
+run succeeded. In Python, ``prev_start_date_success`` and ``prev_end_date_success`` are ``None`` then, and the
+two ``prev_data_interval_*_success`` keys are absent when the run has no logical date.
+
+Each call asks Airflow again. A client that cannot read it, such as a fake client passed to
+``airflow.NewContext``, returns an error and not ``nil``, because ``nil`` would say there is no previous run. The
+reading belongs to ``sdk.DagRunClient``, which is not part of ``sdk.Client``, so a fake that implements
+``sdk.Client`` keeps compiling.
+
 .. _go-sdk/client:
 
 The ``sdk.Client``
