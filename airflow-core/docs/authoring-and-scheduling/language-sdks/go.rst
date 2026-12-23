@@ -542,6 +542,11 @@ A field takes the argument whose name matches its own, ignoring case and undersc
 ``threshold``. An ``arg:"<name>"`` tag maps a field to a different name. A field the call does not pass keeps its
 zero value, and an argument no field takes is ignored. Both are logged as a warning.
 
+A handler whose only parameter is an ``airflow.Entry[V]`` takes it whole instead. Airflow gives each instance of a
+mapped task that expands over a dict a two-item ``[key, value]`` array, and ``Entry`` decodes it into ``Key``, a
+string, and ``Value``, a ``V``. A struct with an ``airflow.XComSequence`` field is refused when the handler
+registers, because a sequence reaches a handler only as a parameter of its own.
+
 Either way, an argument filled from another task, as ``extract()`` above, arrives as that task's value. An
 argument the call leaves at its default needs no Go parameter, so adding a defaulted parameter to a stub does
 not break the handler. An argument that cannot fill its Go type fails the task before the handler runs.

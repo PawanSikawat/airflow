@@ -118,7 +118,8 @@ func Analyze(fnType reflect.Type, fnName string) (*Plan, error) {
 
 	if p.numData == 1 {
 		i := dataIdxs[0]
-		if st := structParamType(p.params[i].typ); st != nil {
+		// An Entry decodes from the one two-item array that a dict element arrives as.
+		if st := structParamType(p.params[i].typ); st != nil && !isEntry(p.params[i].typ) {
 			fields, err := buildStructFields(fnName, st, i)
 			if err != nil {
 				return nil, err
@@ -633,6 +634,8 @@ func classifyParam(fnName string, in reflect.Type, index int) (paramPlan, error)
 	return paramPlan{kind: paramData, typ: in, index: index}, nil
 }
 
+func isEntry(t reflect.Type) bool { return isEntryType != nil && isEntryType(t) }
+
 func structParamType(in reflect.Type) reflect.Type {
 	t := in
 	if t.Kind() == reflect.Pointer {
@@ -710,6 +713,17 @@ func collectStructFields(
 		}
 		if !f.IsExported() {
 			continue
+		}
+
+		// A reduce reaches a handler as a parameter of its own. A field would register and
+		// stay nil.
+		if f.Type == xcomSequenceType {
+			return fmt.Errorf(
+				"task function %s: parameter %d: struct field %s: %s cannot be bound from a "+
+					"struct, because a mapped task's results reach a handler only as a "+
+					"parameter of its own",
+				fnName, paramIndex, f.Name, f.Type,
+			)
 		}
 
 		tag := f.Tag.Get("arg")
