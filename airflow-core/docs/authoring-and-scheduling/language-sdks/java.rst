@@ -616,6 +616,10 @@ iteration with ``client.getXComSequence(Metrics.class, "refine.evaluate")``. An 
 per ``get(offset)`` call, and every value in one call with ``toList()``. See :ref:`loops-and-mapped-tasks` for when to
 use a loop.
 
+When the loop is in a Python Dag and its body holds a ``@task.stub`` task, the loop and its gate stay in Python and a
+``@Airflow.TaskHandler`` method runs the body task. It declares the same ``Loop<T>`` parameter, and an ``XComSequence``
+parameter for a loop task that a task outside the loop reads.
+
 The gate is a task like any other, except that registration refuses a gate that sets ``trigger_rule``,
 ``depends_on_past``, ``start_date`` or ``end_date``: each would change when the gate runs, and it has to run after
 every iteration.

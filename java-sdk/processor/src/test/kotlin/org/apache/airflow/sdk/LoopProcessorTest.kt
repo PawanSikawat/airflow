@@ -233,4 +233,25 @@ class LoopProcessorTest {
       assertThat(compilation).hadErrorContaining(message)
     }
   }
+
+  @Test
+  @DisplayName("generate a task handler of a Python loop that takes the loop and every iteration of an upstream")
+  fun generateHandlerInPythonLoop() {
+    val compilation =
+      compileLoop(
+        """
+        public class RefineEstimate {
+          @Airflow.TaskHandler(dag = "refine_py", task = "refine.improve")
+          public double improve(Loop<Double> loop, XComSequence<Double> history) {
+            return loop.previous == null ? 1.0 : loop.previous;
+          }
+        }
+        """,
+      )
+
+    assertThat(compilation).succeeded()
+    val handlers = assertThat(compilation).generatedSourceFile("org.apache.airflow.example.RefineEstimateHandlers")
+    handlers.contentsAsUtf8String().contains("Loop<Double> airflowLoop = Loops.of(context, Double.class)")
+    handlers.contentsAsUtf8String().contains("new TypeRef<XComSequence<Double>>() {}")
+  }
 }

@@ -20,6 +20,7 @@
 package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.execution.UnsupportedArgBindingException
+import org.apache.airflow.sdk.execution.comm.LoopContext
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.TIRunContext
 import org.apache.airflow.sdk.internal.ArgValues
@@ -33,20 +34,23 @@ import org.apache.airflow.sdk.execution.comm.TaskInstance as CommTaskInstance
 
 /** A stub handler's parameters, bound from what `ti_run` sends for a Python Dag. */
 internal class SequenceBindingTest {
-  private fun details(bindings: List<Map<String, Any?>>?) =
-    StartupDetails().also { details ->
-      details.ti =
-        CommTaskInstance().also {
-          it.dagId = "d"
-          it.runId = "r"
-          it.taskId = "t"
-          it.tryNumber = 1
-        }
-      details.tiContext =
-        TIRunContext().also {
-          it.argBindings = bindings
-        }
-    }
+  private fun details(
+    bindings: List<Map<String, Any?>>?,
+    loop: LoopContext? = null,
+  ) = StartupDetails().also { details ->
+    details.ti =
+      CommTaskInstance().also {
+        it.dagId = "d"
+        it.runId = "r"
+        it.taskId = "t"
+        it.tryNumber = 1
+      }
+    details.tiContext =
+      TIRunContext().also {
+        it.argBindings = bindings
+        it.loop = loop
+      }
+  }
 
   private fun argsFor(
     bindings: List<Map<String, Any?>>,
@@ -172,6 +176,33 @@ internal class SequenceBindingTest {
       "Task 't' reads parameter #0 as an XComSequence, which reads the results of a task, but the Dag passes it a literal",
       error.message,
     )
+  }
+
+  /**
+   * A stub handler in the body of a Python task loop, as the processor generates one: its `Loop<T>`
+   * comes from the loop context and the previous iteration, and the sequence of an upstream it reads
+   * from outside the loop comes as a `sequence` binding, which core's `normalize_loops` writes.
+   */
+  @Test
+  @DisplayName("Should run a stub handler in a task loop that reads the previous iteration and a sequence")
+  fun shouldRunStubHandlerInLoop() {
+    val transport = LoopTransport(previous = mapOf("refine.evaluate" to 1.5), sequence = listOf(1.0, 1.25))
+    val loop =
+      LoopContext().also {
+        it.index = 3
+        it.maxIterations = 10
+        it.terminalTaskId = "refine.evaluate"
+        it.terminalIsMapped = false
+      }
+    val details = details(listOf(mapOf("kind" to "sequence", "name" to "history", "task_id" to "refine.evaluate")), loop)
+    val client = Client(details, transport)
+    val context = taskContext().also { it.loopReader = readLoop(details, client, gate = false) }
+
+    val history = TaskArgs.of(context, client, 1).require(0, object : TypeRef<XComSequence<Double>>() {})
+
+    assertEquals(3, context.loop().index)
+    assertEquals(1.5, context.loop().getPrevious(java.lang.Double::class.java))
+    assertEquals(listOf(1.0, 1.25), history.toList())
   }
 
   class SizesInput : TaskInput {
