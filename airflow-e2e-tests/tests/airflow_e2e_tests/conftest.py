@@ -586,6 +586,9 @@ def _setup_java_sdk_integration(dot_env_file, tmp_dir):
         f"AIRFLOW_CONN_TEST_HTTP='{test_http_conn}'\n"
         # Variable expected by the Java example bundle tasks.
         "AIRFLOW_VAR_MY_VARIABLE=test_value\n"
+        # The coordinator gives the runtime this as the timeout of a sensor that sets none, so a stuck sensor
+        # fails the run instead of waiting for the seven days of the default.
+        "AIRFLOW__SENSORS__DEFAULT_TIMEOUT=300\n"
     )
     os.environ["ENV_FILE_PATH"] = str(dot_env_file)
     _write_state_store_retention_config(tmp_dir)
@@ -791,6 +794,9 @@ def _setup_go_sdk_integration(dot_env_file, tmp_dir):
         # Connection and variable read by the Go example bundle tasks.
         "AIRFLOW_CONN_TEST_HTTP=http://test:test@example.com/\n"
         "AIRFLOW_VAR_MY_VARIABLE=test_value\n"
+        # The coordinator gives the runtime this as the timeout of a sensor that sets none, so a stuck sensor
+        # fails the run instead of waiting for the seven days of the default.
+        "AIRFLOW__SENSORS__DEFAULT_TIMEOUT=300\n"
     )
     os.environ["ENV_FILE_PATH"] = str(dot_env_file)
 

@@ -303,6 +303,46 @@ class AirflowClient:
             endpoint=endpoint,
         )
 
+    def get_task_log_records(
+        self,
+        dag_id: str,
+        run_id: str,
+        task_id: str,
+        try_number: int = 1,
+        map_index: int | None = None,
+        missing_ok: bool = False,
+    ) -> list[dict]:
+        """
+        List the structured records of a task log, oldest first.
+
+        A test that asserts on a record's fields reads what the task logged, where a substring of the
+        rendered log can also match a line that the runner writes about the same event.
+
+        A test that polls until the task has logged something sets *missing_ok*, so that a task with no log
+        has no records, instead of an error. A log that exists and is not structured is refused either way.
+        """
+        try:
+            log = self.get_task_logs(dag_id, run_id, task_id, try_number=try_number, map_index=map_index)
+        except requests.HTTPError as err:
+            if missing_ok and err.response is not None and err.response.status_code == HTTPStatus.NOT_FOUND:
+                return []
+            raise
+        content = log.get("content") if isinstance(log, dict) else None
+        if not isinstance(content, list):
+            if missing_ok:
+                return []
+            raise ValueError(
+                f"The log of {dag_id}/{run_id}/{task_id} try {try_number} has no content list: {log!r}"
+            )
+        # A log that the API could not parse comes back as a list of plain strings, which would read as no
+        # records at all, so refuse it.
+        if unstructured := [entry for entry in content if not isinstance(entry, dict)]:
+            raise ValueError(
+                f"The log of {dag_id}/{run_id}/{task_id} try {try_number} has lines that are not structured "
+                f"records, such as {unstructured[0]!r}"
+            )
+        return content
+
     def get_event_logs(self, dag_id: str, run_id: str, task_id: str | None = None) -> list[dict]:
         """List the audit log events of a Dag run, or of one of its tasks, oldest first."""
         params = {"dag_id": dag_id, "run_id": run_id, "order_by": "event_log_id"}
