@@ -383,10 +383,11 @@ fails it like any other task.
 Without ``airflow.Until``, ``poll.Loop(3)`` runs the group a fixed number of times, with a gate called
 ``__loop_gate``. A task outside the loop runs after its last iteration. One that takes a body task's result through
 ``airflow.Inputs`` reads every iteration of it, so it declares the parameter as ``airflow.XComSequence`` and reads
-an element with ``At`` or ``UnmarshalAt``. Registration rejects any other parameter type there. To order a task
-after the loop without passing data, call ``Before`` on the ``*airflow.LoopRef`` that ``Loop`` returns: an edge
-that only orders cannot leave a task of the body. Loops do not nest. See :ref:`loops-and-mapped-tasks` for when to
-use a loop.
+an element with ``At`` or ``UnmarshalAt``, a range with ``Slice`` or ``UnmarshalSlice``, or every element with
+``All``, which reads in pages. Offsets count from 0, and a negative offset or bound is an error. Registration
+rejects any other parameter type there. To order a task after the loop without passing data, call ``Before`` on the
+``*airflow.LoopRef`` that ``Loop`` returns: an edge that only orders cannot leave a task of the body. Loops do not
+nest. See :ref:`loops-and-mapped-tasks` for when to use a loop.
 
 .. note::
 
