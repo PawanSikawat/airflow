@@ -145,6 +145,8 @@ type LoopRef struct {
 //   - g holds no task, holds a task from Setup or Teardown, or its tasks do not end in exactly one
 //     task
 //   - an edge that only orders leads from a task in g, or from a group in g, to a node outside g
+//   - a task outside g expands over a task in g, which only an [XComSequence] can read from
+//     outside the loop
 //   - the function or options of Until are not valid for a task, or fn does not return
 //     (LoopDecision, error) or (bool, error)
 //   - the TaskSpec of Until sets TriggerRule, DependsOnPast, StartDate or EndDate, or a TaskID
@@ -414,7 +416,18 @@ func (d *DagRef) uniqueTaskIDLocked(g *TaskGroupRef, taskID string) string {
 func (d *DagRef) checkLoopExitsLocked(method string, g *TaskGroupRef, members []*TaskRef) {
 	for _, task := range members {
 		for _, downstream := range task.downstreams {
-			if g.holds(nodeEndpoint{task: downstream}) || takesResultOf(downstream, task) {
+			if g.holds(nodeEndpoint{task: downstream}) {
+				continue
+			}
+			// An expand is checked first: the same task can also pass the result plainly.
+			if expandsOver(downstream, task) {
+				panic(fmt.Sprintf(
+					"%s: task %q of Dag %q cannot expand over task %q of loop %q from outside the "+
+						"loop; only a task of the same loop can expand over its output",
+					method, downstream.taskID, d.dagID, task.taskID, g.groupID,
+				))
+			}
+			if takesResultOf(downstream, task) {
 				continue
 			}
 			panic(loopExitMessage(method, d.dagID, g, nodeEndpoint{task: task},
@@ -435,6 +448,14 @@ func loopExitMessage(method, dagID string, g *TaskGroupRef, from, to nodeEndpoin
 			"TaskGroupRef.Loop returns",
 		method, dagID, from.describe(), g.groupID, to.describe(),
 	)
+}
+
+// expandsOver reports whether task expands over the result of upstream, which makes an edge
+// between them carry data.
+func expandsOver(task, upstream *TaskRef) bool {
+	return slices.ContainsFunc(task.inputs, func(input taskInput) bool {
+		return input.expand != nil && slices.Contains(input.expand.refs(), upstream)
+	})
 }
 
 // takesResultOf reports whether task takes the result of upstream through Inputs, which makes an
@@ -656,8 +677,13 @@ func (d *DagRef) checkLoopReadsLocked() {
 			readerLoop = task.group.enclosingLoop()
 		}
 		for i, input := range task.inputs {
-			// An expanded input has a source and no ref of its own.
-			if input.literal || input.expand != nil {
+			// An expanded input has a source and no ref of its own. The method that adds the task
+			// checks an expand over a loop body task, because an edge from the body to a task
+			// outside the loop stops Loop before Register.
+			if input.expand != nil {
+				continue
+			}
+			if input.literal {
 				continue
 			}
 			var producerLoop *LoopRef

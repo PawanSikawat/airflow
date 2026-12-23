@@ -440,6 +440,12 @@ The method panics when the element cannot be assigned to its parameter, when a l
 nothing is marked ``Expand``, and when the task has the trigger rule ``airflow.TriggerRuleAlways`` over a task it
 expands.
 
+A mapped task can be in the body of a loop, through ``refine.MappedTask``. Inside the loop, ``Expand`` reads one
+iteration's results, and a task of the loop that takes the mapped task's result declares an ``airflow.XComSequence``.
+The terminal task of a loop can be mapped, and then ``loop.Previous`` is an ``airflow.XComSequence``. A task outside
+the loop cannot expand over a task of the loop, and the method panics: outside the loop, only an
+``airflow.XComSequence`` reads every iteration.
+
 .. note::
 
     An instance that returns ``nil`` is an element like any other, read as ``null``, where Python's returns no value.

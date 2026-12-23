@@ -766,3 +766,32 @@ func (r decodeResults) prepassFill(param int, target reflect.Type, zip *source) 
 	}
 	r.decode(decodeKey{param: param, part: partFill}, zip.fill, target.Elem())
 }
+
+// expandLoopViolation returns the message of the panic for a task that expands over a task of a loop
+// body from outside the loop, or "" when the read is allowed. A task of the same loop reads one
+// iteration; from outside, only an XComSequence can read every iteration.
+func expandLoopViolation(
+	method, taskID, dagID string,
+	reader *TaskGroupRef,
+	upstream *TaskRef,
+) string {
+	if upstream.group == nil {
+		return ""
+	}
+	producerLoop := upstream.group.enclosingLoop()
+	if producerLoop == nil {
+		return ""
+	}
+	var readerLoop *LoopRef
+	if reader != nil {
+		readerLoop = reader.enclosingLoop()
+	}
+	if readerLoop == producerLoop {
+		return ""
+	}
+	return fmt.Sprintf(
+		"%s: task %q of Dag %q cannot expand over task %q of loop %q from outside the loop; "+
+			"only a task of the same loop can expand over its output",
+		method, taskID, dagID, upstream.taskID, producerLoop.group.groupID,
+	)
+}

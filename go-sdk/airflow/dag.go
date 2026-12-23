@@ -480,6 +480,17 @@ func (d *DagRef) addTask(
 		}
 		d.checkResultType(method, taskID, resultType)
 		if mapped {
+			// When the loop is not made yet, Register checks the read.
+			for _, input := range taskInputs {
+				if input.expand == nil {
+					continue
+				}
+				for _, ref := range input.expand.refs() {
+					if msg := expandLoopViolation(method, taskID, d.dagID, group, ref); msg != "" {
+						panic(msg)
+					}
+				}
+			}
 			d.checkMappedSpec(method, taskID, cfg.spec, taskInputs)
 			wrapped = newMappedTask(wrapped, taskInputs)
 		}

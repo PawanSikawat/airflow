@@ -850,3 +850,55 @@ func TestTheBundleHandsTheRuntimeTheMapCallablesOfAnExpandedInput(t *testing.T) 
 	plain, _ := source.LookupTask("d", "plain")
 	assert.Empty(t, plain.(*bundle.MappedTask).MapFns)
 }
+
+func TestExpandOverALoopBodyTaskFromOutsideTheLoop(t *testing.T) {
+	const want = `: task "outside" of Dag "d" cannot expand over task "refine.listStrings" of loop "refine" from outside the loop; only a task of the same loop can expand over its output`
+	t.Run("the loop exists when the task is added", func(t *testing.T) {
+		dag := Dag("d")
+		refine := dag.TaskGroup("refine")
+		improved := refine.Task(listStrings)
+		refine.Loop(2)
+
+		msg := panicMessage(t, func() {
+			dag.MappedTask(takeStringArg, Inputs(Expand(improved)), TaskSpec{TaskID: "outside"})
+		})
+
+		assert.Contains(t, msg, "airflow.DagRef.MappedTask"+want)
+	})
+	t.Run("the loop is made after the task", func(t *testing.T) {
+		// The edge from the body to the task outside is data, so Loop says what is wrong with the read.
+		dag := Dag("d")
+		refine := dag.TaskGroup("refine")
+		improved := refine.Task(listStrings)
+		dag.MappedTask(takeStringArg, Inputs(Expand(improved)), TaskSpec{TaskID: "outside"})
+
+		msg := panicMessage(t, func() { refine.Loop(2) })
+
+		assert.Contains(t, msg, `airflow.TaskGroupRef.Loop`+want)
+		assert.NotContains(t, msg, "an edge that only orders")
+	})
+	t.Run("a task of the same loop may expand over it", func(t *testing.T) {
+		dag := Dag("d")
+		refine := dag.TaskGroup("refine")
+		files := refine.Task(listStrings)
+		refine.MappedTask(takeStringArg, Inputs(Expand(files)))
+		refine.Loop(2)
+
+		assert.NotPanics(t, func() { Bundle().Register(dag) })
+	})
+}
+
+func TestAMappedTerminalTaskOfALoopIsMarkedAsExpanded(t *testing.T) {
+	dag := Dag("d")
+	refine := dag.TaskGroup("refine")
+	files := refine.Task(listStrings)
+	sizes := refine.MappedTask(takeStringArg, Inputs(Expand(files)))
+	refine.Loop(3)
+	dag.Task(takeSequenceResult, Inputs(sizes), TaskSpec{TaskID: "report"})
+
+	got := serializedDag(t, dag)
+
+	assert.Equal(t, true, serializedTask(t, got, "refine.takeStringArg")["_needs_expansion"])
+	loop := serializedGroup(t, got, "refine")["loop"].(map[string]any)
+	assert.Equal(t, "refine.takeStringArg", loop["terminal_task_id"])
+}
