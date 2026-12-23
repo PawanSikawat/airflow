@@ -22,7 +22,12 @@ package org.apache.airflow.e2e;
 import static java.lang.System.Logger.Level.INFO;
 
 import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -174,6 +179,52 @@ public class TestBundleBuilder implements BundleBuilder {
     }
   }
 
+  /** The handler of {@code java_task_context_stub}: reports the task context as plain values. */
+  public static class TaskContextHandlers {
+    private static String format(OffsetDateTime time) {
+      return time == null
+          ? null
+          : time
+              .withOffsetSameInstant(ZoneOffset.UTC)
+              .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+    }
+
+    @Airflow.TaskHandler(dag = "java_task_context_stub", task = "report")
+    public Map<String, Object> report(Context context) {
+      var ti = context.ti;
+      var dagRun = ti.getDagRun();
+      var tiReport = new LinkedHashMap<String, Object>();
+      tiReport.put("task_id", ti.taskId);
+      // Airflow sends -1 for a task that is not mapped.
+      tiReport.put("map_index", ti.mapIndex == null || ti.mapIndex < 0 ? null : ti.mapIndex);
+      tiReport.put("try_number", ti.tryNumber);
+      tiReport.put("max_tries", ti.getMaxTries());
+      tiReport.put("start_date", format(ti.getStartDate()));
+      tiReport.put("dag_run_is_actx_dag_run", dagRun == context.dagRun);
+      var runReport = new LinkedHashMap<String, Object>();
+      runReport.put("dag_id", dagRun.dagId);
+      runReport.put("run_id", dagRun.runId);
+      runReport.put(
+          "run_type",
+          dagRun.runType == null ? null : dagRun.runType.name().toLowerCase(Locale.ROOT));
+      runReport.put("run_after", format(dagRun.runAfter));
+      runReport.put("logical_date", format(dagRun.logicalDate));
+      runReport.put("data_interval_start", format(dagRun.dataIntervalStart));
+      runReport.put("data_interval_end", format(dagRun.dataIntervalEnd));
+      runReport.put("conf", dagRun.conf);
+      runReport.put("start_date", format(dagRun.getStartDate()));
+      runReport.put("clear_number", dagRun.getClearNumber());
+      runReport.put("partition_key", dagRun.getPartitionKey());
+      runReport.put("partition_date", format(dagRun.getPartitionDate()));
+      runReport.put("triggering_user_name", dagRun.getTriggeringUserName());
+      runReport.put("note", dagRun.getNote());
+      var report = new LinkedHashMap<String, Object>();
+      report.put("ti", tiReport);
+      report.put("dag_run", runReport);
+      return report;
+    }
+  }
+
   @NotNull
   @Override
   public Iterable<DagDef> getDags() {
@@ -194,7 +245,8 @@ public class TestBundleBuilder implements BundleBuilder {
         new TestBundleBuilder()
             .build()
             .register(OnKillHandlers.class)
-            .register(MappedHandlers.class);
+            .register(MappedHandlers.class)
+            .register(TaskContextHandlers.class);
     Server.create(args).serve(bundle);
   }
 }

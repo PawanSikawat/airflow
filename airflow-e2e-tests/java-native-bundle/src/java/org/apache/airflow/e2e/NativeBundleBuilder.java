@@ -34,6 +34,7 @@ import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationLenientDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownAnnotationStrictDag;
 import org.apache.airflow.e2e.nativedag.SetupTeardownDag;
 import org.apache.airflow.e2e.nativedag.TargetDag;
+import org.apache.airflow.e2e.nativedag.TaskContextDags;
 import org.apache.airflow.sdk.*;
 
 /**
@@ -165,6 +166,7 @@ public class NativeBundleBuilder {
             .register(MappedDag.class)
             .register(MappedFailuresDag.class)
             .register(MappedLoopDag.class);
+    TaskContextDags.build().forEach(bundle::register);
     DynamicDags.load().forEach(bundle::register);
     return bundle;
   }

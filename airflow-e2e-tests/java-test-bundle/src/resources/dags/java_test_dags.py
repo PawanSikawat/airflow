@@ -126,3 +126,16 @@ def java_mapped_stub():
 
 
 java_mapped_stub()
+
+
+@task.stub(queue="java-test")
+def report(): ...
+
+
+@dag(dag_id="java_task_context_stub")
+def java_task_context_stub():
+    """Run a Java handler that reports its task context, to compare with the native Dag's."""
+    report()
+
+
+java_task_context_stub()
