@@ -403,6 +403,60 @@ func (c *CoordinatorClient) UpdateDagRunNote(ctx context.Context, note string) e
 	return err
 }
 
+// renderTimeout is how long RenderTemplateFields waits for the supervisor: the sidecar's own limit
+// of 60 seconds to render, and up to another 60 seconds for the supervisor to start a sidecar
+// process, with a margin.
+var renderTimeout = 150 * time.Second
+
+// RenderTemplateFields asks the supervisor to render template fields with the Jinja context of a
+// Python task, and returns the rendered values by name. values holds the literal value of each
+// field, by its Python name. The supervisor shows the rendered fields in the Rendered Template tab
+// of the task instance.
+//
+// It returns the supervisor's own message when it refuses, for example when a template does not
+// render. It waits at most 150 seconds.
+func (c *CoordinatorClient) RenderTemplateFields(
+	ctx context.Context,
+	values map[string]any,
+) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, renderTimeout)
+	defer cancel()
+	resp, err := c.comm.Communicate(ctx, genmodels.RenderTemplateFields{
+		Values: toRenderValues(values),
+	})
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			if detail, ok := apiErr.Detail.(map[string]any); ok {
+				if message, ok := detail["message"].(string); ok && message != "" {
+					return nil, errors.New(message)
+				}
+			}
+		}
+		return nil, fmt.Errorf("RenderTemplateFields failed: %w", err)
+	}
+	if got := peekBodyType(resp); got != genmodels.TypeRenderedTemplateFieldsResult {
+		return nil, fmt.Errorf("RenderTemplateFields: unexpected response type %q", got)
+	}
+	var result genmodels.RenderedTemplateFieldsResult
+	if err := decodeBody(resp, &result); err != nil {
+		return nil, fmt.Errorf("RenderTemplateFields: decoding the result: %w", err)
+	}
+	rendered := make(map[string]any, len(result.Values))
+	for name, value := range result.Values {
+		rendered[name] = value
+	}
+	return rendered, nil
+}
+
+func toRenderValues(values map[string]any) genmodels.Values {
+	out := make(genmodels.Values, len(values))
+	for name, value := range values {
+		out[name] = value
+	}
+	return out
+}
+
 // skipDownstreamTasks asks the supervisor to mark the tasks with the given task_ids as skipped
 // in the Dag run of the running task. Airflow does not change a task instance that is running,
 // has succeeded or has failed.
