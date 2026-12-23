@@ -973,6 +973,9 @@ The ``Client``
    * - ``getPreviousSuccessfulDagRun()``
      - The previous successful run of this task's Dag, or ``null`` when there is none. See
        :ref:`java-sdk/previous-dag-run`.
+   * - ``updateDagRunNote(note)``
+     - Sets the note of the task's Dag run, as Python's ``update_dagrun_note`` does. An empty note removes it. See
+       :ref:`java-sdk/dag-run-note`.
    * - ``setRenderedMapIndex(label)``
      - Labels the running task instance in the UI, as ``map_index_template`` does for a Python task. Nothing renders a
        Jinja template for a Java task, so ``mapIndexTemplate`` and ``config("map_index_template", ...)`` are
@@ -1041,6 +1044,28 @@ Python, ``prev_start_date_success`` and ``prev_end_date_success`` are ``None`` t
 ``prev_data_interval_*_success`` keys are absent when the run has no logical date. Each call asks Airflow again. A
 failed call, or a reply with a value that is not a date-time, throws ``ApiError``, and is never a ``null`` that would
 say there is no previous run.
+
+.. _java-sdk/dag-run-note:
+
+Setting the Dag run note
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``client.updateDagRunNote(note)`` sets the note of the task's Dag run, as Python's ``update_dagrun_note`` does. The
+note shows in the Airflow UI with no author. A note replaces the one the run has, and an empty note removes it, so pass
+``""`` and not ``null``:
+
+.. code-block:: java
+
+    client.updateDagRunNote("loaded 3 rows");
+
+A note has at most 1000 characters, counted in Unicode code points as Python counts them, so one emoji counts once. The
+call throws ``IllegalArgumentException`` and sends nothing for a longer note, with the text ``Dag run note has 1001
+characters; Airflow takes a note of at most 1000``, and for a note with a lone surrogate, which has no UTF-8 encoding
+and which the MessagePack writer would otherwise replace with ``?``. A NUL is sent unchanged. A refusal by Airflow, or
+a transport failure such as a Dag run cleared while the task runs, throws ``ApiError``.
+
+``context.dagRun.note`` is the note as the task started. It does not show a note set since, including one the task set,
+so a retry sees the note as it was when the retry started.
 
 .. _java-sdk/cancellation:
 

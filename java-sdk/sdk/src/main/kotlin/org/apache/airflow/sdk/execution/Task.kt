@@ -136,7 +136,7 @@ private fun runLoopGate(
   // An empty reason is no reason, as Python's `result.reason or None` makes it.
   val reason = decision.reason?.takeIf { it.isNotEmpty() }
   reason?.let { reason ->
-    // A NUL is refused by core, and a lone surrogate has no UTF-8 encoding for the supervisor to decode.
+    // A NUL is refused by core, and a lone surrogate has no UTF-8 encoding and would be stored as `?`.
     if ('\u0000' in reason || reason.hasLoneSurrogate()) {
       TaskRunner.logger.error(
         "The reason of a loop decision cannot hold a NUL character or a lone surrogate",
@@ -165,7 +165,7 @@ private fun runLoopGate(
   return TaskResult.success().also { it.loopDecision = payload }
 }
 
-private fun String.hasLoneSurrogate(): Boolean =
+internal fun String.hasLoneSurrogate(): Boolean =
   indices.any { i ->
     val c = this[i]
     (c.isHighSurrogate() && (i + 1 >= length || !this[i + 1].isLowSurrogate())) ||

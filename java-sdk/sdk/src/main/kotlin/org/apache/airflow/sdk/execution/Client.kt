@@ -49,6 +49,7 @@ import org.apache.airflow.sdk.execution.comm.SetXCom
 import org.apache.airflow.sdk.execution.comm.SkipDownstreamTasks
 import org.apache.airflow.sdk.execution.comm.TaskStateStoreResult
 import org.apache.airflow.sdk.execution.comm.TriggerDagRun
+import org.apache.airflow.sdk.execution.comm.UpdateDagRunNote
 import org.apache.airflow.sdk.execution.comm.VariableResult
 import org.apache.airflow.sdk.execution.comm.XComCountResponse
 import org.apache.airflow.sdk.execution.comm.XComResult
@@ -231,6 +232,15 @@ interface Client {
   fun getPreviousSuccessfulDagRun(tiId: UUID): PrevSuccessfulDagRunResult = throw UnsupportedOperationException("GetPrevSuccessfulDagRun")
 
   /**
+   * Sets the note of the Dag run of the task instance [tiId] to [note], replacing any note the run has; an empty [note]
+   * removes it. Airflow stores it without an author.
+   */
+  fun updateDagRunNote(
+    tiId: UUID,
+    note: String,
+  ): Unit = throw UnsupportedOperationException("UpdateDagRunNote")
+
+  /**
    * The value task [taskId] stored under [key] in the loop iteration before the
    * caller's, or `null` when it stored none. The server works the iteration out
    * from the caller's token.
@@ -257,6 +267,11 @@ interface Client {
 class CoordinatorClient(
   val exec: CoordinatorComm,
 ) : Client {
+  private companion object {
+    /** The longest note Airflow takes, counted in code points as Python's `len` counts them: its `Note` model has `max_length=1000`. */
+    const val MAX_DAG_RUN_NOTE_CHARACTERS = 1000
+  }
+
   override fun getConnection(id: String) =
     runBlocking {
       exec.communicate<ConnectionResult>(GetConnection().apply { connId = id })
@@ -410,6 +425,29 @@ class CoordinatorClient(
   override fun getPreviousSuccessfulDagRun(tiId: UUID): PrevSuccessfulDagRunResult {
     val message = GetPrevSuccessfulDagRun().also { it.tiId = tiId }
     return runBlocking { exec.communicate<PrevSuccessfulDagRunResult>(message) }
+  }
+
+  override fun updateDagRunNote(
+    tiId: UUID,
+    note: String,
+  ) {
+    // The MessagePack writer does not fail on a lone surrogate: it writes a '?' in its place, so the stored note would
+    // differ from the one given. Refuse it instead.
+    require(!note.hasLoneSurrogate()) { "Dag run note has a lone surrogate, which has no UTF-8 encoding and would be stored as `?`" }
+    val characters = note.codePointCount(0, note.length)
+    require(characters <= MAX_DAG_RUN_NOTE_CHARACTERS) {
+      "Dag run note has $characters characters; Airflow takes a note of at most $MAX_DAG_RUN_NOTE_CHARACTERS"
+    }
+    val message =
+      UpdateDagRunNote().also {
+        it.tiId = tiId
+        it.note = note
+      }
+    when (val reply = runBlocking { exec.communicateImpl(message) }) {
+      is Unit, is OKResponse -> Unit
+      is ErrorResponse -> throw ApiError("[${reply.error}] ${reply.detail}")
+      else -> throw ApiError("Unexpected response type ${reply::class.java}")
+    }
   }
 
   override fun getPreviousIterationXCom(

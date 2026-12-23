@@ -348,6 +348,21 @@ class Client internal constructor(
     return previous.takeUnless { it.isEmpty() }
   }
 
+  /**
+   * Sets the note of this task's Dag run, as Python's `update_dagrun_note` does. A note replaces the one the run has, and
+   * an empty note removes it, so pass `""` and not `null` to remove it. Airflow stores the note without an author.
+   *
+   * A note has at most 1000 characters, counted in Unicode code points as Python counts them, so one emoji counts once.
+   * A NUL is sent unchanged. [DagRun.note] of this context is the note as the task started, so it does not show the note
+   * set here, and a retry sees the note as it was when the retry started.
+   *
+   * @param note The note.
+   * @throws IllegalArgumentException if the note has more than 1000 characters, or a lone surrogate, which has no UTF-8
+   *    encoding and would be stored as `?`. Nothing is sent then.
+   * @throws ApiError if Airflow refuses the note, or the call fails, for example for a Dag run cleared while the task runs.
+   */
+  fun updateDagRunNote(note: String) = impl.updateDagRunNote(details.ti.id, note)
+
   /** The bindings as `ti_run` stored them: for a mapped task, the `param` entries Airflow resolves per instance. */
   internal val storedBindings: List<ArgBinding> by lazy {
     decodeArgBindings(details.tiContext?.argBindings)

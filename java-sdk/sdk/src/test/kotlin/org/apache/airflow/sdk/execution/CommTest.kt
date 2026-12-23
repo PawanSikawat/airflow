@@ -1434,4 +1434,121 @@ class CommsTest {
       results.toSet(),
     )
   }
+
+  private fun updateNote(
+    note: String,
+    response: (Int) -> ByteArray = ::okResponseFrame,
+  ) = roundTrip(response, currentTaskInstance()) { it.updateDagRunNote(note) }
+
+  /** Calls updateDagRunNote against a supervisor that answers nothing, and returns whether any byte was sent. */
+  private fun sentAnything(note: String): Pair<Boolean, Throwable?> {
+    val toClient = ByteChannel(autoFlush = true)
+    val fromClient = ByteChannel(autoFlush = true)
+    val comm = CoordinatorComm(toClient, fromClient)
+    val client = PublicClient(currentTaskInstance(), CoordinatorClient(comm))
+    val failure = runCatching { client.updateDagRunNote(note) }.exceptionOrNull()
+    val sent =
+      runBlocking {
+        fromClient.flushAndClose()
+        !fromClient.exhausted()
+      }
+    comm.close()
+    return sent to failure
+  }
+
+  @Test
+  @DisplayName("updateDagRunNote sends the task instance ID and the note, and waits for the acknowledgement")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun updateDagRunNoteSendsTheNote() {
+    val (body, failure) = updateNote("loaded 3 rows")
+
+    Assertions.assertNull(failure, "got $failure")
+    Assertions.assertEquals("UpdateDagRunNote", body["type"])
+    Assertions.assertEquals(tiId.toString(), body["ti_id"])
+    Assertions.assertEquals("loaded 3 rows", body["note"])
+  }
+
+  @Test
+  @DisplayName("updateDagRunNote sends an empty note, which removes it, and a NUL unchanged")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun updateDagRunNoteSendsAnEmptyNoteAndANul() {
+    Assertions.assertEquals("", updateNote("").first["note"])
+    Assertions.assertEquals("a\u0000b", updateNote("a\u0000b").first["note"])
+  }
+
+  @Test
+  @DisplayName("updateDagRunNote takes 1000 characters, counted in code points, however many bytes or UTF-16 units")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun updateDagRunNoteCountsCodePoints() {
+    val plain = "x".repeat(1000)
+    val threeBytes = "\u20ac".repeat(1000)
+    val supplementary = "\ud83d\ude00".repeat(1000)
+
+    for (note in listOf(plain, threeBytes, supplementary)) {
+      val (body, failure) = updateNote(note)
+      Assertions.assertNull(failure, "got $failure")
+      Assertions.assertEquals(note, body["note"])
+    }
+  }
+
+  @Test
+  @DisplayName("updateDagRunNote refuses 1001 characters, with the text, and sends nothing")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun updateDagRunNoteRefusesTooManyCharacters() {
+    for (note in listOf("x".repeat(1001), "\ud83d\ude00".repeat(1001))) {
+      val (sent, failure) = sentAnything(note)
+
+      Assertions.assertFalse(sent)
+      Assertions.assertInstanceOf(IllegalArgumentException::class.java, failure)
+      Assertions.assertEquals("Dag run note has 1001 characters; Airflow takes a note of at most 1000", failure!!.message)
+    }
+  }
+
+  @Test
+  @DisplayName("updateDagRunNote refuses a lone surrogate, with the text, and sends nothing")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun updateDagRunNoteRefusesALoneSurrogate() {
+    for (note in listOf("\ud800", "a\udc00b", "x".repeat(40) + "\ud800", "\ud83d\ude00\ud83d")) {
+      val (sent, failure) = sentAnything(note)
+
+      Assertions.assertFalse(sent, note)
+      Assertions.assertInstanceOf(IllegalArgumentException::class.java, failure)
+      Assertions.assertEquals(
+        "Dag run note has a lone surrogate, which has no UTF-8 encoding and would be stored as `?`",
+        failure!!.message,
+      )
+    }
+  }
+
+  @Test
+  @DisplayName("The MessagePack writer replaces a lone surrogate with a question mark, so only the refusal keeps the note as given")
+  fun theWriterSilentlyReplacesALoneSurrogate() {
+    val packer = MessagePack.newDefaultBufferPacker()
+    packer.packString("a\ud800b")
+
+    Assertions.assertArrayEquals(byteArrayOf(0xa3.toByte(), 'a'.code.toByte(), '?'.code.toByte(), 'b'.code.toByte()), packer.toByteArray())
+  }
+
+  @Test
+  @DisplayName("updateDagRunNote accepts a bare acknowledgement as well as OKResponse")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun updateDagRunNoteAcceptsABareAcknowledgement() {
+    Assertions.assertNull(updateNote("x", ::emptyResponseFrame).second)
+  }
+
+  @Test
+  @DisplayName("updateDagRunNote raises ApiError for an error frame, a 404 and a 410 included, and for a reply of another type")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun updateDagRunNoteRaisesApiErrorForFailures() {
+    val frames =
+      listOf(
+        ::errorResponseFrame,
+        typedErrorFrame("API_SERVER_ERROR", "status_code", "404"),
+        typedErrorFrame("API_SERVER_ERROR", "status_code", "410"),
+        previousRun(),
+      )
+    for (response in frames) {
+      Assertions.assertInstanceOf(ApiError::class.java, updateNote("x", response).second)
+    }
+  }
 }
