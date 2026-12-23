@@ -125,7 +125,9 @@ type conformanceTask struct {
 	Literals      []any              `yaml:"literals"`
 	Branch        *conformanceBranch `yaml:"branch"`
 	TriggerDagRun yaml.Node          `yaml:"trigger_dag_run"`
-	Spec          yaml.Node          `yaml:"spec"`
+	// Sensor makes the task a sensor, and its keys are the settings of Python's BaseSensorOperator.
+	Sensor yaml.Node `yaml:"sensor"`
+	Spec   yaml.Node `yaml:"spec"`
 	// IsSetup is set for a task that Setup adds, and IsTeardown for one that Teardown adds.
 	IsSetup    bool `yaml:"is_setup"`
 	IsTeardown bool `yaml:"is_teardown"`
@@ -239,6 +241,15 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 			}
 			return adder.Task(fn, opts...)
 		}
+		if task.Sensor.Kind != 0 {
+			require.False(t, task.IsSetup || task.IsTeardown || task.Branch != nil,
+				"%s: a sensor cannot be combined with is_setup, is_teardown or branch", label)
+			sensor := conformanceSensorSpec(t, task.Sensor, label)
+			tasks[fullID] = adder.Sensor(
+				conformancePokeFunction(params), append(opts, sensor)...,
+			)
+			continue
+		}
 		switch {
 		case task.TriggerDagRun.Kind != 0:
 			// A task that triggers a Dag takes no Inputs.
@@ -319,6 +330,7 @@ type conformanceAdder interface {
 	Task(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
 	Setup(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
 	Teardown(fn any, opts ...airflow.TaskOption) *airflow.TaskRef
+	Sensor(poke any, opts ...airflow.TaskOption) *airflow.TaskRef
 	If(fn any, opts ...airflow.TaskOption) *airflow.IfRef
 	Switch(fn any, opts ...airflow.TaskOption) *airflow.SwitchRef
 }
@@ -393,6 +405,39 @@ func conformanceTaskFunction(params []reflect.Type, result reflect.Type) any {
 	return reflect.MakeFunc(fnType, func([]reflect.Value) []reflect.Value {
 		return []reflect.Value{reflect.Zero(out[0]), reflect.Zero(out[1])}
 	}).Interface()
+}
+
+// conformancePokeFunction is a poke that takes the given parameters after its Context. It returns
+// a value, so a task after the sensor can take its result, as the upstream tasks of the Dag do.
+func conformancePokeFunction(params []reflect.Type) any {
+	in := append([]reflect.Type{reflect.TypeFor[airflow.Context]()}, params...)
+	out := []reflect.Type{
+		reflect.TypeFor[any](), reflect.TypeFor[bool](), reflect.TypeFor[error](),
+	}
+	return reflect.MakeFunc(reflect.FuncOf(in, out, false), func([]reflect.Value) []reflect.Value {
+		return []reflect.Value{reflect.Zero(out[0]), reflect.ValueOf(true), reflect.Zero(out[2])}
+	}).Interface()
+}
+
+// conformanceSensorSpec reads the `sensor` key of a task of test_dags.yaml, whose keys are the
+// snake_case names of the arguments of Python's BaseSensorOperator.
+func conformanceSensorSpec(t *testing.T, node yaml.Node, label string) airflow.SensorSpec {
+	t.Helper()
+	require.Equal(t, yaml.MappingNode, node.Kind, "%s: sensor is not a mapping", label)
+	fields := map[string]string{
+		"mode": "Mode", "poke_interval": "PokeInterval", "timeout": "Timeout", "max_wait": "MaxWait",
+		"exponential_backoff": "ExponentialBackoff", "soft_fail": "SoftFail", "never_fail": "NeverFail",
+		"silent_fail": "SilentFail",
+	}
+	var spec airflow.SensorSpec
+	value := reflect.ValueOf(&spec).Elem()
+	for i := 0; i < len(node.Content); i += 2 {
+		key := node.Content[i].Value
+		name, ok := fields[key]
+		require.True(t, ok, "%s: %q is not a sensor setting the Go SDK sets", label, key)
+		setConformanceField(t, value.FieldByName(name), node.Content[i+1], label+": sensor."+key)
+	}
+	return spec
 }
 
 // setConformanceSpec sets fields of the struct that target points to, from a spec in

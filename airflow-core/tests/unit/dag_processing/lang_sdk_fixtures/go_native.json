@@ -3887,5 +3887,238 @@
       },
       "timezone": "UTC"
     }
+  },
+  "conformance_sensors": {
+    "__version": 3,
+    "dag": {
+      "allowed_run_types": null,
+      "dag_dependencies": [],
+      "dag_id": "conformance_sensors",
+      "deadline": null,
+      "edge_info": {},
+      "fileloc": "/bundles/app/etl",
+      "params": [],
+      "relative_fileloc": "etl",
+      "task_group": {
+        "_group_id": null,
+        "children": {
+          "after": [
+            "operator",
+            "after"
+          ],
+          "never_fails": [
+            "operator",
+            "never_fails"
+          ],
+          "poke_mode": [
+            "operator",
+            "poke_mode"
+          ],
+          "prepare": [
+            "operator",
+            "prepare"
+          ],
+          "reschedule_mode": [
+            "operator",
+            "reschedule_mode"
+          ],
+          "waiting": [
+            "taskgroup",
+            {
+              "_group_id": "waiting",
+              "children": {
+                "waiting.grouped": [
+                  "operator",
+                  "waiting.grouped"
+                ]
+              },
+              "downstream_group_ids": [],
+              "downstream_task_ids": [],
+              "group_display_name": "",
+              "prefix_group_id": true,
+              "tooltip": "",
+              "ui_color": "CornflowerBlue",
+              "ui_fgcolor": "#000",
+              "upstream_group_ids": [],
+              "upstream_task_ids": []
+            }
+          ],
+          "with_task_options": [
+            "operator",
+            "with_task_options"
+          ]
+        },
+        "downstream_group_ids": [],
+        "downstream_task_ids": [],
+        "group_display_name": "",
+        "prefix_group_id": true,
+        "tooltip": "",
+        "ui_color": "CornflowerBlue",
+        "ui_fgcolor": "#000",
+        "upstream_group_ids": [],
+        "upstream_task_ids": []
+      },
+      "tasks": [
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "poke_mode",
+              "waiting.grouped"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "task_id": "prepare",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_arg_bindings": [
+              {
+                "kind": "xcom",
+                "name": "arg0",
+                "task_id": "prepare"
+              }
+            ],
+            "_is_sensor": true,
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "after"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "reschedule": false,
+            "task_id": "poke_mode",
+            "task_type": "GoOperator",
+            "template_fields": [],
+            "ui_color": "#e6f1f2"
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_is_sensor": true,
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "after"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "reschedule": true,
+            "task_id": "reschedule_mode",
+            "task_type": "GoOperator",
+            "template_fields": [],
+            "ui_color": "#e6f1f2"
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_is_sensor": true,
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "is_stub": true,
+            "language": "go",
+            "reschedule": false,
+            "task_id": "never_fails",
+            "task_type": "GoOperator",
+            "template_fields": [],
+            "ui_color": "#e6f1f2"
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_is_sensor": true,
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "after"
+            ],
+            "execution_timeout": 120,
+            "is_stub": true,
+            "language": "go",
+            "reschedule": true,
+            "retries": 2,
+            "retry_delay": 30,
+            "task_id": "with_task_options",
+            "task_type": "GoOperator",
+            "template_fields": [],
+            "ui_color": "#e6f1f2"
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_arg_bindings": [
+              {
+                "kind": "xcom",
+                "name": "arg0",
+                "task_id": "prepare"
+              }
+            ],
+            "_is_sensor": true,
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "after"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "reschedule": true,
+            "task_id": "waiting.grouped",
+            "task_type": "GoOperator",
+            "template_fields": [],
+            "ui_color": "#e6f1f2"
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_arg_bindings": [
+              {
+                "kind": "xcom",
+                "name": "arg0",
+                "task_id": "poke_mode"
+              },
+              {
+                "kind": "xcom",
+                "name": "arg1",
+                "task_id": "reschedule_mode"
+              },
+              {
+                "kind": "xcom",
+                "name": "arg2",
+                "task_id": "with_task_options"
+              },
+              {
+                "kind": "xcom",
+                "name": "arg3",
+                "task_id": "waiting.grouped"
+              }
+            ],
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "is_stub": true,
+            "language": "go",
+            "task_id": "after",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        }
+      ],
+      "timetable": {
+        "__type": "airflow.timetables.simple.NullTimetable",
+        "__var": {}
+      },
+      "timezone": "UTC"
+    }
   }
 }

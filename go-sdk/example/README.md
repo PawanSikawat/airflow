@@ -108,6 +108,9 @@ These Dags are declared entirely in Go:
 | `go_native_operators_errors`                   | `native/operators.go`      | A template that does not render, a retried `PreExecute`, a failing `PostExecute`       |
 | `go_native_operators_timeout`                  | `native/operators.go`      | `OnKill` when `execution_timeout` passes                                               |
 | `go_native_operators_stop`                     | `native/operators.go`      | `OnKill` when the task instance is marked failed while it runs                         |
+| `go_sensors`                                   | `native/sensors.go`        | Sensors: both modes, backoff, timeouts, the three failure flags, and a retry           |
+| `go_sensors_default_timeout`                   | `native/sensors.go`        | A sensor with no timeout, which ends at `[sensors] default_timeout`                    |
+| `go_sensors_class`                             | `native/sensors.go`        | `airflow.BaseSensor` operators: one done with a value, one with a nil value            |
 | `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml` | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of
@@ -135,6 +138,7 @@ The Python Dags in `go-sdk/dags/go_examples.py` declare stub tasks, and `bundle/
 | `task_state_dag`       | The task state store                                                           |
 | `go_mapped_stub`       | Mapped stub tasks: a Python `map`, a dict, a zip, a skip, and a reduce         |
 | `go_task_context_stub` | A stub task that reports its task context                                      |
+| `go_sensors_stub`      | A stub task whose body is a Go sensor in reschedule mode                       |
 
 `simple_dag` reads one Variable:
 

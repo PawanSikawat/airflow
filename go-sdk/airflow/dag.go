@@ -234,6 +234,7 @@ type TaskRef struct {
 //     or a task that returns no result
 //   - an option is nil or is not one that package airflow defines
 //   - opts holds more than one TaskSpec or more than one Inputs
+//   - opts holds a [SensorSpec], which only [DagRef.Sensor] and [TaskGroupRef.Sensor] take
 //   - the TaskSpec sets TriggerRule to a value that is not a TriggerRule constant
 //   - the TaskSpec sets WeightRule to a value that is not a WeightRule constant
 //   - the TaskSpec sets OnFailureFailDagrun to true, which only a task from [DagRef.Teardown] may

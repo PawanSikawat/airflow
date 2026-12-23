@@ -418,7 +418,7 @@ An instance gets one element of a slice, or one ``airflow.Entry[V]`` of a map, w
 ``Value`` is a ``V``. With more than one ``Expand``, the task runs over their cross product and the last one varies
 fastest. A task that takes a mapped task's result without ``Expand`` declares the parameter as
 ``airflow.XComSequence``, which reads every instance's result. ``MappedTask`` is on ``*airflow.TaskGroupRef`` too. A
-mapped task is not a setup, a teardown, a condition, a switch or the gate of a loop.
+mapped task is not a setup, a teardown, a condition, a switch, the gate of a loop or a sensor.
 
 ``Expand(files).Map(f)`` runs ``f``, a ``func(T) (U, error)``, on each element before the instance gets it. Chained
 ``Map`` calls run in order, and a callable that returns ``airflow.SkipTask`` skips the instance. A callable runs in
@@ -482,6 +482,121 @@ The task has no function to take an id from, so it needs a ``TaskID``, and it ta
 When ``Deferrable`` is unset, it follows ``[operators] default_deferrable``. A deferred task waits in the
 triggerer, which needs the standard provider installed. Without it, ``WaitForCompletion`` polls from the task
 and holds its worker slot.
+
+.. _go-sdk/sensors:
+
+Waiting for a condition
+~~~~~~~~~~~~~~~~~~~~~~~
+
+``dag.Sensor`` adds a task that calls a ``poke`` function until it reports done, as Python's sensors do. ``poke``
+takes a ``Context`` and the inputs, like a task function, and returns ``(bool, error)``, or ``(V, bool, error)`` to
+push ``V`` when the sensor is done. The settings are Python's, in Go casing, in an ``airflow.SensorSpec`` that goes
+next to the ``TaskSpec`` and the ``Inputs``:
+
+.. code-block:: go
+
+    func waitForReport(actx airflow.Context) (string, bool, error) {
+        path, err := actx.Client().GetVariable(actx, "report_path")
+        if err != nil {
+            return "", false, err
+        }
+        found, err := exists(actx, path)
+        return path, found, err
+    }
+
+    report := dag.Sensor(waitForReport,
+        airflow.TaskSpec{TaskID: "wait_for_report_file", Retries: 1},
+        airflow.SensorSpec{
+            Mode:         &reschedule, // airflow.SensorModeReschedule
+            PokeInterval: &fiveMinutes,
+            Timeout:      &sixHours,
+        },
+    )
+    dag.Task(load, airflow.Inputs(report))
+
+Every ``SensorSpec`` field is a pointer, and a nil field is unset and takes Python's default:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 20 56
+
+   * - Field
+     - Default
+     - Meaning
+   * - ``PokeInterval``
+     - 60 seconds
+     - The time between pokes.
+   * - ``Timeout``
+     - ``[sensors] default_timeout``
+     - How long the sensor waits before it fails. Airflow's default is 7 days.
+   * - ``Mode``
+     - ``airflow.SensorModePoke``
+     - ``SensorModePoke`` keeps the worker slot between pokes. ``SensorModeReschedule`` ends the run after a poke
+       that is not done and frees the slot, and Airflow starts the task again, as a new process, when the next
+       poke is due.
+   * - ``ExponentialBackoff``
+     - false
+     - Makes the interval grow with each poke, with a jitter.
+   * - ``MaxWait``
+     - none
+     - Caps the interval of a backoff. Zero is no cap.
+   * - ``SoftFail``
+     - false
+     - Skips the task when the sensor times out, and when a poke returns a timeout error.
+   * - ``NeverFail``
+     - false
+     - Skips the task when a poke returns an error, and when it returns a timeout error. It is exclusive with
+       ``SoftFail``.
+   * - ``SilentFail``
+     - false
+     - Logs the error of a poke and counts the poke as not done.
+
+A sensor that times out fails without a retry, whatever its retries are. Any other error from a poke fails the task
+and follows its retries. ``dag.Sensor`` and ``group.Sensor`` panic for a negative duration, a mode that is not one of
+the constants, ``SoftFail`` and ``NeverFail`` both true, a second ``SensorSpec``, an input marked ``airflow.Expand``,
+and a poke whose results are not ``(bool, error)`` or ``(V, bool, error)``. A ``SensorSpec`` on any other task
+panics.
+
+A Python Dag runs the same sensor as a stub task. ``airflow.Sensor(poke, spec)`` makes the body that
+``airflow.TaskHandler`` takes, and the Python side declares a plain ``@task.stub``:
+
+.. code-block:: go
+
+    bundle.Register(airflow.TaskHandler("reports", "wait_for_report_file",
+        airflow.Sensor(waitForReport, airflow.SensorSpec{Mode: &reschedule})))
+
+A provider sensor is an ``airflow.BaseSensor`` that the constructor given to ``provider.Define`` returns, with a
+``Poker`` in place of ``Execute``. It runs with Python's defaults.
+
+.. note::
+
+    In ``poke`` mode ``Timeout`` counts from the start of the run. In ``reschedule`` mode it counts from the first
+    reschedule of the try, which Airflow records when the try's first run ends, so it does not count that run, and a
+    retry starts the count again, in both modes. That is how Airflow 3.5.0 and later keep reschedules: Airflow 3.4.x
+    kept them across a retry. A poke always runs at least once, even in a run that starts after the deadline, and the
+    sensor fails only if that poke is not done.
+
+.. note::
+
+    A sensor in ``reschedule`` mode starts a new process for each poke, which resolves its arguments again, and the
+    task context does not show how often it rescheduled. ``execution_timeout`` bounds each run, and a run that
+    passes it fails and follows the retries, whatever ``SoftFail`` and ``NeverFail`` say. The arguments of a sensor
+    are resolved once for all the pokes of a run, so a poke that needs a fresh read reads it through
+    ``actx.Client()``.
+
+.. note::
+
+    ``SilentFail`` and ``NeverFail`` apply to the errors that a poke returns. A panic in a poke is a bug and fails
+    the task, and a stop of the task, by SIGTERM or ``execution_timeout``, ends the loop at once and is never
+    swallowed or skipped. A sensor that is done with a nil pointer or a nil interface pushes nothing, as Python's
+    ``PokeReturnValue`` with no value does, where an ordinary task pushes ``null`` for a nil result. With
+    ``ExponentialBackoff`` the first interval is about half of ``PokeInterval`` plus a jitter, no shorter than a
+    second, and the formula and the jitter are Python's, so Python and Go sensors space their pokes the same way.
+
+.. note::
+
+    A sensor cannot be mapped, a setup, a teardown, a condition or a switch, and a task function written in Go
+    cannot defer, so a long wait uses ``reschedule`` mode.
 
 Generating Dags from data
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1224,6 +1339,7 @@ Limitations
 * **Template fields differ from Python's.** An operator's template fields are rendered with the built-in macros
   only: no ``user_defined_macros``, no ``template_ext`` files and no Dag ``params`` defaults, and the result is a
   string.
+* **A sensor is a plain task.** It cannot be mapped, a setup, a teardown, a condition or a switch.
 * **Mapping has a Go form for tasks only.** A mapped task group, a mapped ``airflow.TriggerDagRun`` task, a
   mapped operator task, a mapped condition, switch, setup, teardown or loop gate, and ``expand_kwargs`` have none:
   take a struct parameter for a dict of keyword arguments, or declare such a Dag in Python.

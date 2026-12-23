@@ -67,6 +67,9 @@ func main() {
 		newOperatorsErrorsDag(),
 		newOperatorsTimeoutDag(),
 		newOperatorsStopDag(),
+		newSensorsDag(),
+		newSensorsDefaultTimeoutDag(),
+		newSensorsClassDag(),
 	)
 
 	if err := bundle.Serve(); err != nil {

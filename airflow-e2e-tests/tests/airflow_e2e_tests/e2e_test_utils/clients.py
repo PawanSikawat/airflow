@@ -260,6 +260,13 @@ class AirflowClient:
             endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}",
         )
 
+    def get_task_instance_tries(self, dag_id: str, run_id: str, task_id: str, map_index: int = -1):
+        """Get every try of a task instance with the state it ended in, oldest first."""
+        return self._make_request(
+            method="GET",
+            endpoint=f"dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/tries?map_index={map_index}",
+        )
+
     def set_task_instance_state(self, dag_id: str, run_id: str, task_id: str, state: str):
         """Set the state of a task instance, as marking it in the UI does."""
         return self._make_request(

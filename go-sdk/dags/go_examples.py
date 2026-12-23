@@ -333,3 +333,16 @@ def go_mapped_stub():
 
 
 go_mapped_stub()
+
+
+@task.stub(queue="golang")
+def wait_for_report(): ...
+
+
+@dag(dag_id="go_sensors_stub")
+def go_sensors_stub():
+    """Run a Go sensor as the body of a stub task, which Airflow holds in up_for_reschedule between pokes."""
+    wait_for_report()
+
+
+go_sensors_stub()

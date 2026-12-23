@@ -23,9 +23,10 @@ min_airflow_version: "3.5.0"
 # bundle metadata. The render hook fails if the two disagree.
 supervisor_schema_version: "2027-02-28"
 
-# The task runner terminates a task with SucceedTask, RetryTask, or TaskState (failed/removed/skipped);
-# a task that returns airflow.SkipTask, or an airflow.TriggerDagRun task, emits TaskState skipped, and
-# only an airflow.TriggerDagRun task emits DeferTask. It does not emit RescheduleTask or AwaitInputTask.
+# The task runner terminates a task with SucceedTask, RetryTask, RescheduleTask, or TaskState
+# (failed/removed/skipped); a task that returns airflow.SkipTask, or an airflow.TriggerDagRun task, emits
+# TaskState skipped, a sensor in reschedule mode emits RescheduleTask, and only an airflow.TriggerDagRun
+# task emits DeferTask. It does not emit AwaitInputTask.
 states:
   success:
     supported: true
@@ -51,8 +52,10 @@ states:
     sdk_version: "1.0.0"
     note: "airflow.TriggerDagRun with Deferrable only; resumes in the Go runtime"
   up_for_reschedule:
-    supported: false
-    note: "runtime does not emit RescheduleTask yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "a sensor in reschedule mode"
   awaiting_input:
     supported: false
     note: "runtime does not emit AwaitInputTask yet"
@@ -258,8 +261,12 @@ capabilities:
       note: "runtime does not set dag_result on XCom pushes yet"
   sensors:
     dag-definition:
-      supported: false
-      note: "no sensor API yet"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "DagRef.Sensor and BaseSensor; a sensor class takes Python's defaults"
     stub-task-handler:
-      supported: false
-      note: "no sensor API yet"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "airflow.Sensor with TaskHandler"

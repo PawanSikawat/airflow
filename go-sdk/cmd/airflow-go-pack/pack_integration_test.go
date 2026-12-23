@@ -167,6 +167,9 @@ dags:
       - "pair"
       - "length"
       - "total"
+  "go_sensors_stub":
+    tasks:
+      - "wait_for_report"
   "go_task_context_stub":
     tasks:
       - "report"
