@@ -279,6 +279,20 @@ class Client internal constructor(
     mapIndex = details.ti.mapIndex ?: -1,
   )
 
+  /**
+   * Labels this task instance in the UI, as `map_index_template` does for a Python
+   * task, such as the file a mapped instance reads. The label shows in the grid and
+   * the instance's details, whether the instance succeeds, fails or is skipped.
+   *
+   * Nothing renders a Jinja template for a Java task, so this call is the only way
+   * to label an instance. It is not limited to a mapped task: Airflow accepts it on
+   * any task instance.
+   *
+   * @param label The label. An empty one is refused by Airflow.
+   * @throws ApiError if Airflow refuses the label or the call fails.
+   */
+  fun setRenderedMapIndex(label: String) = impl.setRenderedMapIndex(label)
+
   internal val argBindings: List<ArgBinding> by lazy {
     decodeArgBindings(details.tiContext?.argBindings)
   }

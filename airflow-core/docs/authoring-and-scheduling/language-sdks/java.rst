@@ -828,7 +828,9 @@ A task is an ordinary Java method or class. It works the same in both ways of us
 
 A ``@Airflow.Task`` or ``@Airflow.TaskHandler`` method can declare a ``Client`` and a ``Context`` parameter in any
 position, and the SDK passes them in. A ``Task`` class receives both in ``execute``. ``Context`` describes the
-running task, such as ``context.ti.taskId``, ``context.ti.tryNumber`` and ``context.dagRun.logicalDate``.
+running task, such as ``context.ti.taskId``, ``context.ti.tryNumber`` and ``context.dagRun.logicalDate``. For a mapped
+task, ``context.ti.mapIndex`` is the instance's index and ``context.ti.getExpandedTiCount()`` how many instances the
+task has; for any other task the count is ``null``.
 
 A value a method returns, or a ``Task`` class passes to ``client.setXCom``, becomes the task's ``return_value``
 XCom, and is what a downstream task receives. A ``void`` method pushes nothing. Any other method's result is
@@ -868,6 +870,10 @@ The ``Client``
    * - ``getTaskStateStore()``
      - This task instance's key/value store, with ``get``, ``set``, ``delete`` and ``clear``. See
        :ref:`java-sdk/task-state-store`.
+   * - ``setRenderedMapIndex(label)``
+     - Labels the running task instance in the UI, as ``map_index_template`` does for a Python task. Nothing renders a
+       Jinja template for a Java task, so ``mapIndexTemplate`` and ``config("map_index_template", ...)`` are
+       deprecated: the SDK drops the value and logs a warning.
 
 .. note::
 

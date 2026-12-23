@@ -38,6 +38,7 @@ import org.apache.airflow.sdk.execution.comm.GetXComSequenceItem
 import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
 import org.apache.airflow.sdk.execution.comm.OKResponse
 import org.apache.airflow.sdk.execution.comm.PutVariable
+import org.apache.airflow.sdk.execution.comm.SetRenderedMapIndex
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.SetXCom
 import org.apache.airflow.sdk.execution.comm.SkipDownstreamTasks
@@ -189,6 +190,12 @@ interface Client {
     start: Int? = null,
     stop: Int? = null,
   ): List<Any?> = throw UnsupportedOperationException("GetXComSequenceSlice")
+
+  /**
+   * Labels the running mapped task instance in the UI. The supervisor keeps the label
+   * until the instance ends, unless the final message carries another.
+   */
+  fun setRenderedMapIndex(label: String): Unit = throw UnsupportedOperationException("SetRenderedMapIndex")
 
   /**
    * The value task [taskId] stored under [key] in the loop iteration before the
@@ -349,6 +356,11 @@ class CoordinatorClient(
         it.stop = stop
       }
     return runBlocking { exec.communicate<XComSequenceSliceResult>(message) }.root ?: emptyList()
+  }
+
+  override fun setRenderedMapIndex(label: String) {
+    val message = SetRenderedMapIndex().also { it.renderedMapIndex = label }
+    runBlocking { exec.communicate<Unit>(message) }
   }
 
   override fun getPreviousIterationXCom(

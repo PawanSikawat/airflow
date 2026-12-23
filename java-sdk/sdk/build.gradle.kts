@@ -278,13 +278,26 @@ abstract class GenerateDagDslTask : DefaultTask() {
         val defaultJson: String?,
         val doc: String,
         val notBlank: Boolean = false,
+        val deprecated: String? = null,
     )
 
     // Schema keys whose value cannot be blank, in every table that holds them.
     private val notBlankKeys = setOf("queue")
 
+    // Schema keys that shipped as attributes and now do nothing, with what to say about them. Removing one would
+    // break compilation in a minor release, so each stays until the next major one.
+    private val deprecatedKeys =
+        mapOf(
+            "map_index_template" to
+                "Nothing renders the template, so the value is dropped; use Client.setRenderedMapIndex.",
+        )
+
     private fun constrained(fields: List<DslField>): List<DslField> =
-        fields.map { if (it.key in notBlankKeys) it.copy(notBlank = true) else it }
+        fields.map { field ->
+            field
+                .let { if (it.key in notBlankKeys) it.copy(notBlank = true) else it }
+                .let { if (it.key in deprecatedKeys) it.copy(deprecated = deprecatedKeys.getValue(it.key)) else it }
+        }
 
     private fun camelCase(key: String): String =
         key
@@ -530,7 +543,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
 
         fun attrLines(fields: List<DslField>): String =
             fields.joinToString("\n") { f ->
-                "    /** ${f.doc} */\n    val ${f.attribute}: ${f.attrType} = ${f.attrDefault},"
+                val deprecation = f.deprecated?.let { "    @Deprecated(${quote(it)})\n" } ?: ""
+                "    /** ${f.doc} */\n$deprecation    val ${f.attribute}: ${f.attrType} = ${f.attrDefault},"
             }
 
         outDir.resolve("org/apache/airflow/sdk").apply { mkdirs() }.resolve("Airflow.kt").writeText(

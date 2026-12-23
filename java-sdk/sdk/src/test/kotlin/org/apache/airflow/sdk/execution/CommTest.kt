@@ -759,6 +759,19 @@ class CommsTest {
   }
 
   @Test
+  @DisplayName("setRenderedMapIndex sends the label as it is and accepts the supervisor's empty response")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setRenderedMapIndexSendsTheLabel() {
+    for (label in listOf("instance 3 of 10", "")) {
+      val (body, failure) = roundTrip(::emptyResponseFrame) { it.impl.setRenderedMapIndex(label) }
+
+      Assertions.assertNull(failure, "setRenderedMapIndex should return normally on an empty response, got $failure")
+      Assertions.assertEquals("SetRenderedMapIndex", body["type"], "label '$label'")
+      Assertions.assertEquals(label, body["rendered_map_index"], "label '$label'")
+    }
+  }
+
+  @Test
   @DisplayName("skipDownstreamTasks sends nothing when there is nothing to skip")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun skipDownstreamTasksSendsNothingForEmptyList() {

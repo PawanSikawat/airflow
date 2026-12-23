@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk
 
+import org.apache.airflow.sdk.execution.Logger
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
 import org.apache.airflow.sdk.internal.SchemaFields
@@ -29,6 +30,8 @@ import org.apache.airflow.sdk.internal.deriveTaskId
 import org.apache.airflow.sdk.internal.validateTaskInput
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.Throws
+
+private val logger = Logger(TaskDef::class)
 
 /**
  * A collection of tasks with directional dependencies.
@@ -769,6 +772,15 @@ class TaskDef(
       "trigger_rule" -> {
         require(!isTeardown) { "Cannot set trigger_rule on teardown task '$id'; a teardown always gets $TEARDOWN_TRIGGER_RULE" }
         configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
+      }
+      "map_index_template" -> {
+        // Nothing renders the Jinja template, so the value is checked and dropped. It shipped as an
+        // attribute in 1.0.0, so it is not refused until 2.0.
+        checkConfigValue("task", SchemaFields.TASK, key, value)
+        logger.warning(
+          "mapIndexTemplate of task '$id' is deprecated and ignored, because nothing renders its Jinja template; " +
+            "label an instance with client.setRenderedMapIndex(label)",
+        )
       }
       else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
     }

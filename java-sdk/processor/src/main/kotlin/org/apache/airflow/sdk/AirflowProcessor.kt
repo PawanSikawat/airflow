@@ -913,6 +913,15 @@ class AirflowProcessor : AbstractProcessor() {
         requireNotNull(byAttribute[name]) {
           "Annotation attribute '$name' has no Dag serialization schema key"
         }
+      if (field.key == "map_index_template") {
+        // javac stays silent about a deprecated annotation attribute, and the value is dropped, so say so here.
+        processingEnv.messager.printMessage(
+          Diagnostic.Kind.WARNING,
+          "mapIndexTemplate of task '${element.simpleName}' is deprecated and ignored, because nothing renders its " +
+            "Jinja template; label an instance with client.setRenderedMapIndex(label)",
+          element,
+        )
+      }
       field.key to configValueCode(field, value)
     }
   }
