@@ -638,14 +638,17 @@ Its first parameter is an ``airflow.Context``, which gives it what Airflow provi
    * - ``actx.TaskInstance()``
      - ``TaskID`` (including any task group prefix), ``MapIndex`` (``nil`` for an unmapped task),
        ``ExpandedTICount`` (how many instances a mapped task expanded into, ``nil`` for an unmapped task),
-       ``TryNumber`` and ``DagRun``, the same Dag run as ``actx.DagRun()``. ``DagID`` and ``RunID`` are
-       deprecated: read them from ``DagRun``, where the Dag run is stored once. The two flat fields stay until
-       the next major release.
+       ``TryNumber``, ``MaxTries`` (as Airflow sends it, and Airflow raises it when a task is cleared),
+       ``StartDate`` (in UTC; the first start of a task that resumed after a deferral) and ``DagRun``, the same
+       Dag run as ``actx.DagRun()``. ``DagID`` and ``RunID`` are deprecated: read them from ``DagRun``, where
+       the Dag run is stored once. The two flat fields stay until the next major release.
    * - ``actx.DagRun()``
      - The Dag run of ``actx.TaskInstance().DagRun``. ``DagID``, ``RunID``, ``RunAfter``, ``RunType`` (an
        ``airflow.DagRunType`` such as ``airflow.DagRunTypeManual``), ``Conf`` (empty when no configuration was
-       supplied), and the ``*time.Time`` fields ``LogicalDate``, ``DataIntervalStart`` and ``DataIntervalEnd``
-       (``nil`` when the run has no such value, such as a manual run).
+       supplied), ``ClearNumber`` (how many times the run was cleared, 0 for a run never cleared), and the
+       ``*time.Time`` fields ``LogicalDate``, ``DataIntervalStart`` and ``DataIntervalEnd`` (``nil`` when the run has
+       no such value, such as a manual run), ``StartDate`` and ``PartitionDate``. ``PartitionKey`` and
+       ``TriggeringUserName`` are ``*string`` fields, ``nil`` when the run has none.
 
 ``airflow.Context`` is a ``context.Context``, so pass it to a client call or to ``http.NewRequestWithContext``. Its
 ``Done()`` fires when Airflow stops the task, so long-running work can stop cleanly. Cleanup that must outlive

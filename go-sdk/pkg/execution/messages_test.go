@@ -138,10 +138,11 @@ func TestDecodeStartupDetails(t *testing.T) {
 }
 
 func TestDecodeStartupDetails_MissingOptionalTimestamps(t *testing.T) {
-	// start_date and ti_context fields are optional on the wire; omitting them
-	// must still decode cleanly with zero/nil values rather than erroring.
+	// The ti_context timestamps are optional on the wire; omitting them
+	// must still decode cleanly with nil values rather than erroring.
 	raw := marshalBody(t, map[string]any{
-		"type": "StartupDetails",
+		"type":       "StartupDetails",
+		"start_date": time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC),
 		"ti": map[string]any{
 			"id":      "550e8400-e29b-41d4-a716-446655440000",
 			"task_id": "t", "dag_id": "d", "run_id": "r",
@@ -151,13 +152,26 @@ func TestDecodeStartupDetails_MissingOptionalTimestamps(t *testing.T) {
 	body, err := decodeIncomingBody(raw)
 	require.NoError(t, err)
 	details := body.(*genmodels.StartupDetails)
-	assert.True(t, time.Time(details.StartDate).IsZero())
 	assert.Nil(t, details.TIContext.DagRun.LogicalDate)
 	assert.Nil(t, details.TIContext.DagRun.DataIntervalStart)
 	assert.Nil(t, details.TIContext.DagRun.DataIntervalEnd)
 	// map_index is a pointer now, so an omitted key decodes to nil (the natural
 	// "unmapped") rather than being seeded to the -1 sentinel.
 	assert.Nil(t, details.TI.MapIndex)
+}
+
+// start_date is required by the supervisor schema and the decoder reads an absent one as the zero
+// time, so it fails at decode as the required ti fields do, and not once per task as a retry.
+func TestDecodeStartupDetails_MissingStartDateFails(t *testing.T) {
+	ti := map[string]any{
+		"id":      "550e8400-e29b-41d4-a716-446655440000",
+		"task_id": "t", "dag_id": "d", "run_id": "r", "try_number": 1,
+	}
+	raw := marshalBody(t, map[string]any{"type": "StartupDetails", "ti": ti})
+
+	_, err := decodeIncomingBody(raw)
+
+	assert.EqualError(t, err, "decoding StartupDetails: start_date: missing or empty")
 }
 
 func TestDecodeStartupDetails_MissingRequiredTIFieldFails(t *testing.T) {
@@ -185,7 +199,9 @@ func TestDecodeStartupDetails_MissingRequiredTIFieldFails(t *testing.T) {
 		t.Run("missing "+tc.missingKey, func(t *testing.T) {
 			ti := completeTI()
 			delete(ti, tc.missingKey)
-			raw := marshalBody(t, map[string]any{"type": "StartupDetails", "ti": ti})
+			raw := marshalBody(t, map[string]any{
+				"type": "StartupDetails", "ti": ti, "start_date": time.Now(),
+			})
 			_, err := decodeIncomingBody(raw)
 			require.ErrorContains(t, err, tc.wantErr)
 		})
@@ -444,7 +460,8 @@ func TestTaskStateConstants_WireValues(t *testing.T) {
 func TestDecodeIncomingBodyDispatch(t *testing.T) {
 	t.Run("StartupDetails", func(t *testing.T) {
 		raw := marshalBody(t, map[string]any{
-			"type": "StartupDetails",
+			"type":       "StartupDetails",
+			"start_date": time.Now(),
 			"ti": map[string]any{
 				"id":      "550e8400-e29b-41d4-a716-446655440000",
 				"task_id": "t", "dag_id": "d", "run_id": "r", "try_number": 1,
@@ -611,7 +628,8 @@ func TestDecodeIncomingBodyNormalizesNumbers(t *testing.T) {
 		{
 			name: "StartupDetails dag run conf",
 			body: map[string]any{
-				"type": "StartupDetails",
+				"type":       "StartupDetails",
+				"start_date": time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC),
 				"ti": map[string]any{
 					"id":         "550e8400-e29b-41d4-a716-446655440000",
 					"task_id":    "extract",

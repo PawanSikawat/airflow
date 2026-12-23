@@ -47,6 +47,10 @@ import (
 // the execution_timeout, which the runtime sends after it reads the task's arguments. A task that
 // runs past its execution_timeout fails; see enabledExecutionTimeout.Run.
 //
+// Serve decodes the details and rejects ones without start_date or a required ti field. RunTask
+// does not check them again, so a StartupDetails built by hand needs StartDate set: with the zero
+// time, the task's TaskInstance.StartDate is in the year 1.
+//
 // The supervisor owns the Execution-API state transitions, so the runtime only
 // invokes the user's task function and returns its terminal response.
 //
@@ -80,21 +84,7 @@ func RunTask(
 	// and Dag run from this value and builds the airflow.Context around the
 	// live task context.
 	ti := taskInstanceOf(details)
-	dagRun := details.TIContext.DagRun
-	var conf map[string]any
-	if dagRun.Conf != nil {
-		conf = *dagRun.Conf
-	}
-	sdkDagRun := sdk.DagRun{
-		DagID:             details.TI.DagID,
-		RunID:             details.TI.RunID,
-		LogicalDate:       (*time.Time)(dagRun.LogicalDate),
-		DataIntervalStart: (*time.Time)(dagRun.DataIntervalStart),
-		DataIntervalEnd:   (*time.Time)(dagRun.DataIntervalEnd),
-		RunAfter:          time.Time(dagRun.RunAfter),
-		RunType:           dagRun.RunType,
-		Conf:              conf,
-	}
+	sdkDagRun := dagRunOf(details, logger)
 	ti.DagRun = &sdkDagRun
 	runtimeContext := sdk.NewTIRunContext(context.Background(), ti, sdkDagRun)
 
@@ -197,9 +187,63 @@ func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
 		TaskID:    details.TI.TaskID,
 		MapIndex:  mapIndexPtr(details.TI.MapIndex),
 		TryNumber: details.TI.TryNumber,
+		MaxTries:  details.TIContext.MaxTries,
+		StartDate: time.Time(details.StartDate).UTC(),
 		// nil for an unmapped task: the supervisor sends the count only for a mapped one.
 		ExpandedTICount: details.TIContext.ExpandedTICount,
 	}
+}
+
+// dagRunOf builds the Dag run of the task instance from the run context the supervisor sent.
+func dagRunOf(details *genmodels.StartupDetails, logger *slog.Logger) sdk.DagRun {
+	dagRun := details.TIContext.DagRun
+	var conf map[string]any
+	if dagRun.Conf != nil {
+		conf = *dagRun.Conf
+	}
+	return sdk.DagRun{
+		DagID:             details.TI.DagID,
+		RunID:             details.TI.RunID,
+		LogicalDate:       (*time.Time)(dagRun.LogicalDate),
+		DataIntervalStart: (*time.Time)(dagRun.DataIntervalStart),
+		DataIntervalEnd:   (*time.Time)(dagRun.DataIntervalEnd),
+		RunAfter:          time.Time(dagRun.RunAfter),
+		RunType:           dagRun.RunType,
+		Conf:              conf,
+		StartDate:         utcPtr(dagRun.StartDate),
+		ClearNumber:       dagRun.ClearNumber,
+		PartitionKey:      nullableString(logger, "partition_key", dagRun.PartitionKey),
+		PartitionDate:     utcPtr(dagRun.PartitionDate),
+		TriggeringUserName: nullableString(
+			logger,
+			"triggering_user_name",
+			dagRun.TriggeringUserName,
+		),
+	}
+}
+
+// utcPtr returns the time t points to in UTC, or nil.
+func utcPtr(t *genmodels.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	utc := time.Time(*t).UTC()
+	return &utc
+}
+
+// nullableString reads a nullable string field of the run context. A value of another type breaks
+// the schema, so it is logged under field and read as nil.
+func nullableString(logger *slog.Logger, field string, v any) *string {
+	if v == nil {
+		return nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		logger.Warn("Ignoring a value that is not a string in the Dag run",
+			"field", field, "type", fmt.Sprintf("%T", v))
+		return nil
+	}
+	return &s
 }
 
 // failTaskWithError logs err and returns the terminal body of a task that fails with it.

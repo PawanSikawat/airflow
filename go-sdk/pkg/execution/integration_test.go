@@ -111,11 +111,15 @@ func buildBundle(t *testing.T, register func(testBundle)) bundle.Bundle {
 	return b
 }
 
+// testStartDate is the start_date of every StartupDetails the tests build, which RunTask requires.
+var testStartDate = genmodels.Time(time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC))
+
 func newStartupDetails(
 	taskID string,
 	bindings ...genmodels.TaskArgBinding,
 ) *genmodels.StartupDetails {
 	details := &genmodels.StartupDetails{
+		StartDate: testStartDate,
 		TI: genmodels.TaskInstance{
 			ID:       "550e8400-e29b-41d4-a716-446655440000",
 			DagID:    "test_dag",
@@ -512,6 +516,7 @@ func TestRunTaskInjectsAirflowContext(t *testing.T) {
 	})
 
 	details := &genmodels.StartupDetails{
+		StartDate: testStartDate,
 		TI: genmodels.TaskInstance{
 			ID:        "550e8400-e29b-41d4-a716-446655440000",
 			DagID:     "test_dag",
@@ -606,6 +611,7 @@ func TestRunTaskBindsTaskStateStoreClient(t *testing.T) {
 	})
 
 	details := &genmodels.StartupDetails{
+		StartDate: testStartDate,
 		TI: genmodels.TaskInstance{
 			ID:       tiID,
 			DagID:    "test_dag",
@@ -744,7 +750,8 @@ func TestServeStartupDetailsEndToEnd(t *testing.T) {
 	defer logsConn.Close()
 
 	payload, err := encodeRequest(0, map[string]any{
-		"type": "StartupDetails",
+		"type":       "StartupDetails",
+		"start_date": time.Time(testStartDate),
 		"ti": map[string]any{
 			"id":         "550e8400-e29b-41d4-a716-446655440000",
 			"dag_id":     "dag1",
@@ -768,6 +775,44 @@ func TestServeStartupDetailsEndToEnd(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Serve did not return after task completion")
 	}
+}
+
+// Serve returns an error for StartupDetails without start_date, and runs no task.
+func TestServeFailsOnStartupDetailsWithoutAStartDate(t *testing.T) {
+	commAddr, logsAddr, commCh, logsCh, cleanup := startSupervisor(t)
+	defer cleanup()
+	ran := false
+	bundle := buildBundle(t, func(r testBundle) {
+		r.AddDag("dag1").AddTaskWithName("task", func(contexttest.Context) error {
+			ran = true
+			return nil
+		})
+	})
+	done := make(chan error, 1)
+	go func() { done <- Serve(bundle, commAddr, logsAddr) }()
+	commConn := <-commCh
+	defer commConn.Close()
+	logsConn := <-logsCh
+	defer logsConn.Close()
+
+	payload, err := encodeRequest(0, map[string]any{
+		"type": "StartupDetails",
+		"ti": map[string]any{
+			"id": "550e8400-e29b-41d4-a716-446655440000", "dag_id": "dag1", "task_id": "task",
+			"run_id": "run1", "try_number": 1,
+		},
+		"bundle_info": map[string]any{"name": "fake", "version": "1.0"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, writeFrame(commConn, payload))
+
+	select {
+	case err := <-done:
+		require.ErrorContains(t, err, "start_date: missing or empty")
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+	assert.False(t, ran)
 }
 
 func TestServeUsesSupervisorLogLevelEnvironment(t *testing.T) {
@@ -799,7 +844,8 @@ func TestServeUsesSupervisorLogLevelEnvironment(t *testing.T) {
 	require.NoError(t, logsConn.SetDeadline(time.Now().Add(10*time.Second)))
 
 	payload, err := encodeRequest(0, map[string]any{
-		"type": "StartupDetails",
+		"type":       "StartupDetails",
+		"start_date": time.Time(testStartDate),
 		"ti": map[string]any{
 			"id":         "550e8400-e29b-41d4-a716-446655440000",
 			"dag_id":     "dag1",
@@ -878,7 +924,8 @@ func TestServeClientRoundTripEndToEnd(t *testing.T) {
 
 	// 1. Kick off task execution.
 	startup, err := encodeRequest(0, map[string]any{
-		"type": "StartupDetails",
+		"type":       "StartupDetails",
+		"start_date": time.Time(testStartDate),
 		"ti": map[string]any{
 			"id":         "550e8400-e29b-41d4-a716-446655440000",
 			"dag_id":     "dag1",
@@ -1007,7 +1054,8 @@ func TestServeSkipsDownstreamTasksEndToEnd(t *testing.T) {
 			require.NoError(t, logsConn.SetDeadline(time.Now().Add(10*time.Second)))
 
 			startup, err := encodeRequest(0, map[string]any{
-				"type": "StartupDetails",
+				"type":       "StartupDetails",
+				"start_date": time.Time(testStartDate),
 				"ti": map[string]any{
 					"id":         "550e8400-e29b-41d4-a716-446655440000",
 					"dag_id":     "dag1",
@@ -1098,6 +1146,7 @@ func serveTask(
 	}
 	startup, err := encodeRequest(0, map[string]any{
 		"type":        "StartupDetails",
+		"start_date":  time.Time(testStartDate),
 		"ti":          ti,
 		"ti_context":  tiContext,
 		"bundle_info": map[string]any{"name": "fake", "version": "1.0"},

@@ -317,7 +317,8 @@ func TestServeInjectsDagRunMetadata(t *testing.T) {
 				dagRun["conf"] = tc.conf
 			}
 			require.NoError(t, supervisor.SendRequest(0, map[string]any{
-				"type": "StartupDetails",
+				"type":       "StartupDetails",
+				"start_date": time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC),
 				"ti": map[string]any{
 					"id":         "550e8400-e29b-41d4-a716-446655440000",
 					"dag_id":     "py_etl",
@@ -356,7 +357,8 @@ func TestServeRunsTaskForSupervisor(t *testing.T) {
 
 	supervisor, done := serveForSupervisor(t, b)
 	require.NoError(t, supervisor.SendRequest(0, map[string]any{
-		"type": "StartupDetails",
+		"type":       "StartupDetails",
+		"start_date": time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC),
 		"ti": map[string]any{
 			"id":         "550e8400-e29b-41d4-a716-446655440000",
 			"dag_id":     "py_etl",

@@ -72,7 +72,7 @@ func decodeIncomingBody(raw msgpack.RawMessage) (any, error) {
 		if err := unmarshalNormalized(raw, &msg); err != nil {
 			return nil, fmt.Errorf("decoding StartupDetails: %w", err)
 		}
-		if err := validateStartupTI(msg.TI); err != nil {
+		if err := validateStartupDetails(&msg); err != nil {
 			return nil, fmt.Errorf("decoding StartupDetails: %w", err)
 		}
 		return &msg, nil
@@ -93,9 +93,20 @@ func decodeIncomingBody(raw msgpack.RawMessage) (any, error) {
 	}
 }
 
-// validateStartupTI fails fast when StartupDetails omits a required TaskInstance
-// field: msgpack decodes a missing key to the Go zero value, which would
-// otherwise silently run the task with e.g. try_number 0.
+// validateStartupDetails fails fast when StartupDetails omits a required field: msgpack
+// decodes a missing key to the Go zero value, which would otherwise silently run the task with
+// e.g. try_number 0 or a start date in the year 1. The same details arrive on every try, so a
+// failure here is not retried.
+func validateStartupDetails(msg *genmodels.StartupDetails) error {
+	if err := validateStartupTI(msg.TI); err != nil {
+		return err
+	}
+	if msg.StartDate.IsZero() {
+		return fmt.Errorf("start_date: missing or empty")
+	}
+	return nil
+}
+
 func validateStartupTI(ti genmodels.TaskInstance) error {
 	switch {
 	case ti.ID == "":

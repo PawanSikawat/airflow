@@ -94,6 +94,12 @@ type TaskInstance struct {
 	// unmapped (regular) task instance.
 	MapIndex  *int
 	TryNumber int
+	// MaxTries is how many tries Airflow allows after the first, as Python's ti.max_tries. It is
+	// passed through as Airflow sends it, and Airflow raises it when a task is cleared.
+	MaxTries int
+	// StartDate is when this task instance first started, in UTC. For a task that resumed after a
+	// deferral it is the first start, as in Python.
+	StartDate time.Time
 	// ExpandedTICount is how many instances Airflow expanded the mapped task into, or nil for an
 	// unmapped task. It is for display and arithmetic; it never says which element an instance
 	// reads, because the runtime resolves an instance's arguments through the supervisor.
@@ -130,6 +136,16 @@ type DagRun struct {
 	// RunType says how the run was created, such as
 	// [github.com/apache/airflow/go-sdk/airflow.DagRunTypeManual].
 	RunType DagRunType
+	// StartDate is when the Dag run started, in UTC, or nil when it has not.
+	StartDate *time.Time
+	// ClearNumber is how many times the Dag run was cleared. It is 0 for a run never cleared.
+	ClearNumber int
+	// PartitionKey is the run's partition key, or nil when it has none.
+	PartitionKey *string
+	// PartitionDate is the run's partition date, in UTC, or nil when it has none.
+	PartitionDate *time.Time
+	// TriggeringUserName is who triggered the run, or nil when nobody did, such as a scheduled run.
+	TriggeringUserName *string
 	// Conf is the run configuration, empty when none was supplied. Integers are
 	// int64, or uint64 above math.MaxInt64; floating-point values are float64.
 	// [DagRun.UnmarshalConf] reads the conf into a struct with typed fields

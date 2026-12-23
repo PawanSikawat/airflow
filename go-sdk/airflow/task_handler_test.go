@@ -24,6 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +56,7 @@ func startupDetails(
 			TryNumber: 2,
 			MapIndex:  &mapIndex,
 		},
+		StartDate:  genmodels.Time(time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC)),
 		BundleInfo: genmodels.BundleInfo{Name: "test", Version: "1.0"},
 	}
 	if args != nil {
