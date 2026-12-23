@@ -146,6 +146,10 @@ type DagRun struct {
 	PartitionDate *time.Time
 	// TriggeringUserName is who triggered the run, or nil when nobody did, such as a scheduled run.
 	TriggeringUserName *string
+	// Note is the Dag run's note as the task instance started. It does not show a note set since,
+	// by anyone, so a retry sees the note as it was when the retry started. It is nil when the run
+	// has none.
+	Note *string
 	// Conf is the run configuration, empty when none was supplied. Integers are
 	// int64, or uint64 above math.MaxInt64; floating-point values are float64.
 	// [DagRun.UnmarshalConf] reads the conf into a struct with typed fields

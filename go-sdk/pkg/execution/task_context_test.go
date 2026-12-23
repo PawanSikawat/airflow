@@ -118,6 +118,7 @@ func TestDagRunFieldsOfTheContext(t *testing.T) {
 		d.PartitionKey = "p1"
 		d.PartitionDate = genmodels.TimePtr(partition.In(zone))
 		d.TriggeringUserName = "alice"
+		d.Note = "loaded 3 rows"
 	}
 	str := func(s string) *string { return &s }
 
@@ -134,6 +135,7 @@ func TestDagRunFieldsOfTheContext(t *testing.T) {
 			want: sdk.DagRun{
 				DagID: "test_dag", RunID: "run1", ClearNumber: 4, StartDate: &start,
 				PartitionKey: str("p1"), PartitionDate: &partition, TriggeringUserName: str("alice"),
+				Note: str("loaded 3 rows"),
 			},
 		},
 		"empty strings stay empty strings": {
@@ -143,8 +145,16 @@ func TestDagRunFieldsOfTheContext(t *testing.T) {
 			},
 		},
 		"explicit nil strings": {
-			edit: func(d *genmodels.DagRun) { d.PartitionKey, d.TriggeringUserName = nil, nil },
+			edit: func(d *genmodels.DagRun) { d.PartitionKey, d.TriggeringUserName, d.Note = nil, nil, nil },
 			want: sdk.DagRun{DagID: "test_dag", RunID: "run1"},
+		},
+		"an empty note is not a missing one": {
+			edit: func(d *genmodels.DagRun) { d.Note = "" },
+			want: sdk.DagRun{DagID: "test_dag", RunID: "run1", Note: str("")},
+		},
+		"a note with non-ASCII text and a newline": {
+			edit: func(d *genmodels.DagRun) { d.Note = "caf\u00e9\n\U0001F600" },
+			want: sdk.DagRun{DagID: "test_dag", RunID: "run1", Note: str("caf\u00e9\n\U0001F600")},
 		},
 		"clear number absent is 0": {
 			edit: func(d *genmodels.DagRun) { d.ClearNumber = 0 },
@@ -165,14 +175,17 @@ func TestDagRunFieldsOfTheContext(t *testing.T) {
 // A value of another type than the schema says is a producer bug. It is read as nil, and the task
 // log says which field.
 func TestNonStringDagRunFieldIsReadAsNilWithAWarning(t *testing.T) {
-	for _, field := range []string{"partition_key", "triggering_user_name"} {
+	for _, field := range []string{"partition_key", "triggering_user_name", "note"} {
 		t.Run(field, func(t *testing.T) {
 			details := newStartupDetails("grab")
 			dagRun := &details.TIContext.DagRun
-			if field == "partition_key" {
+			switch field {
+			case "partition_key":
 				dagRun.PartitionKey = 5
-			} else {
+			case "triggering_user_name":
 				dagRun.TriggeringUserName = 5
+			case "note":
+				dagRun.Note = 5
 			}
 			var logs bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&logs, nil))
@@ -181,6 +194,7 @@ func TestNonStringDagRunFieldIsReadAsNilWithAWarning(t *testing.T) {
 
 			assert.Nil(t, got.PartitionKey)
 			assert.Nil(t, got.TriggeringUserName)
+			assert.Nil(t, got.Note)
 			assert.Contains(t, logs.String(), "level=WARN")
 			assert.Contains(t, logs.String(), "field="+field)
 			assert.Contains(t, logs.String(), "Ignoring a value that is not a string")

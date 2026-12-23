@@ -214,6 +214,7 @@ func dagRunOf(details *genmodels.StartupDetails, logger *slog.Logger) sdk.DagRun
 		ClearNumber:       dagRun.ClearNumber,
 		PartitionKey:      nullableString(logger, "partition_key", dagRun.PartitionKey),
 		PartitionDate:     utcPtr(dagRun.PartitionDate),
+		Note:              nullableString(logger, "note", dagRun.Note),
 		TriggeringUserName: nullableString(
 			logger,
 			"triggering_user_name",

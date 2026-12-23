@@ -647,8 +647,10 @@ Its first parameter is an ``airflow.Context``, which gives it what Airflow provi
        ``airflow.DagRunType`` such as ``airflow.DagRunTypeManual``), ``Conf`` (empty when no configuration was
        supplied), ``ClearNumber`` (how many times the run was cleared, 0 for a run never cleared), and the
        ``*time.Time`` fields ``LogicalDate``, ``DataIntervalStart`` and ``DataIntervalEnd`` (``nil`` when the run has
-       no such value, such as a manual run), ``StartDate`` and ``PartitionDate``. ``PartitionKey`` and
-       ``TriggeringUserName`` are ``*string`` fields, ``nil`` when the run has none.
+       no such value, such as a manual run), ``StartDate`` and ``PartitionDate``. ``PartitionKey``,
+       ``TriggeringUserName`` and ``Note`` are ``*string`` fields, ``nil`` when the run has none. ``Note`` is the
+       note as the task started: it does not show a note set since, by anyone, so a retry sees the note as it was
+       when the retry started.
 
 ``airflow.Context`` is a ``context.Context``, so pass it to a client call or to ``http.NewRequestWithContext``. Its
 ``Done()`` fires when Airflow stops the task, so long-running work can stop cleanly. Cleanup that must outlive
