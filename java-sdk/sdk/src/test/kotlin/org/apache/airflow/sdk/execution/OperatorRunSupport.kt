@@ -56,6 +56,19 @@ internal class OperatorTransport(
     return render(values)
   }
 
+  /** Called when a run reads an upstream result, renders, or pushes, so a test can stop the run at that step. */
+  var beforeRead: () -> Unit = {}
+  var beforePush: () -> Unit = {}
+
+  override fun getXCom(
+    key: String,
+    dagId: String,
+    taskId: String,
+    runId: String,
+    mapIndex: Int?,
+    includePriorDates: Boolean,
+  ) = beforeRead().let { base.getXCom(key, dagId, taskId, runId, mapIndex, includePriorDates) }
+
   override fun setXCom(
     key: String,
     value: Any?,
@@ -64,6 +77,7 @@ internal class OperatorTransport(
     runId: String,
     mapIndex: Int,
   ) {
+    beforePush()
     xComs += key to value
     events += "xcom:$key"
   }

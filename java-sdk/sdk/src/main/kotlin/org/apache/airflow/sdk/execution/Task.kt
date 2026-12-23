@@ -28,7 +28,6 @@ import org.apache.airflow.sdk.FixedCountGate
 import org.apache.airflow.sdk.LoopDecision
 import org.apache.airflow.sdk.SKIPMIXIN_SKIPPED
 import org.apache.airflow.sdk.SKIPMIXIN_XCOM_KEY
-import org.apache.airflow.sdk.StoppableTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.UntilTask
@@ -280,9 +279,10 @@ internal object TaskRunner {
       if (operatorSpec == null) TaskOperator(instance as Task) else OperatorRun(instance, operatorSpec)
     step(request, Steps.CONSTRUCT)
     val context = Context.from(request, taskDef, cancellation)
+    // Held before anything else runs, so that a stop during construct or render calls onKill too.
+    operator.stopHook(client)?.let { cancellation?.hold(it, context) }
     context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
     operator.construct(request, taskDef, context, client)
-    if (instance is StoppableTask) cancellation?.hold(instance, context)
     renderTemplateFields(request, operator, client)
     if (operator.hasPreExecute) {
       step(request, Steps.PRE_EXECUTE)
@@ -297,8 +297,8 @@ internal object TaskRunner {
       result = operator.execute(context, client)
       pushes = operator.returnsValue
     } else {
-      val decision = decider.decide(taskDef, instance as Task, context, client)
       step(request, Steps.DECIDE)
+      val decision = decider.decide(taskDef, instance as Task, context, client)
       skipUnchosen(decision, client)
       result = decision.value
       pushes = true

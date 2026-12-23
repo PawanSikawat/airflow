@@ -21,6 +21,7 @@ package org.apache.airflow.sdk.execution
 
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
+import org.apache.airflow.sdk.StoppableTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.execution.comm.StartupDetails
@@ -74,6 +75,12 @@ internal interface LifecycleOperator {
 
   /** Whether [execute]'s result is the task's `return_value`. */
   val returnsValue: Boolean
+
+  /**
+   * What to call when Airflow asks the run to stop, or null when the object has no stop hook, so the JVM keeps handling
+   * the stop signal itself.
+   */
+  fun stopHook(client: Client): ((Context) -> Unit)?
 }
 
 /**
@@ -87,6 +94,8 @@ internal class TaskOperator(
   override val returnsValue: Boolean get() = task is ValueTask && task.returnsValue()
   override val hasPreExecute: Boolean get() = false
   override val hasPostExecute: Boolean get() = false
+
+  override fun stopHook(client: Client): ((Context) -> Unit)? = (task as? StoppableTask)?.let { it::onKill }
 
   override fun templateValues(): Map<String, Any?> = emptyMap()
 
@@ -179,10 +188,29 @@ internal class OperatorRun(
         }
         continue
       }
-      set(param, client.resolveBinding(binding))
+      set(param, client.resolveBinding(binding), literal = binding is ArgBinding.Literal)
       if (param.templated && binding is ArgBinding.Literal) literals[param.pythonName] = binding.value
     }
+    fieldsSet = true
   }
+
+  /**
+   * Written after the fields are set, and read by the stop hook before it calls `onKill`, so that the signal thread sees the
+   * fields the run thread set: a plain field write is not otherwise published to another thread.
+   */
+  @Volatile
+  private var fieldsSet = false
+
+  override fun stopHook(client: Client): ((Context) -> Unit)? =
+    if (spec.hasOnKill) {
+      { context ->
+        // A read of the volatile makes every write before the last write of it visible here.
+        if (fieldsSet) Unit
+        operator.onKill(context, client)
+      }
+    } else {
+      null
+    }
 
   override fun templateValues(): Map<String, Any?> = literals
 
@@ -198,17 +226,25 @@ internal class OperatorRun(
         "template field \"$name\" (${param.label}): cannot decode the rendered value into ${param.type.typeName}: ${e.message}",
         e,
       )
+    } finally {
+      fieldsSet = true
     }
   }
 
+  /**
+   * Sets a field from an argument. A literal that does not decode is the Dag's own mistake, so it is not retried, as Python's
+   * `ProviderOperatorError` is not; the result of another task may differ on a retry, so that one is.
+   */
   private fun set(
     param: ParamField,
     value: Any?,
+    literal: Boolean,
   ) {
     try {
       param.javaField.set(operator, decodeParam(param, value))
     } catch (e: IllegalArgumentException) {
-      throw IllegalArgumentException("argument '${param.pythonName}' (${param.label}): ${e.message}", e)
+      val message = "argument '${param.pythonName}' (${param.label}): ${e.message}"
+      throw if (literal) OperatorShapeException(message) else IllegalArgumentException(message, e)
     }
   }
 

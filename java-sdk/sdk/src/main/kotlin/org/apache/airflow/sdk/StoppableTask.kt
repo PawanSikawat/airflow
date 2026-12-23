@@ -58,6 +58,9 @@ package org.apache.airflow.sdk
  * }
  * ```
  *
+ * An [org.apache.airflow.sdk.provider.Operator] that overrides its `onKill` method has the stop signal caught in the same
+ * way, from the moment the object exists until the run ends, so a stop during the steps before `execute` calls it too.
+ *
  * @see Airflow.OnKill
  */
 interface StoppableTask : Task {

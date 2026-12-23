@@ -31,6 +31,7 @@ import org.apache.airflow.sdk.MapFn
 import org.apache.airflow.sdk.MappedInput
 import org.apache.airflow.sdk.MissingXComException
 import org.apache.airflow.sdk.SourceNode
+import org.apache.airflow.sdk.StoppableTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskDef
 import org.apache.airflow.sdk.TaskInput
@@ -53,8 +54,10 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import java.time.OffsetDateTime
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import org.apache.airflow.sdk.execution.Client as Transport
 
 /** The shape the annotation processor generates for a task method: it reads its parameters, then does its work. */
@@ -98,6 +101,24 @@ internal class ResolvingTransport(
   }
 }
 
+/** A stoppable task that a mapped instance runs, to see what a stop signal does while the instance's arguments resolve. */
+internal class StoppableProbe : StoppableTask {
+  override fun execute(
+    context: Context,
+    client: Client,
+  ) = Unit
+
+  override fun onKill(context: Context) {
+    kills += context.isCancelled()
+    killed.countDown()
+  }
+
+  companion object {
+    val kills = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+    var killed = java.util.concurrent.CountDownLatch(1)
+  }
+}
+
 internal class MappedRuntimeTest {
   private val stored = listOf(param("bucket"), param("path"))
 
@@ -110,6 +131,38 @@ internal class MappedRuntimeTest {
   ) = mapOf("name" to name, "kind" to "literal", "value" to value, "apply_map" to applyMap)
 
   private fun resolved(vararg bindings: Map<String, Any?>) = ArgBindingsReply.Resolved(bindings.toList())
+
+  @Test
+  @DisplayName("Should call onKill of a stoppable mapped task for a stop signal that arrives while its arguments resolve")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldCallOnKillForAStopWhileTheArgumentsResolve() =
+    withSignalRecorder("TERM") { recorded ->
+      StoppableProbe.kills.clear()
+      StoppableProbe.killed = java.util.concurrent.CountDownLatch(1)
+      val dag = DagDef("test_dag")
+      Refs.record(dag, listOf("files", "measure"), emptyList()) {
+        val producer = Refs.node<Any>("", TaskDef("files", ProbeTask::class.java)).def
+        Refs.callMapped<Any>("", TaskDef("measure", StoppableProbe::class.java), listOf("bucket", "path"), defaultInputs(producer))
+      }
+      val transport =
+        ResolvingTransport {
+          sun.misc.Signal.raise(sun.misc.Signal("TERM"))
+          assertTrue(StoppableProbe.killed.await(10, TimeUnit.SECONDS), "onKill was not called while the arguments resolved")
+          resolved(literal("bucket", "raw"), literal("path", "a"))
+        }
+      val startup = details()
+
+      val result =
+        Cancellation().use {
+          val outcome = TaskRunner.runTask(Bundle(listOf(dag)), startup, Client(startup, transport), it)
+          it.finish()
+          outcome
+        }
+
+      assertInstanceOf(SucceedTask::class.java, result)
+      assertEquals(listOf(true), StoppableProbe.kills.toList())
+      assertEquals(emptyList<String>(), recorded.toList())
+    }
 
   @BeforeEach
   fun reset() {

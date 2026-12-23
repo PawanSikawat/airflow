@@ -70,12 +70,21 @@ internal class Cancellation : AutoCloseable {
   fun hold(
     task: StoppableTask,
     context: Context,
+  ) = hold(task::onKill, context)
+
+  /**
+   * Catches the first stop signal until [close], calls [onKill] with [context] on it, or throws
+   * [CannotCatchStopSignalsException].
+   */
+  fun hold(
+    onKill: (Context) -> Unit,
+    context: Context,
   ) {
     val classLoader = Thread.currentThread().contextClassLoader
     hook = {
       // On Java 11 and 17, a signal handler thread has no context class loader, and libraries can need one.
       Thread.currentThread().contextClassLoader = classLoader
-      task.onKill(context)
+      onKill(context)
     }
     // Set first: a signal can run onKill, which may check for a stop request, before trapStopSignals returns.
     held = true

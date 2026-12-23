@@ -314,8 +314,8 @@ data class Context(
    * the JVM, then sends the JVM SIGTERM. If the JVM is still running after a
    * grace period, the supervisor sends SIGKILL.
    *
-   * Only a [StoppableTask] can call this method, because the SDK catches the stop
-   * signal only for that type of task. For any other task, the JVM handles the
+   * Only a [StoppableTask], and an [org.apache.airflow.sdk.provider.Operator] that overrides `onKill`, can call this
+   * method, because the SDK catches the stop signal only for those. For any other task, the JVM handles the
    * signal as it would without the SDK: by default the JVM runs its shutdown hooks
    * and exits. Such a task could never see a stop request, so this method throws
    * instead of returning false. If the exception fails the task, Airflow does not
@@ -326,7 +326,7 @@ data class Context(
    * request, and this method returns false for it. That includes a context that
    * a unit test makes to call a task directly, and a context made with `copy()`.
    *
-   * @throws IllegalStateException if the running task is not a [StoppableTask].
+   * @throws IllegalStateException if the running task is not a [StoppableTask] or an operator with an `onKill`.
    */
   fun isCancelled(): Boolean = cancellation?.check() ?: false
 

@@ -457,6 +457,26 @@ class TaskTest {
   }
 
   @Test
+  @DisplayName("Should call onKill of a StoppableTask on a stop signal during execute, with isCancelled already true")
+  @Timeout(value = 60, unit = TimeUnit.SECONDS)
+  fun shouldCallOnKillOfAStoppableTaskThroughTheRunner() =
+    withSignalRecorder("TERM") { recorded ->
+      StopsItself.reset()
+      val details = startupDetails(taskId = "t")
+
+      val result =
+        Cancellation().use {
+          val outcome = TaskRunner.runTask(bundleWith("t", StopsItself::class.java), details, Client(details, RecordingTransport()), it)
+          it.finish()
+          outcome
+        }
+
+      Assertions.assertInstanceOf(SucceedTask::class.java, result)
+      Assertions.assertEquals(listOf(true), StopsItself.kills.toList(), "onKill ran once, after isCancelled turned true")
+      Assertions.assertEquals(emptyList<String>(), recorded.toList(), "the JVM did not get the signal")
+    }
+
+  @Test
   @DisplayName("Should log the steps a task of each kind takes, and only the steps it takes")
   fun shouldLogTheStepsOfEachKindOfTask() {
     TestCondition.decision = true
@@ -479,6 +499,19 @@ class TaskTest {
       runTask(bundle, details, Client(details, RecordingTransport()))
       Assertions.assertEquals(expected, stepsLogged(), name)
     }
+  }
+
+  @Test
+  @DisplayName("Should log the decide step before the decider runs, so a decider that throws still shows it")
+  fun shouldLogDecideBeforeTheDeciderRuns() {
+    TestCondition.decision = null
+    LogSender.messages.clear()
+    val details = startupDetails(taskId = "gate")
+
+    val result = runTask(conditionBundle(withElse = true), details, Client(details, RecordingTransport()))
+
+    Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    Assertions.assertEquals(listOf("resolve", "construct", "execute", "decide"), stepsLogged())
   }
 
   @Test
@@ -957,6 +990,31 @@ class TaskTest {
 
     companion object {
       var created = 0
+    }
+  }
+
+  class StopsItself : StoppableTask {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ) {
+      Signal.raise(Signal("TERM"))
+      Assertions.assertTrue(killed.await(10, TimeUnit.SECONDS), "onKill was not called")
+    }
+
+    override fun onKill(context: Context) {
+      kills += context.isCancelled()
+      killed.countDown()
+    }
+
+    companion object {
+      val kills = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+      var killed = java.util.concurrent.CountDownLatch(1)
+
+      fun reset() {
+        kills.clear()
+        killed = java.util.concurrent.CountDownLatch(1)
+      }
     }
   }
 

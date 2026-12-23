@@ -433,20 +433,39 @@ class OperatorRunTest {
   }
 
   @Test
-  @DisplayName("Should fail, and retry, when an argument does not decode into its field, naming the argument")
+  @DisplayName("Should fail without a retry when a literal does not decode into its field, and retry when an upstream result does not")
   fun shouldFailWhenAnArgumentDoesNotDecode() {
     val echo = { task("t", OperatorFixtures.EchoOperator::class.java) { literal("text", "x") } }
 
+    // A literal is the Dag's own mistake: a retry would read the same value, as Python's ProviderOperatorError is not retried.
     for (bad in listOf(
-      literalBinding("text", "a") to literalBinding("count", "seven"),
-      literalBinding("text", "a") to literalBinding("wait", Double.NaN, mapOf("type" to "number", "format" to "duration-seconds")),
+      literalBinding("count", "seven"),
+      literalBinding("wait", Double.NaN, mapOf("type" to "number", "format" to "duration-seconds")),
     )) {
-      val (result, _) = run(echo(), kwargs = listOf(bad.first, bad.second), shouldRetry = true)
+      val (result, _) = run(echo(), kwargs = listOf(literalBinding("text", "a"), bad), shouldRetry = true)
 
-      Assertions.assertInstanceOf(RetryTask::class.java, result)
+      Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
       val message = (LogSender.messages.single { it.level == Level.ERROR }.arguments["error"] as Throwable).message!!
-      Assertions.assertTrue(message.startsWith("argument '${bad.second["name"]}' (EchoOperator."), message)
+      Assertions.assertTrue(message.startsWith("argument '${bad["name"]}' (EchoOperator."), message)
     }
+
+    // The result of another task can differ on the next try, so a retry is worth it.
+    val (retried, _) =
+      run(
+        echo(),
+        kwargs = listOf(literalBinding("text", "a"), xcomBinding("anything", "up")),
+        shouldRetry = true,
+        xcoms = mapOf("up" to "x"),
+      )
+    Assertions.assertInstanceOf(SucceedTask::class.java, retried)
+    val (decodeFails, _) =
+      run(
+        task("t", OperatorFixtures.ShapesOperator::class.java),
+        kwargs = listOf(xcomBinding("big", "up")),
+        shouldRetry = true,
+        xcoms = mapOf("up" to "seven"),
+      )
+    Assertions.assertInstanceOf(RetryTask::class.java, decodeFails)
   }
 
   /** One templated argument of each kind, which the test reads back in execute. */
