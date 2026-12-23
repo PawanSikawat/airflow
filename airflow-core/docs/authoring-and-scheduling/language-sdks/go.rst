@@ -1216,6 +1216,85 @@ the stored ID when the engine resumed the job under it, or ``nil`` to submit a n
     empty string, which Python's mixin leaves out. A failed write of the record is logged and does not fail
     the task, and a record that cannot be read is not rewritten.
 
+.. _go-sdk/object-storage:
+
+Object storage
+~~~~~~~~~~~~~~
+
+``airflow.ObjectStoragePath`` is the Go form of Python's ``ObjectStoragePath``: the location of an object in a store,
+such as ``s3://aws_default@bucket/key``. It is a value. Building one reads nothing and needs no connection, so a Dag
+can build it when it is parsed:
+
+.. code-block:: go
+
+    base := airflow.ObjectStoragePath("s3://aws_default@airflow-tutorial-data/")
+    report := base.Join("reports", "2026-12-24.json")
+    // report.String() is s3://aws_default@airflow-tutorial-data/reports/2026-12-24.json
+    other := airflow.ObjectStoragePath("s3://bucket/key", airflow.WithConnID("reports_default"))
+
+The URL is ``scheme://[conn_id@]container/key``. The text before the last ``@`` of the authority is the Airflow
+connection that gives access, and a path without one names no connection. An absolute path such as ``/tmp/x``, or
+``file:///tmp/x``, is a file on the machine that runs the task. ``WithConnID`` replaces the connection of the URL.
+An empty one is a connection of its own, as in Python, which writes it as ``""``: the text of the path has no ``@``
+for it, and only the envelope carries it, so ``ConnID`` reads ``""`` for it and for no connection.
+``WithStorageOptions`` sets the options of the storage service, which must be JSON: a
+number must fit in 64 bits, a key or a string that is not valid UTF-8 panics naming the option, because JSON would
+write other text, and the keys ``conn_id`` and ``protocol`` are refused, because Python's
+``ObjectStoragePath`` takes them as arguments of its own and cannot read a path that has them in its options.
+``Protocol``, ``ConnID``, ``Container``, ``Key``, ``StorageOptions`` and ``Name`` read the parts, and ``Parent`` and
+``Join`` return new paths.
+
+``airflow.ObjectStoragePath`` panics, as ``airflow.Dag`` does, on a URL it cannot read: an empty or relative one, one
+without a container, one with a ``?`` or a ``#`` in a store URL, one with a tab, a carriage return or a line feed,
+one that is not valid UTF-8, a ``file`` or ``local`` URL with no path or one that names a host. ``Join`` panics for a
+part with the same characters, and ``WithConnID`` for a connection ID with them. The panic of a task fails the try,
+and a panic while the Dag is built names the mistake. The text of a path reads back as the same path, so a path whose
+text would read back as another one is refused when it is built. The text does not carry a connection in two
+cases: a path with no scheme, and an empty connection ID. Only the envelope has it.
+
+.. note::
+
+    A path reads as Python's does. The scheme is lower-cased and the container is not, ``%`` is not decoded, and empty
+    segments and ``.`` and ``..`` stay in the key as written. The slashes at the start of a key stay in the text of
+    the path, so ``s3://bucket//x`` is not ``s3://bucket/x``, and ``Key`` leaves them out, as Python's ``key`` does.
+    The slashes at the end of a key are dropped for ``s3://``, ``s3a://``, ``memory://``, ``file://`` and
+    ``local://`` and kept for the other schemes, as in the Python that Airflow installs: ``s3://bucket/dir/`` is
+    ``s3://bucket/dir``, and ``gs://bucket/dir/`` is not changed. A path with a connection is written from the path of
+    its file system, as Python writes it, so ``gs://conn@bucket/dir/`` is ``gs://conn@bucket/dir`` although ``Key``
+    still ends with the slash, and a path in memory is ``memory://conn@/bucket/key``. For ``http://`` Python writes
+    ``http://conn@http://host/path``, which it cannot read back, and the SDK writes ``http://conn@host/path``.
+    ``Join`` keeps ``..`` too, because an object key is not a file tree. On a file path ``..`` still reaches the
+    parent directory, and the task author owns that.
+
+    A part that starts with a slash adds an empty segment, as in Python, except on ``abfss://`` and ``memory://``,
+    where it replaces the path, as in Python: ``abfss://b/dir`` joined with ``/x`` is ``abfss://b/x``, and
+    ``memory://b/dir`` is ``memory://x``, where the first segment is the bucket. A part that would leave a path in
+    memory with no bucket, such as ``/``, is refused unless a later part gives one: ``memory://b`` joined with ``/``
+    and ``x`` is ``memory://x``. On ``http://`` and ``https://`` a part is appended to the key as it is, so every slash
+    is kept, as in Python: ``http://h/a//`` joined with ``b`` is ``http://h/a//b``. ``Name`` and ``Parent`` follow
+    Python, including the name of a key that ends in a slash on ``http://`` and ``https://``, which is empty, and the
+    name of the root of a bucket in ``memory://``, which is the bucket. The one difference is that the parent of a root
+    is the root: Python's parent of the root of a bucket in ``memory://`` is ``memory://``, which has no bucket and is
+    no path of this SDK.
+
+.. note::
+
+    A file path is read more strictly than Python reads it. Python normalises a path with no scheme, so
+    ``Path("/tmp/x") / "/x"`` is ``/x``. ``Join`` on a file path only appends, so a part that starts with a slash does
+    not replace the path. A path with no scheme drops its empty and ``.`` segments, keeps ``..`` and keeps two slashes
+    at its start, as pathlib does, while a ``file://`` or ``local://`` URL keeps every segment as written, as Python
+    does. A ``?`` or a ``#`` in a file path is part of its name, as in Python, where the URL of a store refuses both.
+
+.. note::
+
+    Some inputs that Python's ``ObjectStoragePath`` accepts are refused, because it reads them with the current
+    directory or drops part of them: a relative path, ``file://host/path``, ``file://`` with no path, which Python
+    takes for the current directory and this SDK would take for ``/``, a ``?`` or a ``#`` in a store URL, a tab, a
+    carriage return or a line feed, which Python removes without a word, and a URL with no container such as
+    ``s3://``. The connection of ``WithConnID`` beats the one in the URL, as Python's ``conn_id`` argument does not.
+    A scheme that no backend serves, such as ``foo://x``, builds, and a read or a write of it fails with
+    ``airflow.ErrNoStorageBackend``, where Python refuses the scheme when it builds the path.
+
 .. _go-sdk/logging:
 
 Logging
