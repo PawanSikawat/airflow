@@ -45,6 +45,7 @@ internal class ResumableEngine<I : Any, R>(
 ) {
   private val store = client.taskStateStore
   private val key = options.externalIdKey()
+  private val record = DurableRecord(store, tryNumber, now, logger)
 
   fun run(): R {
     // A task that was stopped before it began starts no job: the durable path would go on to submit one.
@@ -60,66 +61,120 @@ internal class ResumableEngine<I : Any, R>(
     // A read that fails, or a value that is not an ID, fails the try: a guess could start a second job.
     val raw = store.get(key) ?: return submit()
     @Suppress("UNCHECKED_CAST")
-    return retry(ArgValues.decode(raw, idType) as I)
+    return retry(ArgValues.decode(raw, idType) as I, raw)
   }
 
-  /** Decides what to do with the job of an earlier try. Active comes before succeeded, as in Python. */
-  private fun retry(stored: I): R {
+  /**
+   * Decides what to do with the job of an earlier try, [stored], whose JSON is [raw]. Active comes before succeeded, as in
+   * Python.
+   */
+  private fun retry(
+    stored: I,
+    raw: Any,
+  ): R {
     val status = job.getJobStatus(stored)
     if (job.isJobActive(status)) {
-      logger.info("Reconnecting to existing job", attributes(stored, status))
-      return wait(stored)
+      logger.info("Reconnecting to existing job", attributes(raw, status))
+      record.write(DurableDecision.RECONNECTED, raw, RecordStatus.RUNNING, null)
+      return watch(DurableDecision.RECONNECTED, stored, raw, null)
     }
     if (job.isJobSucceeded(status)) {
-      logger.info("Job already completed successfully, skipping resubmission", attributes(stored, status))
+      logger.info("Job already completed successfully, skipping resubmission", attributes(raw, status))
+      record.write(DurableDecision.ALREADY_SUCCEEDED, raw, RecordStatus.SUCCESS, null)
       return job.getJobResult(stored)
     }
-    logger.warning("Prior job in terminal state, resubmitting fresh", attributes(stored, status))
-    return submit()
+    logger.warning("Prior job in terminal state, resubmitting fresh", attributes(raw, status))
+    return submit(Previous(raw))
   }
 
-  /** Starts a job, stores its ID and waits for the job. */
-  private fun submit(): R {
+  /** Starts a job, stores its ID, records the try and waits for the job. [replaced] is the failed job that it replaces. */
+  private fun submit(replaced: Previous? = null): R {
     val id = job.submitJob()
-    store(
-      id,
-      "Job submitted but its ID could not be stored; a retry cannot reconnect to it",
-      "submitJob returned a job ID that is null or encodes to null; return the ID of the job it started",
-    )
+    val encoded =
+      store(
+        id,
+        "Job submitted but its ID could not be stored; a retry cannot reconnect to it",
+        "submitJob returned a job ID that is null or encodes to null; return the ID of the job it started",
+      )
+    record.write(if (replaced == null) DurableDecision.SUBMITTED else DurableDecision.RESUBMITTED, encoded, null, replaced)
     return wait(id)
   }
 
   /**
-   * Stores [id] under the key, with no retention, which is the deployment's default one as in Python. An ID that is null or
-   * encodes to null is the job's mistake: nothing is stored, and the try fails with [nullMessage] after the job started.
+   * Stores [id] under the key, with no retention, which is the deployment's default one as in Python, and returns its JSON.
+   * The value is encoded once, as it is sent, so the ID is stored and recorded as it was when the job returned it. An ID
+   * that is null or encodes to null is the job's mistake: nothing is stored, and the try fails with [nullMessage] after
+   * the job started.
    */
   private fun store(
     id: I?,
     failure: String,
     nullMessage: String,
-  ) {
+  ): Any? {
+    var encoded: Any? = null
     try {
-      // The value is encoded as it is sent, so the ID is stored as it was when the job returned it.
-      store.set(key, Frame.encodeStateValue(id) ?: throw IllegalStateException(nullMessage))
+      encoded = Frame.encodeStateValue(id) ?: throw IllegalStateException(nullMessage)
+      store.set(key, encoded)
+      return encoded
     } catch (e: Exception) {
-      logger.error(failure, attributes(id, null) + ("error" to e))
+      logger.error(failure, attributes(encoded ?: describe(id), null) + ("error" to e))
       throw e
     }
   }
+
+  /**
+   * Waits for a job that an earlier try submitted, and records how the wait ended. A poll that throws is recorded as
+   * failed only when the job is neither active nor succeeded. An interrupt or a cancellation of the poll is rethrown at
+   * once, as Python does for its timeout: the job did not fail, and the job's status is not read. Java has no test
+   * for a stop that holds for every kind of task, so unlike Go it does not skip the record when the task was told to
+   * stop: a stop that ended the job through onKill records failed, which is true.
+   */
+  private fun watch(
+    decision: DurableDecision,
+    id: I,
+    json: Any?,
+    previous: Previous?,
+  ): R {
+    try {
+      job.pollUntilComplete(id)
+    } catch (e: InterruptedException) {
+      // An interrupt or a cancellation is not a failure of the job, and no author code runs after it.
+      throw e
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      statusForRecord(id)?.let { status ->
+        if (!job.isJobActive(status) && !job.isJobSucceeded(status)) record.write(decision, json, RecordStatus.FAILED, previous)
+      }
+      throw e
+    }
+    // The job is no longer active when the poll returned, so the entry that said running says success.
+    statusForRecord(id)?.let { status -> if (!job.isJobActive(status)) record.write(decision, json, RecordStatus.SUCCESS, previous) }
+    return job.getJobResult(id)
+  }
+
+  /** The status of [id] for the record. It only feeds the UI, so a status that cannot be read is logged, and the entry stays. */
+  private fun statusForRecord(id: I): String? =
+    try {
+      job.getJobStatus(id)
+    } catch (e: Exception) {
+      logger.warning("Could not read job status for durable execution history", attributes(describe(id), null) + ("error" to e))
+      null
+    }
 
   private fun wait(id: I): R {
     job.pollUntilComplete(id)
     return job.getJobResult(id)
   }
 
-  /** The attributes of the log line of a decision. */
+  /** The attributes of the log line of a decision, for the job whose JSON is [json]. */
   private fun attributes(
-    id: I?,
+    json: Any?,
     status: String?,
   ): Map<String, Any> =
     buildMap {
       put("external_id_key", key)
-      describe(id)?.let { put("external_id", it) }
+      json?.let { put("external_id", it) }
       status?.let { put("status", it) }
     }
 

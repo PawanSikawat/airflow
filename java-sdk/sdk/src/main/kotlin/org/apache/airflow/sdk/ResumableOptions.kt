@@ -43,7 +43,7 @@ class ResumableOptions private constructor(
 
   /**
    * Whether a retry finds the job again. The default is `true`. When it is `false` every try submits a new job, and the
-   * helper stores no ID and reads nothing from the task state store.
+   * helper stores no ID, reads nothing from the task state store and writes no durable execution record.
    */
   fun durable(): Boolean = durable
 

@@ -57,7 +57,8 @@ object ResumableJobs {
    * A task that was told to stop before the helper began starts no job: it throws a [CancellationException]. A task that
    * cannot see a stop request, see [Context.isCancelled], is not stopped here.
    *
-   * @param context The context of the running task, whose stop requests the helper reads before it starts.
+   * @param context The context of the running task, whose stop requests the helper reads before it starts, and whose
+   *   try number the durable execution record uses.
    * @param client The client of the running task, whose task state store holds the ID.
    * @param job The job to run.
    * @param idType The class that the stored ID is decoded into. For an ID of a primitive type pass the box, for example

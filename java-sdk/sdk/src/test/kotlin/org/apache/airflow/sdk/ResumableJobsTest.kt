@@ -60,8 +60,13 @@ class ResumableJobsTest {
     assertEquals(listOf("job-1"), job.polled)
     assertEquals(listOf("job-1"), job.results)
     assertEquals(emptyList<String>(), job.statusReads)
-    assertEquals(listOf("get" to key, "set" to key), rig.transport.calls.map { it.op to it.key })
-    val set = rig.transport.sets().single()
+    assertEquals(
+      listOf("get" to key, "set" to key),
+      rig.transport.calls
+        .filter { it.key == key }
+        .map { it.op to it.key },
+    )
+    val set = rig.transport.sets(key).single()
     assertEquals("job-1", set.value)
     val expiry = set.expiresAt!!
     assertTrue(
@@ -77,7 +82,8 @@ class ResumableJobsTest {
 
     rig.run(jobs(), String::class.java, options { externalIdKey("spark_app_id") })
 
-    assertEquals(mapOf("spark_app_id" to "job-1"), rig.transport.values)
+    assertEquals("job-1", rig.transport.values["spark_app_id"])
+    assertEquals(null, rig.transport.values[key])
   }
 
   @Test
@@ -89,7 +95,7 @@ class ResumableJobsTest {
 
     val expiry =
       rig.transport
-        .sets()
+        .sets(key)
         .single()
         .expiresAt!!
     assertTrue(
@@ -127,7 +133,16 @@ class ResumableJobsTest {
   @DisplayName("Should reconnect to a stored job that is active, and wait for it without submitting")
   fun reconnect() {
     assertEquals(
-      Outcome("result of old", emptyList(), listOf("old"), listOf("old"), listOf("old"), "old", listOf("Reconnecting to existing job")),
+      // The second status read is the one that records how the wait ended.
+      Outcome(
+        "result of old",
+        emptyList(),
+        listOf("old"),
+        listOf("old"),
+        listOf("old", "old"),
+        "old",
+        listOf("Reconnecting to existing job"),
+      ),
       retryWith("old", "running"),
     )
   }
