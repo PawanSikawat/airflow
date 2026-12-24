@@ -17,6 +17,8 @@
 
 package airflow
 
+import "github.com/apache/airflow/go-sdk/internal/bundle"
+
 // SerializeDag lets the tests of package airflow_test serialize a registered Dag.
 var SerializeDag = (*DagRef).serialize
 
@@ -40,3 +42,7 @@ func SpecFieldNames(spec any) map[string]string {
 	}
 	return names
 }
+
+// Source returns what Serve gives the runtime for b: its task handlers and its Dags, so that a test
+// of package airflow_test can run a task through execution.RunTask.
+func Source(b *BundleRef) bundle.Bundle { return coordinatorSource{&b.taskHandlers, &b.dags} }

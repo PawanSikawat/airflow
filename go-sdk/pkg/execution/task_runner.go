@@ -93,6 +93,18 @@ func RunTask(
 	}
 
 	client := NewCoordinatorClient(comm, details.TI.ID)
+	var declared *bundle.DeclaredAssets
+	if lookup, ok := b.(bundle.AssetLookup); ok {
+		if assets, ok := lookup.DeclaredAssets(details.TI.DagID, details.TI.TaskID); ok {
+			declared = &assets
+		}
+	}
+	assets, err := newRunAssets(details, declared, client)
+	if err != nil {
+		// Airflow sends the same run context on every try, so a retry fails the same way.
+		return failTaskWithError(ctx, logger, false, err)
+	}
+	client.assets = assets
 
 	// runtimeContext carries the task instance and Dag run that binding puts
 	// on the task's airflow.Context. The scheduling timestamps live on the
@@ -182,6 +194,9 @@ func runTask(
 ) any {
 	// The runtime runs a TriggerDagRun task itself. It has no Go function to bind arguments to.
 	if trigger, ok := task.(*bundle.TriggerTask); ok {
+		if err := prepareAssets(ctx, logger, details, client.assets); err != nil {
+			return endFailed(ctx, logger, details.TIContext.ShouldRetry, err)
+		}
 		var result any
 		err := timeout.Run(func() {
 			result = runTriggerDagRun(ctx, details, trigger.Spec, client, logger, defaultTriggerEnv)
@@ -211,7 +226,7 @@ func runTask(
 	}
 
 	if gate, ok := task.(*bundle.LoopGate); ok {
-		return runLoopGate(ctx, gate, args, details, timeout, logger)
+		return runLoopGate(ctx, gate, args, details, client, timeout, logger)
 	}
 	if operator, ok := bundle.OperatorTaskOf(task); ok {
 		return runLifecycle(

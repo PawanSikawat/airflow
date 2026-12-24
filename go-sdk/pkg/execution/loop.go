@@ -126,6 +126,7 @@ func runLoopGate(
 	gate *bundle.LoopGate,
 	args []binding.Arg,
 	details *genmodels.StartupDetails,
+	client *CoordinatorClient,
 	timeout bundle.ExecutionTimeout,
 	logger *slog.Logger,
 ) (result any) {
@@ -145,6 +146,9 @@ func runLoopGate(
 			details.TI.TaskID,
 		)
 		return failTaskWithError(ctx, logger, false, err)
+	}
+	if err := prepareAssets(ctx, logger, details, client.assets); err != nil {
+		return endFailed(ctx, logger, shouldRetry, err)
 	}
 	decision, err := gate.Decide(ctx, logger, args, timeout, bundle.LoopIteration{
 		Index:         loop.Index,

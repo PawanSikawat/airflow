@@ -31,6 +31,7 @@ const (
 	StepResolve     = "resolve"
 	StepConstruct   = "construct"
 	StepRender      = "render"
+	StepAssets      = "assets"
 	StepPreExecute  = "preExecute"
 	StepExecute     = "execute"
 	StepDecide      = "decide"
@@ -45,6 +46,9 @@ type Steps struct {
 	// Render renders the template fields of an operator that has them, after construct. It may be
 	// nil, and then no field is rendered.
 	Render func(ctx context.Context, renderer Renderer) error
+	// Assets looks up the inlets of the task and has Airflow check its assets, after render and
+	// before preExecute, as Python's _prepare does. It may be nil, and then nothing is checked.
+	Assets func(ctx context.Context) error
 	// Push pushes the return value. A nil Push pushes nothing, and NotPushed is called instead.
 	Push func(ctx context.Context, value any) error
 	// NotPushed is called when Push is nil and the run has a value that it does not push. It may
@@ -53,7 +57,7 @@ type Steps struct {
 }
 
 // RunSteps takes the steps of one task run on operator, in order: construct it from args, render
-// its template fields, preExecute, execute under timeout, decide for a condition, postExecute,
+// its template fields, check its assets, preExecute, execute under timeout, decide for a condition, postExecute,
 // push the return value, and skip the tasks that a condition chose to skip. Only execute runs
 // under timeout. It returns the error of the first step that fails, and nothing is pushed after a
 // failure. A panic in a step is not recovered. The runtime and the Execute method of a [Task] both
@@ -79,6 +83,12 @@ func RunSteps(
 
 	if renderer, ok := operator.(Renderer); ok && steps.Render != nil {
 		if err := steps.Render(ctx, renderer); err != nil {
+			return err
+		}
+	}
+
+	if steps.Assets != nil {
+		if err := steps.Assets(ctx); err != nil {
 			return err
 		}
 	}

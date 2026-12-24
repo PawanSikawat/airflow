@@ -19,8 +19,10 @@ package airflow
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/apache/airflow/go-sdk/internal/timetabledef"
+	"github.com/apache/airflow/go-sdk/sdk"
 )
 
 // taskAssets are the inlets and outlets of a task as the forms that Airflow stores in a task, each
@@ -88,10 +90,25 @@ func freezeAssetList(field string, items []AssetLike) ([]any, error) {
 				kind,
 			)
 		}
+		if err := checkFormShape(item, kind, form); err != nil {
+			return nil, fmt.Errorf("airflow.TaskSpec.%s: item %d: %w", field, i+1, err)
+		}
 		delete(form, "__type")
 		forms[i] = map[string]any{"__type": kind, "__var": form}
 	}
 	return forms, nil
+}
+
+// checkFormShape refuses the form of a reference or an alias that Python cannot build, which only a
+// form from another package can be: [AssetRef] and [AssetAlias] refuse them themselves. Python's
+// AssetRef takes exactly one of name and uri, and its AssetAlias has a name and a group but no uri.
+// Airflow fails to load a Dag that lists such a form, and the runtime would read it as another kind
+// of asset. source is the value that returned the form, for the error.
+func checkFormShape(source any, kind string, form map[string]any) error {
+	if problem := timetabledef.LeafShapeProblem(kind, form); problem != "" {
+		return fmt.Errorf("%T returned %s", source, problem)
+	}
+	return nil
 }
 
 // write sets the inlets and outlets of a task in data. Python writes the two lists for every task, and
@@ -103,4 +120,72 @@ func (a taskAssets) write(data map[string]any) {
 	if len(a.outlets) > 0 {
 		data["outlets"] = copyJSON(a.outlets)
 	}
+}
+
+// keys returns the inlets and the outlets as the keys that the runtime reads, in the order they were
+// declared.
+func (a taskAssets) keys() (inlets, outlets []sdk.AssetKey) {
+	return wrappedKeys(a.inlets), wrappedKeys(a.outlets)
+}
+
+// wrappedKeys reads the keys of forms that freezeAssetList made, each {"__type": ..., "__var": {...}}.
+func wrappedKeys(forms []any) []sdk.AssetKey {
+	keys := make([]sdk.AssetKey, 0, len(forms))
+	for _, item := range forms {
+		wrapped, _ := item.(map[string]any)
+		kind, _ := wrapped["__type"].(string)
+		fields, _ := wrapped["__var"].(map[string]any)
+		if key, ok := formKey(kind, fields); ok {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// formKey returns the key of the asset, reference or alias whose form has kind and fields. An asset
+// that has only a name or only a URI has taken it for both, as Python's Asset does.
+func formKey(kind string, fields map[string]any) (sdk.AssetKey, bool) {
+	name, _ := fields["name"].(string)
+	uri, _ := fields["uri"].(string)
+	switch kind {
+	case "asset":
+		if name == "" {
+			name = uri
+		}
+		if uri == "" {
+			uri = name
+		}
+		return sdk.AssetKey{Name: name, URI: uri}, name != ""
+	case "asset_ref":
+		return sdk.AssetKey{Name: name, URI: uri}, name != "" || uri != ""
+	case "asset_alias":
+		return sdk.AssetKey{AliasName: name}, name != ""
+	}
+	return sdk.AssetKey{}, false
+}
+
+// scheduleAssetKeys returns the concrete assets that the stored form of a timetable schedules on, in
+// the order they appear and without a repeat. References and aliases are left out, as Airflow leaves
+// them out of the task's schedule assets.
+func scheduleAssetKeys(timetable any) []sdk.AssetKey {
+	form, _ := timetable.(map[string]any)
+	kwargs, _ := form["__kwargs"].(map[string]any)
+	var keys []sdk.AssetKey
+	var walk func(condition any)
+	walk = func(condition any) {
+		fields, _ := condition.(map[string]any)
+		switch fields["__type"] {
+		case "asset":
+			if key, ok := formKey("asset", fields); ok && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		case "asset_all", "asset_any":
+			objects, _ := fields["objects"].([]any)
+			for _, object := range objects {
+				walk(object)
+			}
+		}
+	}
+	walk(kwargs["assets"])
+	return keys
 }

@@ -269,6 +269,12 @@ arguments as ``python.Kwargs``.
    * Task outlets are declared and sent to Airflow, which shows an ``Asset`` or an ``AssetAlias`` among them as a
      dependency of the Dag, and an ``AssetRef`` as none. The runtime does not report them when a task succeeds, so a
      task emits no asset event.
+   * Before a task that lists an inlet or an outlet runs, after its template fields are rendered, the runtime looks up
+     each inlet that is an ``AssetRef`` and has Airflow check that none of the task's assets is inactive, which is
+     what a Python task does. An ``AssetRef`` among the inlets that points at no asset fails the task, and the task
+     retries as it does for any error. An inactive asset fails it without a retry. An outlet reference is looked up
+     when the task first uses it. The run context carries a task's assets as Airflow stores them. From an Airflow
+     that does not send them, the runtime sends the URIs the task declares to Airflow to be normalized.
    * A check of the SDK that fails, such as an invalid ``Asset``, an invalid timetable argument or a string of an
      asset or a timetable that is not valid UTF-8, panics in ``airflow.Dag`` or in the method that adds the task.
      The panic ends the parse of the whole bundle, so the Dag processor reports an import error for every Dag of
@@ -959,6 +965,9 @@ name:
 #. ``resolve`` and ``construct`` make the operator and fill the argument struct.
 #. ``render`` sends every template field that the call set with ``airflow.Of`` to Airflow, which renders it with the
    context of a Python task. The task fails with Airflow's message when a template does not render.
+#. ``assets``, for a task that lists an inlet or an outlet, looks up each inlet reference and has Airflow check that
+   none of the task's assets is inactive (see :ref:`go-sdk/assets-and-schedules`). A task with neither logs no such
+   step.
 #. ``preExecute`` calls ``PreExecute``, when the operator has it.
 #. ``execute`` calls ``Execute``. Only this step counts against ``execution_timeout``.
 #. ``postExecute`` calls ``PostExecute`` with the result, when the operator has it.

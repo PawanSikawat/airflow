@@ -313,6 +313,7 @@ var (
 	_ bundle.DagDocumenter   = coordinatorSource{}
 
 	_ bundle.DoXComPushLookup = coordinatorSource{}
+	_ bundle.AssetLookup      = coordinatorSource{}
 )
 
 // SerializeDag serializes the one Dag, where SerializeDags serializes every Dag of the bundle,
@@ -364,4 +365,26 @@ func (s coordinatorSource) PushesReturnValue(dagID, taskID string) bool {
 		return true
 	}
 	return *ref.spec.DoXComPush
+}
+
+// DeclaredAssets returns the inlets and outlets of the task of a Dag from airflow.Dag, as the keys
+// that the Dag recorded when the task was added, and the assets the Dag schedules on. A task handler
+// belongs to a Python Dag, whose task Airflow gives its assets.
+func (s coordinatorSource) DeclaredAssets(dagID, taskID string) (bundle.DeclaredAssets, bool) {
+	s.dags.mu.Lock()
+	dag, ok := s.dags.dags[dagID]
+	s.dags.mu.Unlock()
+	if !ok {
+		return bundle.DeclaredAssets{}, false
+	}
+	dag.mu.Lock()
+	defer dag.mu.Unlock()
+	ref, ok := dag.tasksByID[taskID]
+	if !ok {
+		return bundle.DeclaredAssets{}, false
+	}
+	inlets, outlets := ref.assets.keys()
+	return bundle.DeclaredAssets{
+		Inlets: inlets, Outlets: outlets, Schedule: scheduleAssetKeys(dag.timetable.wire),
+	}, true
 }

@@ -219,6 +219,20 @@ func TestATaskRefusesWhatAnAssetCannotBe(t *testing.T) {
 			"airflow.TaskSpec.Outlets: item 1: airflow.foreignAsset returned a form without a __type " +
 				"string; __type has to be one of asset, asset_alias, asset_all, asset_any, asset_ref",
 		},
+		"a foreign reference with a name and a uri": {
+			TaskSpec{Inlets: []AssetLike{
+				foreignAsset{"__type": "asset_ref", "name": "a", "uri": "u://a"},
+			}},
+			"airflow.TaskSpec.Inlets: item 1: airflow.foreignAsset returned an asset_ref form with " +
+				"both a name and a uri; Python's AssetRef takes exactly one",
+		},
+		"a foreign alias with a uri": {
+			TaskSpec{Outlets: []AssetLike{
+				foreignAsset{"__type": "asset_alias", "name": "al", "uri": "u://a"},
+			}},
+			"airflow.TaskSpec.Outlets: item 1: airflow.foreignAsset returned an asset_alias form " +
+				"with a uri; Python's AssetAlias has a name and a group only",
+		},
 		"a foreign form that is a condition": {
 			TaskSpec{Inlets: []AssetLike{foreignAsset{"__type": "asset_all", "objects": []any{}}}},
 			"airflow.TaskSpec.Inlets: item 1 is a condition (asset_all); a task lists assets, " +

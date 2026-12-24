@@ -37,10 +37,11 @@ import (
 const (
 	stepResolve = bundle.StepResolve
 	stepRender  = bundle.StepRender
+	stepAssets  = bundle.StepAssets
 )
 
 // runLifecycle runs task through the steps that every task of a bundle takes: resolve the
-// operator, then bundle.RunSteps for the rest (construct, render, preExecute, execute, decide,
+// operator, then bundle.RunSteps for the rest (construct, render, assets, preExecute, execute, decide,
 // postExecute, push and skip), and report. Only execute runs under execution_timeout, as in
 // Python.
 //
@@ -88,6 +89,9 @@ func runLifecycle(
 		Render: func(ctx context.Context, renderer bundle.Renderer) error {
 			return renderTemplateFields(ctx, logger, details, client, renderer)
 		},
+		Assets: func(ctx context.Context) error {
+			return prepareAssets(ctx, logger, details, client.assets)
+		},
 		NotPushed: func() {
 			logger.InfoContext(ctx, "Not pushing the return value: do_xcom_push is false")
 		},
@@ -108,16 +112,18 @@ func runLifecycle(
 // it as skipped. Neither is a failure, so both are decided before should_retry is read, as Python
 // handles AirflowRescheduleException and AirflowSkipException before it decides on a retry. Any
 // other error fails the run, with a retry when should_retry is set, except a
-// *bundle.SensorFailure, which Python's task runner also fails without asking for a retry.
+// *bundle.SensorFailure and an *inactiveAssetsError, which Python's task runner also fails without
+// asking for a retry.
 func endFailed(ctx context.Context, logger *slog.Logger, shouldRetry bool, err error) any {
 	var reschedule *bundle.RescheduleRequest
 	var failure *bundle.SensorFailure
+	var inactive *inactiveAssetsError
 	switch {
 	case errors.As(err, &reschedule):
 		return rescheduleTask(ctx, logger, reschedule.At)
 	case errors.Is(err, sdk.SkipTask):
 		return skipTask(ctx, logger, err)
-	case errors.As(err, &failure):
+	case errors.As(err, &failure), errors.As(err, &inactive):
 		shouldRetry = false
 	}
 	return failTaskWithError(ctx, logger, shouldRetry, err)
@@ -171,4 +177,20 @@ func renderTemplateFields(
 		}
 	}
 	return nil
+}
+
+// prepareAssets is the assets step: it looks up the inlet references of the task and has Airflow check
+// that none of its assets is inactive, as Python's _prepare does after it renders the templates. A
+// task with no inlet and no outlet has nothing to check, and the step is not logged for it.
+func prepareAssets(
+	ctx context.Context,
+	logger *slog.Logger,
+	details *genmodels.StartupDetails,
+	assets *runAssets,
+) error {
+	if !assets.declares() {
+		return nil
+	}
+	logger.InfoContext(ctx, "Operator step", "task_id", details.TI.TaskID, "step", stepAssets)
+	return assets.prepare(ctx)
 }

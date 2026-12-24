@@ -74,6 +74,9 @@ type CoordinatorClient struct {
 	// Bound at construction, not per call: the Execution API scopes the task
 	// state store to the caller's own task instance ("ti:self").
 	tiID string
+	// assets holds the assets of the task that runs. RunTask sets it before the task's code runs,
+	// and a client made by NewCoordinatorClient has none.
+	assets *runAssets
 }
 
 var _ sdk.Client = (*CoordinatorClient)(nil)
