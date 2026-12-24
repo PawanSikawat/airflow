@@ -37,8 +37,10 @@ import org.apache.airflow.sdk.execution.LogMessage
 import org.apache.airflow.sdk.execution.LogSender
 import org.apache.airflow.sdk.execution.RawFrame
 import org.apache.airflow.sdk.execution.comm.GetVariable
+import org.apache.airflow.sdk.execution.comm.OKResponse
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
+import org.apache.airflow.sdk.execution.comm.TaskStarted
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.execution.pollSignals
 import org.apache.airflow.sdk.execution.withSignalRecorder
@@ -367,6 +369,22 @@ object UnreadLogsProbe {
   }
 }
 
+/**
+ * Main class of the JVM that [ServerTest.sigtermEndsACallbackThatRunsAfterTheState] starts. It serves task "a" of Dag
+ * "c", whose success callback asks the supervisor for a Variable and then waits for a minute.
+ */
+object CallbackProbe {
+  @JvmStatic
+  fun main(args: Array<String>) {
+    val waiting =
+      Callback { _, client ->
+        client.getVariable("callback_started")
+        Thread.sleep(60_000)
+      }
+    Server.create(args).serve(Bundle(listOf(DagDef("c").addTask(TaskDef("a", ReturningTask::class.java).onSuccessCallback(waiting)))))
+  }
+}
+
 /** Logs 32 MiB of messages, and then makes the JVM exit with code 3. */
 class ExitingTask : Task {
   override fun execute(
@@ -487,6 +505,18 @@ class ServerTest {
     return out.toByteArray()
   }
 
+  private fun okFrame(id: Int): ByteArray = Frame.encodeRequest(id, OKResponse()).flatMap { it.toByteArray().toList() }.toByteArray()
+
+  /** The first frame of a task of a Dag declared in Java is `TaskStarted`, which the supervisor answers with OK. */
+  private fun takeTaskStarted(
+    toServer: DataOutputStream,
+    fromServer: DataInputStream,
+  ) {
+    val started = fromServer.readFrame()
+    Assertions.assertInstanceOf(TaskStarted::class.java, started.body)
+    toServer.writeFrame(okFrame(started.id))
+  }
+
   private fun errorResponseFrame(id: Int): ByteArray {
     val out = ByteArrayOutputStream()
     MessagePack.newDefaultPacker(out).use { packer ->
@@ -541,6 +571,7 @@ class ServerTest {
       // The test reads no logs until the task has reported its result. The queued messages do not fit in
       // the socket's buffers, so they are still waiting to be written while the task runs.
       toServer.writeFrame(hexToBytes(STARTUP_HEX))
+      takeTaskStarted(toServer, fromServer)
 
       val request = fromServer.readFrame()
       Assertions.assertInstanceOf(GetVariable::class.java, request.body)
@@ -564,8 +595,11 @@ class ServerTest {
       // shutdown hook right after it hands those messages over, on the same thread that later runs the task.
       // So the hook is in place before the task starts.
       logs.getInputStream().bufferedReader().readLine()
-      DataOutputStream(comm.getOutputStream()).writeFrame(hexToBytes(STARTUP_HEX))
-      Assertions.assertInstanceOf(GetVariable::class.java, DataInputStream(comm.getInputStream()).readFrame().body)
+      val toServer = DataOutputStream(comm.getOutputStream())
+      val fromServer = DataInputStream(comm.getInputStream())
+      toServer.writeFrame(hexToBytes(STARTUP_HEX))
+      takeTaskStarted(toServer, fromServer)
+      Assertions.assertInstanceOf(GetVariable::class.java, fromServer.readFrame().body)
 
       // The test reads no more logs and never answers the task's request.
       val signalled = System.nanoTime()
@@ -590,6 +624,7 @@ class ServerTest {
       val toServer = DataOutputStream(comm.getOutputStream())
       val fromServer = DataInputStream(comm.getInputStream())
       toServer.writeFrame(hexToBytes(STARTUP_HEX))
+      takeTaskStarted(toServer, fromServer)
       val request = fromServer.readFrame()
       toServer.writeFrame(variableResultFrame(request.id))
       val result = fromServer.readFrame()
@@ -607,6 +642,28 @@ class ServerTest {
       Assertions.assertTrue("log flush hooks left: 0" in lines) { "output: ${lines.take(20)}" }
     }
   }
+
+  @Test
+  @DisplayName("Should run a success callback after the state was acknowledged, and let SIGTERM end the JVM while it runs")
+  @Timeout(value = 120, unit = TimeUnit.SECONDS)
+  fun sigtermEndsACallbackThatRunsAfterTheState() =
+    withProbeJvm(CallbackProbe::class.java) { comm, _, process ->
+      val toServer = DataOutputStream(comm.getOutputStream())
+      val fromServer = DataInputStream(comm.getInputStream())
+      toServer.writeFrame(hexToBytes(STARTUP_HEX))
+      takeTaskStarted(toServer, fromServer)
+      val result = fromServer.readFrame()
+      Assertions.assertInstanceOf(SucceedTask::class.java, result.body)
+      toServer.writeFrame(ackFrame(result.id))
+
+      // The callback asks for a Variable once the state is acknowledged, and then waits. Nothing answers it.
+      Assertions.assertInstanceOf(GetVariable::class.java, fromServer.readFrame().body)
+      val signalled = System.nanoTime()
+      process.destroy()
+      Assertions.assertTrue(process.waitFor(30, TimeUnit.SECONDS), "SIGTERM should end the JVM while the callback waits")
+      Assertions.assertTrue(Duration.ofNanos(System.nanoTime() - signalled) < Duration.ofSeconds(10))
+      Assertions.assertEquals(143, process.exitValue(), "the JVM's own handling of SIGTERM applies once the state is sent")
+    }
 
   @Test
   @DisplayName("Should wait at most the log flush timeout for the log socket to close")
@@ -656,7 +713,9 @@ class ServerTest {
   @Timeout(value = 120, unit = TimeUnit.SECONDS)
   fun writesQueuedLogsWhenTaskExitsJvm() =
     withProbeJvm(ExitingTaskProbe::class.java) { comm, logs, process ->
-      DataOutputStream(comm.getOutputStream()).writeFrame(hexToBytes(STARTUP_HEX))
+      val toServer = DataOutputStream(comm.getOutputStream())
+      toServer.writeFrame(hexToBytes(STARTUP_HEX))
+      takeTaskStarted(toServer, DataInputStream(comm.getInputStream()))
 
       val queued = countQueuedLines(logs.getInputStream())
       Assertions.assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the task should make the JVM exit")
@@ -674,6 +733,7 @@ class ServerTest {
       // The test reads no logs until it has rejected the result, so most queued messages are still waiting
       // to be written when the server stops serving.
       toServer.writeFrame(hexToBytes(STARTUP_HEX))
+      takeTaskStarted(toServer, fromServer)
 
       val request = fromServer.readFrame()
       toServer.writeFrame(variableResultFrame(request.id))
@@ -694,6 +754,7 @@ class ServerTest {
       val toServer = DataOutputStream(comm.getOutputStream())
       val fromServer = DataInputStream(comm.getInputStream())
       toServer.writeFrame(hexToBytes(STARTUP_HEX))
+      takeTaskStarted(toServer, fromServer)
       var cut = emptyList<String>()
       val reader = thread { cut = readCutLines(logs.getInputStream()) }
 
@@ -713,7 +774,9 @@ class ServerTest {
   fun stopsWritingWhenTheJvmExits() {
     val output = File.createTempFile("probe", ".out").apply { deleteOnExit() }
     withProbeJvm(ExitingBackgroundLoggingProbe::class.java, output) { comm, logs, process ->
-      DataOutputStream(comm.getOutputStream()).writeFrame(hexToBytes(STARTUP_HEX))
+      val toServer = DataOutputStream(comm.getOutputStream())
+      toServer.writeFrame(hexToBytes(STARTUP_HEX))
+      takeTaskStarted(toServer, DataInputStream(comm.getInputStream()))
 
       val cut = readCutLines(logs.getInputStream())
       Assertions.assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the task should make the JVM exit")
@@ -855,8 +918,12 @@ class ServerTest {
     val supervisor =
       thread(isDaemon = true) {
         runBlocking {
-          // Deliver the StartupDetails frame (id 2, dag_id "c", task_id "a").
+          // Deliver the StartupDetails frame (id 2, dag_id "c", task_id "a"), and take the TaskStarted after it.
           toServer.writeFrame(hexToBytes(STARTUP_HEX))
+          val startedPrefix = fromServer.readByteArray(4)
+          val started = CoordinatorComm.decode(fromServer.readByteArray(Frame.parseLengthPrefix(startedPrefix).toInt()))
+          Assertions.assertInstanceOf(TaskStarted::class.java, started.body)
+          toServer.writeFrame(okFrame(started.id))
           whileRunning()
           val prefix = fromServer.readByteArray(4)
           val payload = fromServer.readByteArray(Frame.parseLengthPrefix(prefix).toInt())

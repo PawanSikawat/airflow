@@ -182,6 +182,13 @@ private fun writeCallbacks(
 }
 
 /**
+ * The Dag's tags as Python serializes them, or `null` when it has none to write: Python stores tags in a set and
+ * serializes them sorted (for a stable dag_hash), so they are sorted and without repeats whatever the registration
+ * order.
+ */
+internal fun dagTags(config: Map<String, Any>): List<String>? = (config["tags"] as? List<*>)?.map { it.toString() }?.distinct()?.sorted()
+
+/**
  * Converts one task to the Airflow serialization format. `downstream` is the
  * inverted view of the Dag's upstream edges, sorted for stable JSON.
  * `dagQueue` is the Dag's queue, which the task takes unless it sets its own.
@@ -200,7 +207,7 @@ private fun serializeTask(
     writeOperator(data, def.operatorTask!!)
   } else {
     // Core finds a loop's gate by this task type, whatever language runs it (ADR-0017 decision 2).
-    data["task_type"] = if (def.loopGate != null) LOOP_GATE_TASK_TYPE else JAVA_TASK_TYPE
+    data["task_type"] = taskTypeOf(def)
     data["_task_module"] = JAVA_TASK_MODULE
     data["language"] = JAVA_LANGUAGE
     // Python's operator serializer always emits template_fields (its list
@@ -311,6 +318,19 @@ private const val JAVA_TASK_TYPE = "JavaOperator"
 private const val JAVA_TASK_MODULE = "airflow.sdk.coordinators.java"
 private const val JAVA_LANGUAGE = "java"
 private const val LOOP_GATE_TASK_TYPE = "LoopGateOperator"
+
+/**
+ * The `task_type` the Dag serializer writes for [def]: the Python class of an operator, `TriggerDagRunOperator` for a
+ * trigger task, `LoopGateOperator` for a loop's gate, and `JavaOperator` for any other task. The runtime reports the
+ * same type to the supervisor, so a listener sees what the Dag shows.
+ */
+internal fun taskTypeOf(def: TaskDef): String =
+  when {
+    def.trigger != null -> TRIGGER_TASK_TYPE
+    def.operatorTask != null -> def.operatorTask!!.spec.pythonClassName
+    def.loopGate != null -> LOOP_GATE_TASK_TYPE
+    else -> JAVA_TASK_TYPE
+  }
 
 /**
  * What a task that runs an operator writes: the Python class it stands for, its template fields, and its arguments as the
@@ -649,11 +669,7 @@ private fun applyDagConfig(
   listOf("description", "dag_display_name", "doc_md", "start_date", "end_date", "dagrun_timeout").forEach { key ->
     config[key]?.let { data[key] = unwrapTypeEncoding(serializeValue(it)) }
   }
-  (config["tags"] as? List<*>)?.let { tags ->
-    // Python stores tags in a set and serializes them sorted (for a stable
-    // dag_hash); mirror that regardless of registration order.
-    data["tags"] = tags.map { it.toString() }.distinct().sorted()
-  }
+  dagTags(config)?.let { data["tags"] = it }
   listOf(
     "max_active_tasks",
     "max_active_runs",
@@ -677,7 +693,7 @@ private fun applyDagConfig(
  * allows one active run (an unset one is left to Airflow, which fills in its configured default and checks that), and a
  * `start_date` for `catchup` on one that creates runs.
  */
-private fun serializeTimetable(
+internal fun serializeTimetable(
   dagId: String,
   config: Map<String, Any>,
 ): Any? {
@@ -720,6 +736,38 @@ private fun serializeTimetable(
     timetable != null -> timetable.wire ?: noTimetable()
     schedule == null -> noTimetable()
     else -> schedule
+  }
+}
+
+/**
+ * The timetable of a Dag in the stored form `{__type, __var}`, which the supervisor needs for a listener: what
+ * [serializeTimetable] writes for a [Timetable] or for no schedule, and for a schedule that is a string the timetable
+ * that Airflow builds from it, which the Dag processor builds from the string and so is not in the Dag's own form. A
+ * cron expression or preset gets the trigger timetable, which Airflow builds unless `create_cron_data_intervals` is
+ * set.
+ *
+ * @throws IllegalArgumentException as [serializeTimetable] does.
+ */
+internal fun placeholderTimetable(
+  dagId: String,
+  config: Map<String, Any>,
+): Map<String, Any?> {
+  fun stored(
+    type: String,
+    data: Map<String, Any?> = emptyMap(),
+  ) = mapOf("__type" to "airflow.timetables.$type", "__var" to data)
+
+  @Suppress("UNCHECKED_CAST")
+  return when (val form = serializeTimetable(dagId, config)) {
+    is Map<*, *> -> form as Map<String, Any?>
+    "@once" -> stored("simple.OnceTimetable")
+    "@continuous" -> stored("simple.ContinuousTimetable")
+    is String ->
+      stored(
+        "trigger.CronTriggerTimetable",
+        mapOf("expression" to form, "timezone" to dagTimezone(config), "interval" to 0.0, "run_immediately" to false),
+      )
+    else -> throw IllegalStateException("Dag '$dagId' has a timetable of an unexpected form: $form")
   }
 }
 

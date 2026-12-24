@@ -21,6 +21,9 @@ package org.apache.airflow.sdk.execution
 
 import org.apache.airflow.sdk.AirflowSkipException
 import org.apache.airflow.sdk.Bundle
+import org.apache.airflow.sdk.CallbackContext
+import org.apache.airflow.sdk.CallbackSource
+import org.apache.airflow.sdk.CallbackType
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.Decision
@@ -220,6 +223,9 @@ internal object Steps {
   const val RENDER = "render"
   const val ASSETS = "assets"
   const val PRE_EXECUTE = "preExecute"
+
+  /** Logged only when the task has a function to run, so a task with no callbacks logs the steps it always did. */
+  const val ON_EXECUTE = "onExecute"
   const val EXECUTE = "execute"
   const val DECIDE = "decide"
   const val POST_EXECUTE = "postExecute"
@@ -254,6 +260,9 @@ internal object TaskRunner {
       return try {
         val assets = RunAssets.of(request, declaredAssets(bundle, request, taskDef), client.impl)
         prepareAssets(assets, request)
+        // The callbacks of the task read the assets through this client, as they do for any other task.
+        client.runAssets = assets
+        runOnExecute(request, taskDef, Context.from(request, taskDef, cancellation), client)
         TriggerRunner.run(trigger, request, client).also { (it as? SucceedTask)?.let(assets::attachTo) }
       } catch (e: Throwable) {
         logger.error(
@@ -347,7 +356,9 @@ internal object TaskRunner {
     if (operator.hasPreExecute) {
       step(request, Steps.PRE_EXECUTE)
       operator.preExecute(context, client)
+      clearInterruptFlag(request, Steps.PRE_EXECUTE)
     }
+    runOnExecute(request, taskDef, context, client)
     step(request, Steps.EXECUTE)
     if (taskDef.loopGate != null) return runLoopGate(request, instance as UntilTask, context, client, assets)
     val decider = taskDef.decider
@@ -363,9 +374,11 @@ internal object TaskRunner {
       result = decision.value
       pushes = true
     }
+    clearInterruptFlag(request, if (decider == null) Steps.EXECUTE else Steps.DECIDE)
     if (operator.hasPostExecute) {
       step(request, Steps.POST_EXECUTE)
       operator.postExecute(context, client, result)
+      clearInterruptFlag(request, Steps.POST_EXECUTE)
     }
     if (pushes && !taskDef.pushesReturnValue) {
       logger.info("Not pushing the return value: do_xcom_push is false", mapOf("ti" to request.ti))
@@ -375,6 +388,82 @@ internal object TaskRunner {
     }
     return TaskResult.success().also(assets::attachTo)
   }
+
+  /**
+   * Clears the interrupt flag that the author's code of [step] left on this thread when it returned. A step that returned
+   * did not fail, and the flag would make the next call of a [Client] throw an `InterruptedException`, so the steps that
+   * follow, such as the push of the result, would fail a task that succeeded. A step that throws keeps the flag.
+   */
+  private fun clearInterruptFlag(
+    request: StartupDetails,
+    step: String,
+  ) {
+    if (Thread.interrupted()) {
+      logger.info(
+        "Cleared the interrupt flag that a task step left on its thread",
+        mapOf("task_id" to request.ti.taskId, "step" to step),
+      )
+    }
+  }
+
+  /**
+   * Runs the `on_execute_callback` functions of the task, after `pre_execute` and before `execute`, as Python's
+   * `_run_pre_execute` does. A function that throws is logged and the next one runs, and the task is not failed. It
+   * runs on every start, a resume after a deferral included, and the task's `execution_timeout` does not apply to it.
+   */
+  private fun runOnExecute(
+    request: StartupDetails,
+    taskDef: TaskDef,
+    context: Context,
+    client: Client,
+  ) {
+    val functions = taskDef.callbackLists.functions(CallbackType.ON_EXECUTE)
+    if (functions.isEmpty()) return
+    step(request, Steps.ON_EXECUTE)
+    runTaskFunctions(functions, CallbackType.ON_EXECUTE, CallbackContext(CallbackSource.TASK, context.ti, null, null, null, null), client)
+  }
+
+  /**
+   * Runs what the task declares for the state that [result] reports, after the runtime sent it: the success, retry,
+   * failure or skipped functions, in the order they were added, with the task's own client and the error of a failure
+   * or a retry. A state that has none, such as a removed or a deferred task, runs nothing. Nothing that happens here
+   * changes the state that was sent or the exit code, so what goes wrong is logged.
+   */
+  internal fun runResultCallbacks(
+    bundle: Bundle,
+    request: StartupDetails,
+    client: Client,
+    result: Any,
+  ) {
+    try {
+      val (type, error) = callbackTypeOf(result) ?: return
+      // A task handler of a Python Dag has no callbacks of this SDK: its Dag is not in bundle.dags.
+      val taskDef = bundle.dags[request.ti.dagId]?.tasks?.get(request.ti.taskId) ?: return
+      val functions = taskDef.callbackLists.functions(type)
+      if (functions.isEmpty()) return
+      val context = Context.from(request, taskDef)
+      runTaskFunctions(functions, type, CallbackContext(CallbackSource.TASK, context.ti, null, error, null, null), client)
+    } catch (e: Throwable) {
+      logger.error("Failed to run the task callbacks", mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()))
+    } finally {
+      // A function may leave the thread interrupted, which would make the server fail after the state was sent.
+      if (Thread.interrupted()) logger.info("Cleared the interrupt flag that a task callback left on its thread")
+    }
+  }
+
+  /** The type of callback that runs for the state [result] reports and the error it carries, or `null` for none. */
+  private fun callbackTypeOf(result: Any): Pair<CallbackType, String?>? =
+    when (result) {
+      is SucceedTask -> CallbackType.ON_SUCCESS to null
+      is RetryTask -> CallbackType.ON_RETRY to (result.error as? String)
+      is TaskState ->
+        when (result.state) {
+          TaskState.State.FAILED -> CallbackType.ON_FAILURE to (result.error as? String)
+          TaskState.State.SKIPPED -> CallbackType.ON_SKIPPED to null
+          else -> null
+        }
+      else -> null
+    }
 
   /**
    * What the task declares as its inlets and outlets and what its Dag schedules on, for a run whose context lacks
@@ -465,13 +554,6 @@ internal object TaskRunner {
       }
     }
 }
-
-internal fun runTask(
-  bundle: Bundle,
-  request: StartupDetails,
-  comm: CoordinatorComm,
-  cancellation: Cancellation,
-): Any = TaskRunner.runTask(bundle, request, Client(request, CoordinatorClient(comm)), cancellation)
 
 internal fun runTask(
   bundle: Bundle,

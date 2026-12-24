@@ -38,8 +38,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.apache.airflow.sdk.execution.Cancellation
 import org.apache.airflow.sdk.execution.CoordinatorClient
 import org.apache.airflow.sdk.execution.CoordinatorComm
+import org.apache.airflow.sdk.execution.DeclaredAssets
 import org.apache.airflow.sdk.execution.LogSender
 import org.apache.airflow.sdk.execution.Logger
+import org.apache.airflow.sdk.execution.RunAssets
+import org.apache.airflow.sdk.execution.TaskRunner
 import org.apache.airflow.sdk.execution.comm.DagCallbackStartupDetails
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.execution.comm.DeadlineCallbackStartupDetails
@@ -48,7 +51,7 @@ import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.TaskCallbackStartupDetails
 import org.apache.airflow.sdk.execution.parseDags
 import org.apache.airflow.sdk.execution.runCallbacks
-import org.apache.airflow.sdk.execution.runTask
+import org.apache.airflow.sdk.execution.sendTaskStarted
 import java.io.File
 import java.time.Duration
 import kotlin.text.substringAfterLast
@@ -284,16 +287,26 @@ class CoordinatorServer internal constructor(
     startup: StartupDetails,
     coordinator: CoordinatorComm,
   ) {
+    val client = Client(startup, CoordinatorClient(coordinator))
     // Keep the signal trap open until the result is sent, so a first signal cannot stop the JVM before then.
-    Cancellation().use { cancellation ->
-      val result = runTask(bundle, startup, coordinator, cancellation)
-      cancellation.finish()
-      // A leftover interrupt on this thread makes runBlocking in serve throw before the result is acknowledged.
-      if (Thread.interrupted()) {
-        logger.info("Cleared the interrupt flag that the task left on its thread, so the SDK can report the result")
+    val result =
+      Cancellation().use { cancellation ->
+        // The first message of the run, so the supervisor can fire the listener hooks while the task goes on.
+        sendTaskStarted(bundle, startup, coordinator) { dag, task ->
+          RunAssets.of(startup, DeclaredAssets(task.inlets, task.outlets, dag.dagConfig["schedule"]), client.impl)
+        }
+        val result = TaskRunner.runTask(bundle, startup, client, cancellation)
+        cancellation.finish()
+        // A leftover interrupt on this thread makes runBlocking in serve throw before the result is acknowledged.
+        if (Thread.interrupted()) {
+          logger.info("Cleared the interrupt flag that the task left on its thread, so the SDK can report the result")
+        }
+        coordinator.communicate<Unit>(result)
+        result
       }
-      coordinator.communicate<Unit>(result)
-    }
+    // The state is sent and acknowledged and the signal trap is gone, so the JVM's own handling of SIGTERM ends this
+    // when the supervisor's window for it, [core] task_success_overtime, is over.
+    TaskRunner.runResultCallbacks(bundle, startup, client, result)
   }
 
   private suspend fun parseDagsAndReport(

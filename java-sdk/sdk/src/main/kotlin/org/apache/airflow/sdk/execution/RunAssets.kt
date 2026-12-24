@@ -253,6 +253,9 @@ internal class RunAssets(
   /** Whether the task has any inlet or outlet, which is when it has anything to validate. */
   val declares: Boolean get() = inlets.isNotEmpty() || outlets.isNotEmpty()
 
+  /** The inlets as `TaskStarted` lists them. */
+  fun taskInlets(): List<AssetProfile> = inlets.map { it.toWire() }
+
   /** The outlets as the run's final message lists them. */
   fun taskOutlets(): List<AssetProfile> = outlets.map { it.toWire() }
 

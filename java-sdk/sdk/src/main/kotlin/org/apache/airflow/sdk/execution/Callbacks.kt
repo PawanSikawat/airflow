@@ -74,8 +74,39 @@ internal fun runCallbacks(
   impl: Client,
 ) = CallbackRunner.run(bundle, request, impl)
 
+/**
+ * Runs [functions], the callbacks of [type] of a task's own run, one after another with [context] and [client]. A
+ * function that throws is logged with its name and the stack, and the next one runs: nothing here fails the task, as
+ * Python's `_run_task_state_change_callbacks` logs `Failed to run task callback` and goes on. No lock of the SDK is
+ * held while a function runs.
+ */
+internal fun runTaskFunctions(
+  functions: List<Callback>,
+  type: CallbackType,
+  context: CallbackContext,
+  client: SdkClient,
+) {
+  for (function in functions) {
+    try {
+      function.call(context, client)
+      // A function that returned may leave the thread interrupted, which would fail the steps of the task that follow.
+      if (Thread.interrupted()) {
+        CallbackRunner.logger.info(
+          "Cleared the interrupt flag that a task callback left on its thread",
+          mapOf("callback" to type.key, "name" to callbackName(function)),
+        )
+      }
+    } catch (e: Throwable) {
+      CallbackRunner.logger.error(
+        "Failed to run task callback",
+        mapOf("callback" to type.key, "name" to callbackName(function), "error" to e, "trace" to e.stackTraceToString()),
+      )
+    }
+  }
+}
+
 internal object CallbackRunner {
-  private val logger = Logger(CallbackRunner::class)
+  val logger = Logger(CallbackRunner::class)
 
   fun run(
     bundle: Bundle,
