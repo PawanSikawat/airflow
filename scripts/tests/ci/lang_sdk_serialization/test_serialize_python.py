@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 from ci.lang_sdk_serialization.compare import TEST_DAGS, compare, get_task_defaults
-from ci.lang_sdk_serialization.serialize_python import build_dag, load_cases, receive
+from ci.lang_sdk_serialization.serialize_python import build_dag, build_deadline_alert, load_cases, receive
 
 from airflow.exceptions import SerializationError
 from airflow.serialization.serialized_objects import DagSerialization
@@ -175,6 +175,39 @@ def test_receive_names_the_dag_that_airflow_cannot_load(tmp_path, capsys):
         serialize_python_and_receive(tmp_path, "conformance_assets", write_like_an_sdk)
 
     assert "Airflow cannot load Dag 'conformance_assets' as the SDK wrote it" in capsys.readouterr().err
+
+
+def test_the_callbacks_dag_serializes_its_flags_and_each_kind_of_alert():
+    dag = serialize("conformance_callbacks")
+    tasks = get_tasks(dag)
+
+    assert dag["has_on_success_callback"] is True
+    assert dag["has_on_failure_callback"] is True
+    assert [task for task, body in tasks.items() if body.get("has_on_skipped_callback")] == ["all_types"]
+    assert tasks["none"].get("has_on_failure_callback") in (None, False)
+    alerts = dag["deadline"]
+    assert [alert.get("name") for alert in alerts] == ["sla", None, None, "slow", None]
+    assert [alert["reference"]["reference_type"] for alert in alerts] == [
+        "DagRunQueuedAtDeadline",
+        "DagRunLogicalDateDeadline",
+        "FixedDatetimeDeadline",
+        "AverageRuntimeDeadline",
+        "AverageRuntimeDeadline",
+    ]
+    assert [alert["interval"]["__data__"] for alert in alerts] == [3600.0, 7200.0, 0.0, 600.0, 60.0]
+
+
+def test_the_deadline_shapes_dag_serializes_a_fractional_and_a_zero_interval():
+    alerts = serialize("conformance_callbacks_deadline_shapes")["deadline"]
+
+    assert [alert["interval"]["__data__"] for alert in alerts] == [1.5, 0.0]
+
+
+def test_a_deadline_reference_of_a_kind_the_builder_does_not_know_fails():
+    with pytest.raises(ValueError, match="nope"):
+        build_deadline_alert(
+            {"reference": {"kind": "nope"}, "interval": 1, "callback": {"path": "os.path.join"}}
+        )
 
 
 def test_timetables_serialize_as_the_class_their_schedule_names():
