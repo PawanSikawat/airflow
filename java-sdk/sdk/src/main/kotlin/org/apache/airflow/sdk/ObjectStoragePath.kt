@@ -21,10 +21,14 @@ package org.apache.airflow.sdk
 
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import com.fasterxml.jackson.databind.annotation.JsonSerialize
+import org.apache.airflow.sdk.internal.FileSystem
 import org.apache.airflow.sdk.internal.ObjectStoragePathDeserializer
 import org.apache.airflow.sdk.internal.ObjectStoragePathSerializer
+import org.apache.airflow.sdk.internal.RegisteredBackend
+import org.apache.airflow.sdk.internal.StorageRegistry
 import org.apache.airflow.sdk.internal.copyJson
 import org.apache.airflow.sdk.internal.hasLoneSurrogate
+import java.io.IOException
 
 /**
  * A path in an object store, such as `s3://aws_default@bucket/key`, or a file on the machine the task runs on.
@@ -228,6 +232,13 @@ class ObjectStoragePath private constructor(
       "__version__" to ENVELOPE_VERSION,
       "__data__" to linkedMapOf("path" to toString(), "conn_id" to connId, "kwargs" to options),
     )
+
+  /** The backend that serves this path, which is the `file` backend for a path written with no scheme. */
+  internal fun registration(): RegisteredBackend = StorageRegistry.default.lookup(protocol.ifEmpty { "file" })
+
+  /** The file system that serves this path, for its connection and its storage options. */
+  @Throws(IOException::class)
+  internal fun fileSystem(client: Client): FileSystem = registration().backend.fileSystem(client, connId.orEmpty(), options)
 
   private fun withKey(key: String) = ObjectStoragePath(protocol, connId, container, key, options)
 
