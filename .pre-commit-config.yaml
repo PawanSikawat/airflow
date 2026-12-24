@@ -449,11 +449,13 @@ repos:
           ^ts-sdk/schema/.*\.json$|
           ^scripts/ci/prek/sync_ts_sdk_schemas\.py$
       - id: sync-java-sdk-dag-schema
-        name: Sync Java SDK Dag serialization schema with airflow-core
+        name: Sync Java SDK Dag serialization schema and timetable parameters with airflow-core
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
-        description: "Copy airflow-core's serialization schema when Java SDK's vendored dag-schema.json drifts"
-        entry: ./java-sdk/gradlew -p ./java-sdk :sdk:syncDagSchema -PfailOnDagSchemaDrift
+        description: "Copy airflow-core's schema and timetable params when Java SDK's vendored copies drift"
+        entry: >-
+          ./java-sdk/gradlew -p ./java-sdk :sdk:syncDagSchema :sdk:syncTimetableParams
+          --continue -PfailOnDagSchemaDrift
         language: system
         pass_filenames: false
         # Runs on every commit: a stale vendored copy is exactly the drift that broke a
@@ -465,8 +467,8 @@ repos:
         # had to, so `git add` the refreshed copy and recommit.
         files: >
           (?x)
-          ^airflow-core/src/airflow/serialization/schema\.json$|
-          ^java-sdk/sdk/schema/dag-schema\.json$
+          ^airflow-core/src/airflow/serialization/(schema|lang_sdk_timetable_params)\.json$|
+          ^java-sdk/sdk/schema/(dag-schema|timetable-params)\.json$
       - id: sync-go-sdk-schemas
         name: Sync Go SDK vendored schemas with the distributions that own them
         env:

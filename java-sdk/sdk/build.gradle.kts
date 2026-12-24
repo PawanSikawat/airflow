@@ -227,7 +227,8 @@ abstract class SyncSupervisorSchemaTask : DefaultTask() {
     }
 }
 
-// Keep the vendored Dag serialization schema in sync with the monorepo copy.
+// Keep a vendored copy of an airflow-core JSON file in sync with the monorepo copy: the Dag
+// serialization schema and the built-in timetable parameter snapshot.
 // The vendored file makes standalone (source-release) builds work; in-repo
 // builds refresh it from airflow-core, and a prek hook guards against drift.
 abstract class SyncDagSchemaTask : DefaultTask() {
@@ -248,19 +249,19 @@ abstract class SyncDagSchemaTask : DefaultTask() {
     fun sync() {
         val src = sourceFile.get().asFile
         if (!src.exists()) {
-            logger.lifecycle("Monorepo serialization schema not present; keeping vendored dag-schema.json.")
+            logger.lifecycle("Monorepo copy of ${targetFile.get().asFile.name} not present; keeping the vendored one.")
             return
         }
         val dst = targetFile.get().asFile
         if (dst.exists() && dst.readText() == src.readText()) {
-            logger.lifecycle("Vendored dag-schema.json is up-to-date.")
+            logger.lifecycle("Vendored ${dst.name} is up-to-date.")
             return
         }
-        logger.lifecycle("Refreshing vendored dag-schema.json from ${src.path}")
+        logger.lifecycle("Refreshing vendored ${dst.name} from ${src.path}")
         src.copyTo(dst, overwrite = true)
         if (failOnDagSchemaDrift.getOrElse(false)) {
             throw GradleException(
-                "Vendored dag-schema.json was out of date and has been refreshed from ${src.path}. " +
+                "Vendored ${dst.name} was out of date and has been refreshed from ${src.path}. " +
                     "Review the diff and commit it.",
             )
         }
@@ -1194,6 +1195,15 @@ val syncDagSchema by tasks.registering(SyncDagSchemaTask::class) {
     sourceFile = layout.projectDirectory.file("../../airflow-core/src/airflow/serialization/schema.json")
     targetFile = dagSchemaInput
     // -PfailOnDagSchemaDrift carries no value, so presence (not content) is the signal.
+    failOnDagSchemaDrift = providers.gradleProperty("failOnDagSchemaDrift").map { true }.orElse(false)
+}
+
+// The snapshot of built-in timetable and partition mapper parameters that every builder is tested against.
+val syncTimetableParams by tasks.registering(SyncDagSchemaTask::class) {
+    description = "Refresh the vendored timetable parameter snapshot from the monorepo copy when present."
+    sourceFile =
+        layout.projectDirectory.file("../../airflow-core/src/airflow/serialization/lang_sdk_timetable_params.json")
+    targetFile = layout.projectDirectory.file("schema/timetable-params.json")
     failOnDagSchemaDrift = providers.gradleProperty("failOnDagSchemaDrift").map { true }.orElse(false)
 }
 
