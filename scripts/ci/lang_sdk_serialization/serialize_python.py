@@ -67,6 +67,8 @@ from airflow.sdk.bases.sensor import BaseSensorOperator
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.parse import ResolveParseRequests, resolve
 from airflow.sdk.definitions._internal.loop import LoopTaskGroup, add_loop_gate
+from airflow.sdk.definitions.callback import SyncCallback
+from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
 from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy
 from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 
@@ -128,6 +130,47 @@ def build_params(spec: dict[str, Any]) -> dict[str, Any]:
         for entry in spec["params"]
     }
     return {**spec, "params": params}
+
+
+def noop_callback(context) -> None:
+    """Stand in for the callback function of a type that a case sets to ``true``."""
+
+
+def build_deadline_alert(entry: dict[str, Any]) -> DeadlineAlert:
+    """Build an alert of a case's ``deadline``, whose callback runs ``path`` in Python."""
+    reference = dict(entry["reference"])
+    match reference.pop("kind"):
+        case "dag_run_logical_date":
+            built = DeadlineReference.DAGRUN_LOGICAL_DATE
+        case "dag_run_queued_at":
+            built = DeadlineReference.DAGRUN_QUEUED_AT
+        case "fixed_datetime":
+            built = DeadlineReference.FIXED_DATETIME(reference["at"])
+        case "average_runtime":
+            built = DeadlineReference.AVERAGE_RUNTIME(
+                max_runs=reference.get("max_runs", 0), min_runs=reference.get("min_runs")
+            )
+        case kind:
+            raise ValueError(f"Unknown deadline reference kind {kind!r}")
+    callback = SyncCallback(entry["callback"]["path"], entry["callback"].get("kwargs", {}))
+    return DeadlineAlert(
+        reference=built, interval=entry["interval"], callback=callback, name=entry.get("name")
+    )
+
+
+def build_callbacks(spec: dict[str, Any]) -> dict[str, Any]:
+    """
+    Return *spec* with each callback key set to ``true`` as a function, and ``deadline`` as its alerts.
+
+    Only the ``has_on_*`` flags and the alerts are compared, so a function of no behaviour stands for each callback.
+    """
+    built = dict(spec)
+    for key, value in spec.items():
+        if key.startswith("on_") and key.endswith("_callback") and value is True:
+            built[key] = noop_callback
+    if "deadline" in spec:
+        built["deadline"] = [build_deadline_alert(entry) for entry in spec["deadline"]]
+    return built
 
 
 def import_class(path: str) -> Any:
@@ -213,7 +256,7 @@ def resolve_assets(spec: dict[str, Any], assets: dict[str, BaseAsset]) -> dict[s
 def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseOperator:
     """Build one task of a case with the operator that stands for it."""
     task_id = task["task_id"]
-    spec = build_params(task.get("spec", {}))
+    spec = build_callbacks(build_params(task.get("spec", {})))
     is_setup = task.get("is_setup", False)
     is_teardown = task.get("is_teardown", False)
     if is_setup and is_teardown:
@@ -243,7 +286,7 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
 
 
 def build_dag(case: dict[str, Any]) -> DAG:
-    spec = build_params(case.get("spec", {}))
+    spec = build_callbacks(build_params(case.get("spec", {})))
     if case.get("retry_policy"):
         spec["default_args"] = {
             **spec.get("default_args", {}),

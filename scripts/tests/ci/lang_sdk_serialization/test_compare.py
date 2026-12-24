@@ -92,6 +92,13 @@ def test_accepts_the_differences_an_sdk_is_allowed():
     assert compare(PYTHON, SDK, DEFAULTS) == []
 
 
+def test_accepts_where_the_callbacks_of_a_dag_run_which_python_has_no_field_for():
+    sdk = copy.deepcopy(SDK)
+    sdk["d"]["dag"].update(callback_queue="java", callback_executor="local")
+
+    assert compare(PYTHON, sdk, DEFAULTS) == []
+
+
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
@@ -419,7 +426,7 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert mock_run.call_count == 1
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
-        "['asset_watchers', 'assets', 'branch', 'derived_gate_names', 'edge_labels', 'group_options', "
+        "['asset_watchers', 'assets', 'branch', 'callbacks', 'derived_gate_names', 'edge_labels', 'group_options', "
         "'literal_inputs', 'loops', 'map_index_template', 'params', 'retry_policy', 'sensors', 'setup_teardown', "
         "'switch', 'timetables', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
@@ -508,6 +515,15 @@ KEY_FEATURES = {
     "sensor": {"sensors"},
 }
 
+CALLBACK_SPEC_KEYS = {
+    "on_execute_callback",
+    "on_success_callback",
+    "on_failure_callback",
+    "on_retry_callback",
+    "on_skipped_callback",
+    "deadline",
+}
+
 
 def test_test_dags_require_the_feature_of_each_key_they_use():
     for case in load_test_dags():
@@ -530,6 +546,8 @@ def test_test_dags_require_the_feature_of_each_key_they_use():
             assert "map_index_template" in required, case["dag_id"]
         if "retry_policy" in case:
             assert "retry_policy" in required, case["dag_id"]
+        if any(CALLBACK_SPEC_KEYS & set(spec) for spec in specs):
+            assert "callbacks" in required, case["dag_id"]
 
         if case.get("assets"):
             assert "assets" in required, case["dag_id"]
@@ -545,6 +563,23 @@ def test_test_dags_without_the_retry_policy_feature_leave_out_every_dag_that_set
         assert "retry_policy" not in cases[dag_id], dag_id
         assert not any("retry_policy" in task for task in cases[dag_id]["tasks"]), dag_id
     assert len(dag_ids) < len(cases)
+
+
+def test_test_dags_without_the_callbacks_feature_leave_out_every_dag_that_has_a_callback():
+    cases = {case["dag_id"]: case for case in load_test_dags()}
+    _, dag_ids = filter_cases(TEST_DAGS.read_text(), FEATURES - {"callbacks"})
+
+    for dag_id in dag_ids:
+        specs = [cases[dag_id].get("spec", {}), *(task.get("spec", {}) for task in cases[dag_id]["tasks"])]
+        assert not any(CALLBACK_SPEC_KEYS & set(spec) for spec in specs), dag_id
+    assert len(dag_ids) < len(cases)
+    callback_dags = {
+        "conformance_callbacks",
+        "conformance_callbacks_deadline_shapes",
+        "conformance_callbacks_single_types",
+    }
+    assert callback_dags <= set(cases)
+    assert not callback_dags & set(dag_ids)
 
 
 def test_test_dags_without_the_sensors_feature_leave_out_every_dag_that_has_a_sensor():

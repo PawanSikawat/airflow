@@ -85,6 +85,7 @@ FEATURES = frozenset(
         "assets",
         "asset_watchers",
         "timetables",
+        "callbacks",
     }
 )
 
@@ -94,6 +95,9 @@ DAG_KEYS_NOT_COMPARED = frozenset(
         "fileloc",
         "relative_fileloc",
         "_processor_dags_folder",
+        # Where a language SDK's callback functions run. The Python `DAG` class has no such field (ADR-0022).
+        "callback_queue",
+        "callback_executor",
     }
 )
 
