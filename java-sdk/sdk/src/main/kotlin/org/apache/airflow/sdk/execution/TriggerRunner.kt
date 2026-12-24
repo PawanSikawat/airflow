@@ -181,6 +181,20 @@ internal object TriggerRunner {
       it.nextKwargs = emptyMap<String, Any?>()
     }
 
+  /**
+   * The message of the failure of a task that resumes with a `next_method` it cannot run, and the log of the traceback of a
+   * failed trigger. `__fail__` stands for a trigger that failed or timed out, and its message is the error the trigger gave,
+   * or `Unknown`. Any other `next_method` names a method the task does not have.
+   */
+  internal fun resumeFailure(
+    nextMethod: String,
+    kwargs: Map<*, *>,
+  ): String {
+    if (nextMethod != TRIGGER_FAIL) return "Task cannot resume with next_method \"$nextMethod\""
+    (kwargs["traceback"] as? List<*>)?.let { logger.error("Trigger failed:\n${it.joinToString("\n")}") }
+    return (kwargs["error"] ?: "Unknown").toString()
+  }
+
   /** `BaseOperator.resume_execution` for this task: `__fail__` or `execute_complete`. */
   private fun resume(
     trigger: TriggerDagRun,
@@ -188,13 +202,7 @@ internal object TriggerRunner {
     nextMethod: String,
   ): Any {
     val kwargs = request.tiContext?.nextKwargs as? Map<*, *> ?: emptyMap<Any?, Any?>()
-    if (nextMethod == TRIGGER_FAIL) {
-      (kwargs["traceback"] as? List<*>)?.let { logger.error("Trigger failed:\n${it.joinToString("\n")}") }
-      return failed(request, (kwargs["error"] ?: "Unknown").toString())
-    }
-    if (nextMethod != EXECUTE_COMPLETE) {
-      return failed(request, "Task cannot resume with next_method \"$nextMethod\"")
-    }
+    if (nextMethod != EXECUTE_COMPLETE) return failed(request, resumeFailure(nextMethod, kwargs))
     val event =
       decodeEvent(kwargs["event"])
         ?: return failed(request, "Task resumed with an event it cannot read: ${kwargs["event"]}")

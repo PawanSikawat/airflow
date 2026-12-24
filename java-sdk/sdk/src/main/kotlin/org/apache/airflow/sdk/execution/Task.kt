@@ -246,6 +246,19 @@ internal object TaskRunner {
         TaskResult.failure(request.tiContext.shouldRetry)
       }
     }
+    // Only a TriggerDagRun task defers, so no other task has a deferral to resume from. A next_method on one means Airflow
+    // resumed a task instance that deferred under code that has changed, such as a bundle replaced while the task was
+    // deferred. The task fails before any of its code runs, as ADR-0029 decides: this comes before the class is
+    // constructed, which also comes before the arguments of a mapped instance are resolved. Airflow clears the next_method
+    // for a retry, so a retry runs the task from the start.
+    (request.tiContext?.nextMethod as? String)?.takeIf { it.isNotEmpty() }?.let { nextMethod ->
+      val kwargs = request.tiContext?.nextKwargs as? Map<*, *> ?: emptyMap<Any?, Any?>()
+      logger.error(
+        "Task cannot resume a deferral",
+        mapOf("task_id" to request.ti.taskId, "next_method" to nextMethod, "error" to TriggerRunner.resumeFailure(nextMethod, kwargs)),
+      )
+      return TaskResult.failure(request.tiContext?.shouldRetry == true)
+    }
     step(request, Steps.RESOLVE)
     val operatorSpec = taskDef.operatorTask?.spec
     val definition: Class<*> = operatorSpec?.operatorClass ?: taskDef.sensorClass ?: taskDef.definition
