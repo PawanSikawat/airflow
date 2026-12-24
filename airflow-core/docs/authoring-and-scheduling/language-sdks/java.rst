@@ -1198,6 +1198,11 @@ instead skips the task, as in Python: it is not retried and pushes no XCom. Only
 wraps it as the cause of another exception fails the task, as Python's ``except AirflowSkipException`` does not match
 it either. A loop's ``@Airflow.Until`` method that throws it ends the gate skipped.
 
+A task that Airflow resumes with a ``next_method`` fails before it runs; only a deferrable ``TriggerDagRun`` resumes.
+Only a ``TriggerDagRun`` task defers, so any other task that starts with a ``next_method`` was deferred under code that
+has since changed, such as a bundle that was redeployed while the task waited. The failure retries when the task has
+retries left, and the retry runs the task from the start.
+
 .. note::
 
     ``doXcomPush`` is honoured by the runner, so a class that the annotation processor generated before this
@@ -1459,6 +1464,133 @@ checkpoint. See :doc:`/core-concepts/task-state-store` for the full concept.
 * ``[workers] state_store_backend`` is not used from Java tasks, so values are always stored in the metadata
   database. A key a Python task's custom backend offloaded reads back as that backend's reference marker. A
   value the backend kept in the database reads back as-is.
+
+.. _java-sdk/resumable-jobs:
+
+Resumable jobs
+--------------
+
+A task that starts a job in an external system and waits for it loses the job when its worker dies, and the retry
+starts a second one. ``ResumableJobs.execute`` runs the job so that a retry finds it again. It is the Java form of
+Python's ``ResumableJobMixin``, and a task that runs it shows the same durable execution banner on its logs page.
+See :ref:`concepts-resumable-tasks` for the concept.
+
+The job implements ``ResumableJob<I, R>``, where ``I`` is the type of the job's ID and ``R`` the type of its result.
+It has no ``Context`` or ``Client`` argument, so a job that needs them holds the ones it was built with:
+
+.. code-block:: java
+
+    public class SparkTask {
+      static class SparkJob implements ResumableJob<String, String> {
+        private final Context context;
+        private final Client client;
+
+        SparkJob(Context context, Client client) {
+          this.context = context;
+          this.client = client;
+        }
+
+        public String submitJob() throws Exception { return startApp(client); }
+        public String getJobStatus(String id) throws Exception { return appState(id); }
+        public boolean isJobActive(String status) { return status.equals("SUBMITTED") || status.equals("RUNNING"); }
+        public boolean isJobSucceeded(String status) { return status.equals("FINISHED"); }
+        public void pollUntilComplete(String id) throws Exception { waitForApp(context, id); }
+        public String getJobResult(String id) throws Exception { return appOutput(id); }
+      }
+
+      @Airflow.Task
+      public String runSpark(Context context, Client client) throws Exception {
+        return ResumableJobs.execute(
+            context,
+            client,
+            new SparkJob(context, client),
+            String.class,
+            ResumableOptions.builder().externalIdKey("spark_app_id").build());
+      }
+    }
+
+On the first try ``execute`` submits the job, stores its ID in the task state store, waits for the job and returns its
+``getJobResult``, which a task method returns as its XCom. On a retry it reads the stored ID and asks for the status of
+the job, and the status decides:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - The stored job is
+     - The retry
+   * - Active (``isJobActive``)
+     - Waits for it with ``pollUntilComplete``, then returns its ``getJobResult``.
+   * - Succeeded (``isJobSucceeded``)
+     - Returns its ``getJobResult`` without waiting.
+   * - Neither
+     - Asks ``resumeFailedJob`` to resume it, and submits a new job when that returns ``null``, which the default does.
+
+A job overrides ``resumeFailedJob(id, status)`` to return the ID to wait for, which is the stored ID when the engine
+resumed the job under it, or ``null`` to submit a new job. The options, which ``ResumableOptions.builder()`` sets, are:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Option
+     - Effect
+   * - ``externalIdKey(key)``
+     - The task state key of the ID. The default is ``remote_job_id``.
+   * - ``durable(false)``
+     - Stores no ID, so every try submits a new job.
+   * - ``resumeOnRetry(false)``
+     - Submits a new job for a failed one, without asking ``resumeFailedJob``.
+   * - ``resumeStatusChecks(n)``
+     - How many times the status is read after ``resumeFailedJob`` threw, to see whether the resume went through. The
+       default is 3.
+   * - ``resumeStatusCheckInterval(d)``
+     - The time between those reads. The default is 10 seconds.
+
+.. note::
+
+    The ID is any value that is stored as an XCom value is, and not ``null``. A retry decodes it into the class that
+    ``execute`` is given, so a ``String`` or a bean comes back as the same type; for an ID of a primitive type pass its
+    box, such as ``Integer.class``. A job that returns ``null`` from ``submitJob``, or an ID that encodes to
+    ``null``, makes the try fail with an ``IllegalStateException`` after the job started. Nothing is stored, so a retry
+    submits another job. A ``resumeFailedJob`` that returns an ID that encodes to ``null`` fails the try in the same
+    way, with its own message. With ``durable(false)`` the helper checks no ID.
+
+.. note::
+
+    A worker that dies after the external system accepted the job and before the ID was stored leaves a job that
+    no retry finds, and the retry submits a second one. Python's mixin has the same gap, since no atomic submit and
+    store exists across an external system. A job that resumes under a new ID has the same gap: when the worker
+    dies after the engine started the new job and before the new ID is stored, the retry finds the old, failed ID
+    and asks again. An engine that resumes under a new ID must handle a lost reply itself, and a resume under
+    the same ID is the safe form.
+
+.. note::
+
+    The ID and the durable execution record are stored without a retention, so they expire after
+    ``[state_store] default_retention_days``, 30 days by default. A retry delay or a job that outlasts it submits
+    the job again. Clearing a task discards both, unless it is cleared with ``keep_task_state``, and
+    ``[state_store] clear_on_success`` discards them when the task succeeds.
+
+.. note::
+
+    ``getJobResult`` may be called without ``pollUntilComplete`` in the same process, because a retry that finds the
+    job succeeded calls it alone. ``execute`` never cancels the external job when the task is stopped. A task that can
+    see stop requests, which is a ``StoppableTask`` or an operator with an ``onKill``, and was told to stop before
+    ``execute`` began, starts no job, and ``execute`` throws a ``CancellationException``. Any other task, such as an
+    ``@Airflow.Task`` method or a handler, cannot see a stop request, so ``execute`` never takes it for stopped.
+    ``pollUntilComplete`` has no ``Context`` argument, so a job that wants it to stop waiting when Airflow asks the
+    task to stop reads ``Context.isCancelled`` or ``Context.awaitCancellation`` from the context it holds, which only
+    a task that can see a stop request can do. The wait between the status reads of ``resumeStatusChecks`` is not cut
+    short by a stop, as Python's is not.
+
+.. note::
+
+    The record has one entry for each try of one task instance, so two jobs in one task need two keys, and the
+    second job's entry replaces the first's for the same try. A task that is not durable has no record. The record
+    names the previous job when a try replaces or resumes one under another ID, including an ID of ``0`` or an
+    empty string, which Python's mixin leaves out. A failed write of the record is logged and does not fail
+    the task, and a record that cannot be read is not rewritten.
 
 .. _java-sdk/logging:
 
@@ -1879,3 +2011,6 @@ Limitations
   operator.
 * **A sensor is a plain task.** It cannot be mapped, a setup, a teardown, a condition or a switch.
 * **One JVM per task instance.** Tasks cannot share in-process state; use XComs or an external store.
+* **Resumable jobs have no metrics or traces, and a task written in Java cannot defer.** ``ResumableJobs.execute``
+  does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for a job inside the task,
+  never by deferring.

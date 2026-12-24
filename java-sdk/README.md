@@ -125,6 +125,7 @@ The [Java SDK guide][guide] covers:
 | Task inputs, options, order-only dependencies, task groups, branching, triggering another Dag | [Declaring a Dag in Java][declaring-a-dag-in-java]                                 |
 | `@Airflow.TaskHandler` for the `@task.stub` tasks of a Python Dag, and how arguments bind     | [Implementing stub tasks of a Python Dag][implementing-stub-tasks-of-a-python-dag] |
 | `Client`, `Context`, and what a task returns                                                  | [Writing tasks][writing-tasks]                                                     |
+| `ResumableJobs.execute`, which makes a retry find its external job again                      | [Resumable jobs][resumable-jobs]                                                   |
 | Building a bundle with Gradle or Maven                                                        | [Building a bundle][building-a-bundle]                                             |
 | Where to deploy a bundle, and the `JavaCoordinator` options                                   | [Deploying][deploying]                                                             |
 | What a Dag declared in Java cannot do yet                                                     | [Limitations][limitations]                                                         |
@@ -135,6 +136,7 @@ See [`example/`](example/) for a working project.
 [declaring-a-dag-in-java]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#declaring-a-dag-in-java
 [implementing-stub-tasks-of-a-python-dag]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#implementing-stub-tasks-of-a-python-dag
 [writing-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#writing-tasks
+[resumable-jobs]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#resumable-jobs
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#deploying
 [limitations]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#limitations
