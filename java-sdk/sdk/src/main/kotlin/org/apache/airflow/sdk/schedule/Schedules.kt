@@ -331,6 +331,7 @@ object Schedules {
       kwargs,
       "Schedules.partitionedAsset(${labelOfCondition(condition)})",
       takesAssets = true,
+      assets = condition,
     )
   }
 
@@ -342,7 +343,13 @@ object Schedules {
     checkBatching(method, batchAssetEvents, batchingReason(condition))
     val kwargs = linkedMapOf<String, Any?>("assets" to formOf(condition))
     batchAssetEvents?.let { kwargs["batch_asset_events"] = it }
-    return build(SIMPLE + "AssetTriggeredTimetable", kwargs, "$method(${labelOfCondition(condition)})", takesAssets = true)
+    return build(
+      SIMPLE + "AssetTriggeredTimetable",
+      kwargs,
+      "$method(${labelOfCondition(condition)})",
+      takesAssets = true,
+      assets = condition,
+    )
   }
 
   private fun assetAndTime(
@@ -367,6 +374,7 @@ object Schedules {
       canBeScheduled = inner.canBeScheduled,
       activeRunsLimit = inner.activeRunsLimit,
       takesAssets = true,
+      assets = condition,
     )
   }
 
@@ -399,6 +407,7 @@ object Schedules {
     canBeScheduled: Boolean = true,
     activeRunsLimit: Int? = null,
     takesAssets: Boolean = false,
+    assets: AssetExpression? = null,
   ): Timetable =
     TimetableImpl(
       linkedMapOf("__type" to path, "__kwargs" to sortedByCodePoint(kwargs)),
@@ -406,6 +415,7 @@ object Schedules {
       canBeScheduled,
       activeRunsLimit,
       takesAssets,
+      assets = assets,
     )
 
   internal fun checkCron(

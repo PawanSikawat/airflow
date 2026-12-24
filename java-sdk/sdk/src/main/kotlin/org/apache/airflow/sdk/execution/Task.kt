@@ -198,6 +198,7 @@ internal object Steps {
   const val RESOLVE = "resolve"
   const val CONSTRUCT = "construct"
   const val RENDER = "render"
+  const val ASSETS = "assets"
   const val PRE_EXECUTE = "preExecute"
   const val EXECUTE = "execute"
   const val DECIDE = "decide"
@@ -231,13 +232,14 @@ internal object TaskRunner {
         ?: return TaskResult.of(TaskState.State.REMOVED)
     taskDef.trigger?.let { trigger ->
       return try {
+        prepareAssets(RunAssets.of(request, declaredAssets(bundle, request, taskDef), client.impl), request)
         TriggerRunner.run(trigger, request, client)
       } catch (e: Throwable) {
         logger.error(
           "Error triggering Dag run",
           mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()),
         )
-        TaskResult.failure(request.tiContext.shouldRetry)
+        TaskResult.failure(request.tiContext.shouldRetry && e !is NonRetryableException)
       }
     }
     // Only a TriggerDagRun task defers, so no other task has a deferral to resume from. A next_method on one means Airflow
@@ -282,7 +284,7 @@ internal object TaskRunner {
         return TaskResult.failure(request.tiContext.shouldRetry)
       }
     return try {
-      lifecycle(request, taskDef, instance, operatorSpec, client, cancellation, env)
+      lifecycle(request, taskDef, declaredAssets(bundle, request, taskDef), instance, operatorSpec, client, cancellation, env)
     } catch (e: Throwable) {
       outcomeOf(request, e)
     }
@@ -292,6 +294,7 @@ internal object TaskRunner {
   private fun lifecycle(
     request: StartupDetails,
     taskDef: TaskDef,
+    declared: DeclaredAssets?,
     instance: Any,
     operatorSpec: OperatorSpec?,
     client: Client,
@@ -318,6 +321,7 @@ internal object TaskRunner {
     context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
     operator.construct(request, taskDef, context, client)
     renderTemplateFields(request, operator, client)
+    prepareAssets(RunAssets.of(request, declared, client.impl), request)
     if (operator.hasPreExecute) {
       step(request, Steps.PRE_EXECUTE)
       operator.preExecute(context, client)
@@ -348,6 +352,30 @@ internal object TaskRunner {
       client.setXCom(value = result)
     }
     return TaskResult.success()
+  }
+
+  /**
+   * What the task declares as its inlets and outlets and what its Dag schedules on, for a run whose context lacks
+   * them. A task handler of a Python Dag declares none: Python's `@task.stub` does.
+   */
+  private fun declaredAssets(
+    bundle: Bundle,
+    request: StartupDetails,
+    taskDef: TaskDef,
+  ): DeclaredAssets? = bundle.dags[request.ti.dagId]?.let { DeclaredAssets(taskDef.inlets, taskDef.outlets, it.dagConfig["schedule"]) }
+
+  /**
+   * Looks up the inlet references of the task and has Airflow check that none of its assets is inactive, as Python's
+   * `_prepare` does after it renders the templates. A task with no inlet and no outlet has nothing to check, and the
+   * step is not logged for it.
+   */
+  private fun prepareAssets(
+    assets: RunAssets,
+    request: StartupDetails,
+  ) {
+    if (!assets.declares) return
+    step(request, Steps.ASSETS)
+    assets.prepare()
   }
 
   /**

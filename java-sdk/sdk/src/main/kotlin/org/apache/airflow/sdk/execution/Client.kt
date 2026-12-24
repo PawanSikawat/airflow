@@ -23,6 +23,8 @@ import kotlinx.coroutines.runBlocking
 import org.apache.airflow.sdk.ApiError
 import org.apache.airflow.sdk.execution.comm.ArgBindingsFailed
 import org.apache.airflow.sdk.execution.comm.ArgBindingsResult
+import org.apache.airflow.sdk.execution.comm.AssetProfile
+import org.apache.airflow.sdk.execution.comm.AssetResult
 import org.apache.airflow.sdk.execution.comm.ClearTaskStateStore
 import org.apache.airflow.sdk.execution.comm.ConnectionResult
 import org.apache.airflow.sdk.execution.comm.DagResult
@@ -30,6 +32,8 @@ import org.apache.airflow.sdk.execution.comm.DagRunStateResult
 import org.apache.airflow.sdk.execution.comm.DeleteTaskStateStore
 import org.apache.airflow.sdk.execution.comm.DeleteVariable
 import org.apache.airflow.sdk.execution.comm.ErrorResponse
+import org.apache.airflow.sdk.execution.comm.GetAssetByName
+import org.apache.airflow.sdk.execution.comm.GetAssetByUri
 import org.apache.airflow.sdk.execution.comm.GetConnection
 import org.apache.airflow.sdk.execution.comm.GetDag
 import org.apache.airflow.sdk.execution.comm.GetDagRunState
@@ -41,6 +45,9 @@ import org.apache.airflow.sdk.execution.comm.GetXCom
 import org.apache.airflow.sdk.execution.comm.GetXComCount
 import org.apache.airflow.sdk.execution.comm.GetXComSequenceItem
 import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
+import org.apache.airflow.sdk.execution.comm.InactiveAssetsResult
+import org.apache.airflow.sdk.execution.comm.NormalizeAssetUris
+import org.apache.airflow.sdk.execution.comm.NormalizedAssetUris
 import org.apache.airflow.sdk.execution.comm.OKResponse
 import org.apache.airflow.sdk.execution.comm.PrevSuccessfulDagRunResult
 import org.apache.airflow.sdk.execution.comm.PutVariable
@@ -54,6 +61,7 @@ import org.apache.airflow.sdk.execution.comm.TaskRescheduleStartDate
 import org.apache.airflow.sdk.execution.comm.TaskStateStoreResult
 import org.apache.airflow.sdk.execution.comm.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.UpdateDagRunNote
+import org.apache.airflow.sdk.execution.comm.ValidateInletsAndOutlets
 import org.apache.airflow.sdk.execution.comm.VariableResult
 import org.apache.airflow.sdk.execution.comm.XComCountResponse
 import org.apache.airflow.sdk.execution.comm.XComResult
@@ -277,6 +285,28 @@ interface Client {
     taskId: String,
     key: String,
   ): Any? = throw UnsupportedOperationException("GetXCom with previous_iteration")
+
+  // The calls below serve the assets of a task. Each has a body, as the loop reads above do.
+
+  /** The asset named [name], or `null` when Airflow has no active asset of that name. */
+  fun getAssetByName(name: String): AssetResult? = throw UnsupportedOperationException("GetAssetByName")
+
+  /** The asset with the URI [uri], or `null` when Airflow has no active asset with it. */
+  fun getAssetByUri(uri: String): AssetResult? = throw UnsupportedOperationException("GetAssetByUri")
+
+  /**
+   * The assets among the inlets and outlets of the task instance [tiId] that no Dag declares any more, as the
+   * profiles Airflow keeps; empty when every asset is active.
+   */
+  fun validateInletsAndOutlets(tiId: UUID): List<AssetProfile> = throw UnsupportedOperationException("ValidateInletsAndOutlets")
+
+  /**
+   * Has Airflow normalize [uris] as a Python `Asset` does when it is built, with the handler of the URI's scheme, and
+   * returns each raw URI with its normalized form. Airflow starts a Python process to run the handlers.
+   *
+   * @throws ApiError with Airflow's message when a URI is not valid.
+   */
+  fun normalizeAssetUris(uris: List<String>): Map<String, String> = throw UnsupportedOperationException("NormalizeAssetUris")
 }
 
 /**
@@ -558,6 +588,35 @@ class CoordinatorClient(
 
   override fun clearTaskStateStore(tiId: UUID) {
     runBlocking { exec.communicate<OKResponse>(ClearTaskStateStore().also { it.tiId = tiId }) }
+  }
+
+  override fun getAssetByName(name: String): AssetResult? =
+    runBlocking {
+      exec.communicateOrNullIf<AssetResult>(GetAssetByName().also { it.name = name }, ErrorResponse.ErrorType.ASSET_NOT_FOUND)
+    }
+
+  override fun getAssetByUri(uri: String): AssetResult? =
+    runBlocking {
+      exec.communicateOrNullIf<AssetResult>(GetAssetByUri().also { it.uri = uri }, ErrorResponse.ErrorType.ASSET_NOT_FOUND)
+    }
+
+  override fun validateInletsAndOutlets(tiId: UUID): List<AssetProfile> {
+    val reply = runBlocking { exec.communicate<InactiveAssetsResult>(ValidateInletsAndOutlets().also { it.tiId = tiId }) }
+    // The schema types the list `array or null`, so jsonschema2pojo reads it as an Object that Jackson fills with
+    // maps.
+    return (reply.inactiveAssets as? List<*>).orEmpty().map { item ->
+      val fields = item as? Map<*, *> ?: throw ApiError("Unexpected inactive asset ${item?.javaClass}")
+      AssetProfile().also {
+        it.type = fields["type"] as? String ?: ""
+        it.name = fields["name"]
+        it.uri = fields["uri"]
+      }
+    }
+  }
+
+  override fun normalizeAssetUris(uris: List<String>): Map<String, String> {
+    val reply = runBlocking { exec.communicate<NormalizedAssetUris>(NormalizeAssetUris().also { it.uris = ArrayList(uris) }) }
+    return reply.uris.mapValues { (_, normalized) -> normalized as String }
   }
 
   override fun skipDownstreamTasks(taskIds: List<String>) {

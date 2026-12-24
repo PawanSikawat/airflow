@@ -1,0 +1,140 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.airflow.sdk.execution
+
+import org.apache.airflow.sdk.ApiError
+import org.apache.airflow.sdk.Bundle
+import org.apache.airflow.sdk.Client
+import org.apache.airflow.sdk.Context
+import org.apache.airflow.sdk.DagDef
+import org.apache.airflow.sdk.FakeXComTransport
+import org.apache.airflow.sdk.Task
+import org.apache.airflow.sdk.execution.comm.AssetProfile
+import org.apache.airflow.sdk.execution.comm.AssetResult
+import org.apache.airflow.sdk.execution.comm.StartupDetails
+import java.util.UUID
+
+/** A task that records that it ran, and what it was given. */
+class AssetRecordingTask : Task {
+  override fun execute(
+    context: Context,
+    client: Client,
+  ) {
+    ran += 1
+  }
+
+  companion object {
+    @JvmStatic var ran = 0
+  }
+}
+
+/** One `AssetProfile` as the supervisor sends it, as a map, the way Jackson reads an `Object` field. */
+internal fun wireProfile(
+  type: String,
+  name: String? = null,
+  uri: String? = null,
+): Map<String, Any?> = linkedMapOf("name" to name, "uri" to uri, "type" to type)
+
+/** The `task_assets` of a run context, as the supervisor sends it. */
+internal fun taskAssetsWire(
+  inlets: List<Map<String, Any?>> = emptyList(),
+  outlets: List<Map<String, Any?>> = emptyList(),
+  schedule: List<Map<String, Any?>> = emptyList(),
+): Map<String, Any?> = linkedMapOf("inlets" to inlets, "outlets" to outlets, "schedule_assets" to schedule)
+
+/** The details of a run of [taskId], with the assets [taskAssets] unless it is null, which is a run on an older API server. */
+internal fun assetDetails(
+  taskId: String,
+  taskAssets: Map<String, Any?>?,
+  shouldRetry: Boolean = false,
+  dagId: String = "test_dag",
+): StartupDetails =
+  operatorDetails(taskId, kwargs = null, shouldRetry = shouldRetry).also {
+    it.ti.dagId = dagId
+    it.tiContext.dagRun.dagId = dagId
+    it.tiContext.taskAssets = taskAssets
+  }
+
+internal fun assetOf(
+  name: String,
+  uri: String,
+  extra: Map<String, Any?> = emptyMap(),
+): AssetResult =
+  AssetResult().also {
+    it.name = name
+    it.uri = uri
+    it.group = "asset"
+    it.extra = extra
+  }
+
+internal fun profileOf(
+  type: String,
+  name: String?,
+  uri: String?,
+): AssetProfile =
+  AssetProfile().also {
+    it.type = type
+    it.name = name
+    it.uri = uri
+  }
+
+/**
+ * Plays the supervisor for the asset requests of a run, and records each as `"Name:arguments"` in [calls]. The assets
+ * it knows are those of [byName] and [byUri]; every other lookup finds none.
+ */
+internal class AssetSupervisor(
+  base: org.apache.airflow.sdk.execution.Client = FakeXComTransport(),
+) : org.apache.airflow.sdk.execution.Client by base {
+  val calls = mutableListOf<String>()
+  val byName = mutableMapOf<String, AssetResult>()
+  val byUri = mutableMapOf<String, AssetResult>()
+  var inactive: List<AssetProfile> = emptyList()
+
+  /** What the supervisor makes of a URI: lower case, as the handler of an `s3` URI does. */
+  var normalize: (String) -> String = { it.lowercase() }
+  var failure: ApiError? = null
+
+  /** The XComs and the other things the run pushes are recorded in the transport. */
+  override fun getAssetByName(name: String): AssetResult? {
+    calls += "GetAssetByName:$name"
+    failure?.let { throw it }
+    return byName[name]
+  }
+
+  override fun getAssetByUri(uri: String): AssetResult? {
+    calls += "GetAssetByUri:$uri"
+    failure?.let { throw it }
+    return byUri[uri]
+  }
+
+  override fun validateInletsAndOutlets(tiId: UUID): List<AssetProfile> {
+    calls += "ValidateInletsAndOutlets"
+    failure?.let { throw it }
+    return inactive
+  }
+
+  override fun normalizeAssetUris(uris: List<String>): Map<String, String> {
+    calls += "NormalizeAssetUris:$uris"
+    failure?.let { throw it }
+    return uris.associateWith(normalize)
+  }
+}
+
+internal fun dagBundle(configure: DagDef.() -> Unit): Bundle = Bundle(listOf(DagDef("test_dag").also(configure)))

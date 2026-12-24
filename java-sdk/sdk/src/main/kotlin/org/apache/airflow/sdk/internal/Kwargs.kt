@@ -54,6 +54,7 @@ internal class TriggerImpl(
  * @property canBeScheduled Whether the timetable ever creates a run by itself, as Python's `can_be_scheduled`.
  * @property activeRunsLimit The most runs the timetable lets be active at once, as `active_runs_limit`; null for no limit.
  * @property takesAssets Whether the timetable schedules on assets, which another one cannot be built around.
+ * @property assets The condition an asset timetable schedules on, which the runtime reads the concrete assets of.
  * @property name How an error message names it.
  */
 internal class TimetableImpl(
@@ -63,6 +64,7 @@ internal class TimetableImpl(
   val activeRunsLimit: Int? = null,
   val takesAssets: Boolean = false,
   val isNone: Boolean = false,
+  val assets: AssetExpression? = null,
 ) : Timetable
 
 /** A partition mapper, a window or a wait policy, with what a rollup or a fan-out checks about it. */

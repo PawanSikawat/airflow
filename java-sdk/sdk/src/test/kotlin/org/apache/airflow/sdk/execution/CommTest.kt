@@ -1656,4 +1656,94 @@ class CommsTest {
       Assertions.assertInstanceOf(ApiError::class.java, updateNote("x", response).second)
     }
   }
+
+  @Test
+  @DisplayName("getAssetByName and getAssetByUri send their key and read the asset, and an unknown asset is null")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun assetLookups() {
+    val found =
+      bodyFrame(
+        "AssetResult",
+        "name" to newString("orders"),
+        "uri" to newString("s3://lake/orders"),
+        "group" to newString("asset"),
+        "extra" to newMapBuilder().put(newString("k"), newInteger(1)).build(),
+      )
+
+    val (byName, asset, nameFailure) = transportRoundTrip(found) { it.getAssetByName("orders") }
+    val (byUri, _, uriFailure) = transportRoundTrip(found) { it.getAssetByUri("s3://lake/orders") }
+    val (_, missing, missingFailure) = transportRoundTrip(typedErrorFrame("ASSET_NOT_FOUND", "name", "x")) { it.getAssetByName("x") }
+    val (_, missingByUri, missingByUriFailure) =
+      transportRoundTrip(typedErrorFrame("ASSET_NOT_FOUND", "uri", "x")) { it.getAssetByUri("x") }
+    val (_, _, otherFailure) = transportRoundTrip(typedErrorFrame("GENERIC_ERROR", "message", "boom")) { it.getAssetByUri("u") }
+
+    Assertions.assertNull(nameFailure)
+    Assertions.assertNull(uriFailure)
+    Assertions.assertEquals("GetAssetByName", byName["type"])
+    Assertions.assertEquals("orders", byName["name"])
+    Assertions.assertEquals("GetAssetByUri", byUri["type"])
+    Assertions.assertEquals("s3://lake/orders", byUri["uri"])
+    Assertions.assertEquals(Triple("orders", "s3://lake/orders", "{k=1}"), Triple(asset!!.name, asset.uri, asset.extra.toString()))
+    Assertions.assertNull(missingFailure)
+    Assertions.assertNull(missing)
+    Assertions.assertNull(missingByUriFailure)
+    Assertions.assertNull(missingByUri)
+    Assertions.assertInstanceOf(ApiError::class.java, otherFailure)
+  }
+
+  @Test
+  @DisplayName("validateInletsAndOutlets sends the task instance and reads the inactive assets, or none")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun inactiveAssets() {
+    val tiId = UUID.randomUUID()
+    val inactive =
+      bodyFrame(
+        "InactiveAssetsResult",
+        "inactive_assets" to
+          newArray(
+            newMapBuilder()
+              .put(newString("name"), newString("a"))
+              .put(newString("uri"), newString("b"))
+              .put(newString("type"), newString("Asset"))
+              .build(),
+            newMapBuilder().put(newString("name"), newString("c")).put(newString("type"), newString("AssetNameRef")).build(),
+          ),
+      )
+
+    val (request, profiles, failure) = transportRoundTrip(inactive) { it.validateInletsAndOutlets(tiId) }
+    val (_, none, noneFailure) =
+      transportRoundTrip(bodyFrame("InactiveAssetsResult", "inactive_assets" to newNil())) {
+        it.validateInletsAndOutlets(tiId)
+      }
+
+    Assertions.assertNull(failure)
+    Assertions.assertEquals("ValidateInletsAndOutlets", request["type"])
+    Assertions.assertEquals(tiId.toString(), request["ti_id"])
+    Assertions.assertEquals(
+      listOf(Profile.Concrete("a", "b"), Profile.NameRef("c")),
+      profiles!!.map { Profile.of(it) },
+    )
+    Assertions.assertNull(noneFailure)
+    Assertions.assertEquals(emptyList<Any>(), none)
+  }
+
+  @Test
+  @DisplayName("normalizeAssetUris sends the raw URIs and reads each one's normalized form, and an error is an ApiError")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun normalizedUris() {
+    val reply =
+      bodyFrame(
+        "NormalizedAssetUris",
+        "uris" to newMapBuilder().put(newString("S3://B/K"), newString("s3://b/K")).put(newString("x"), newString("x")).build(),
+      )
+
+    val (request, uris, failure) = transportRoundTrip(reply) { it.normalizeAssetUris(listOf("S3://B/K", "x")) }
+    val (_, _, error) = transportRoundTrip(typedErrorFrame("GENERIC_ERROR", "message", "bad")) { it.normalizeAssetUris(listOf("x")) }
+
+    Assertions.assertNull(failure)
+    Assertions.assertEquals("NormalizeAssetUris", request["type"])
+    Assertions.assertEquals(listOf("S3://B/K", "x"), request["uris"])
+    Assertions.assertEquals(mapOf("S3://B/K" to "s3://b/K", "x" to "x"), uris)
+    Assertions.assertInstanceOf(ApiError::class.java, error)
+  }
 }

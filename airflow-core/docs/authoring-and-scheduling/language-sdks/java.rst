@@ -1173,6 +1173,9 @@ A run takes these steps, and logs each as ``Operator step``:
    without a retry, as does an unknown argument, a literal that does not decode into its field, and a run context
    with no ``provider_operator``: a retry would read the same Dag.
 #. ``render``: have Airflow render the templated fields that the Dag set to a value, and set the rendered values.
+#. ``assets``: for a task with an inlet or an outlet, look up the asset of each inlet reference and have Airflow check
+   that none of the task's assets is inactive. A reference that points at no asset fails the task and retries as any
+   task does; an inactive asset fails it without a retry, as Python does.
 #. ``preExecute``, ``execute``, ``postExecute``: the methods. The runner takes a step for a hook only when the class
    overrides it, and ``postExecute`` gets the result of ``execute``, which Python's ``post_execute`` does not.
 #. ``push``: push the result as ``return_value``. A ``null`` result is pushed, as for a task method.
