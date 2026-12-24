@@ -311,6 +311,77 @@ Every task of the Dag runs on the Java coordinator, so it needs a queue that
 task inherits it, including a ``TriggerDagRun`` task. A task's own ``queue`` wins over the Dag's, and the Dag's
 cannot be blank.
 
+.. _java-sdk/assets-and-schedules:
+
+Assets and schedules
+~~~~~~~~~~~~~~~~~~~~
+
+A Dag runs on a schedule string, or on a timetable that you build and pass to ``schedule``. A task lists the assets it
+reads and writes with ``inlets`` and ``outlets``, and a Dag can run when assets have events, as in Python (see
+:ref:`language-sdks/assets`). An ``Asset``, an ``AssetAlias`` and an ``AssetRef`` are values, and the builders of
+``Schedules``, ``Mappers`` and ``Python`` make the rest:
+
+.. code-block:: java
+
+    Asset orders = new Asset("orders", "s3://lake/orders", o -> o.group("sales").extra(Map.of("owner", "sales")));
+    AssetAlias exports = new AssetAlias("daily_exports", "sales");
+
+    var dag = new DagDef("reports").schedule(Schedules.assetOrTime(orders, Schedules.cron("0 3 * * *", "UTC")));
+    dag.task("load", Load.class).inlets(orders).outlets(exports);
+
+An annotated Dag class names a timetable in a static method, because an annotation attribute takes only a constant.
+The ``schedule`` attribute still takes a cron expression or a preset, and a class sets one of the two:
+
+.. code-block:: java
+
+    @Airflow.Dag(id = "reports", queue = "java")
+    public class Reports {
+      @Airflow.Schedule
+      static Timetable schedule() {
+        return Schedules.cron("0 3 * * *", "Europe/Amsterdam");
+      }
+    }
+
+A schedule string is sent as typed and Airflow builds the timetable from it, so a Java Dag follows
+:ref:`[scheduler] create_cron_data_intervals <config:scheduler__create_cron_data_intervals>` as a Python Dag does. A
+timetable is built with the arguments of the Python timetable of the same name. Pass one optional argument as an
+overload and several as a ``Consumer`` of an options object, and leave out what Airflow's default should decide. A
+timetable or a partition mapper that a plugin provides, and the trigger of an ``AssetWatcher``, are Python classes:
+name them with ``Python.timetableRef``, ``Python.partitionMapperRef`` and ``Python.triggerRef``, and pass their
+constructor arguments as a ``Map``.
+
+.. note::
+
+   * The SDK sends asset names and URIs as typed. Airflow normalizes a URI with the handler of its scheme when it
+     parses the Dag, so ``FILE:///tmp/Customers/`` and ``file:///tmp/Customers`` are one asset.
+   * A timezone name is checked by Airflow, not by the SDK, because the zones a Java runtime knows differ from the ones
+     Python knows. A name that is no zone makes the Dag an import error.
+   * A Dag runs a cron schedule string in the timezone of its ``start_date``, and in UTC when it has none. Python uses
+     ``[core] default_timezone`` for a Dag with no ``start_date``, which a Java bundle cannot read, so give the Dag a
+     ``start_date`` or build the schedule with ``Schedules.cron`` and a timezone.
+   * ``Asset.all()`` and ``Asset.any()`` accept no item, as Python's ``AssetAll()`` does, and ``and`` and ``or``
+     follow Python's ``&`` and ``|``: only the left operand of the same kind is flattened.
+   * A Dag on ``Schedules.continuous()`` or ``"@continuous"`` has to set ``max_active_runs`` to at most 1, and a Dag
+     with ``catchup`` needs a ``start_date`` unless its timetable never runs by itself, as ``Schedules.none()`` and
+     ``Schedules.partitionedAtRuntime()`` never do.
+   * The SDK checks only the shape of a cron expression, as ``Schedules.cron`` or a schedule string takes it: a preset,
+     or five to seven fields. Airflow checks the values when it parses the Dag, so ``"99 99 99 99 99"`` makes the Dag
+     an import error. A blank schedule string does the same, for that Dag alone.
+   * An asset's ``extra`` and the arguments of a Python reference take a string, a boolean, ``null``, a list, a map
+     with string keys and a number, which is a ``Byte``, ``Short``, ``Int``, ``Long``, ``Float``, ``Double`` or a
+     ``BigInteger`` that fits a ``Long``. Any other number, such as a ``BigDecimal``, is refused, where rounding it
+     to a ``Double`` would change it silently; pass a string to keep its digits.
+   * A name, URI, group, alias, team or watcher name of an asset, and a string in an ``extra`` or in the arguments of a
+     Python reference, with an unpaired surrogate throws ``IllegalArgumentException``. A lone surrogate has no UTF-8
+     encoding, and MessagePack would write a ``?`` in its place.
+   * ``assetOrTime`` and ``assetAndTime`` take no ``Schedules.none()`` and no timetable that takes assets, as Airflow
+     refuses both when it parses a Dag declared in a Lang SDK. A Python Dag may hold them.
+   * An asset has no ``description`` and no subclass such as Python's ``Dataset``. A trigger has to be a Python
+     class, since a trigger written in Java is not supported.
+   * Task outlets are declared and sent to Airflow, which shows an asset or an alias as the Dag's dependencies and a
+     reference not at all, but the runtime does not report them when a task succeeds, so a task emits no asset
+     event.
+
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1998,8 +2069,11 @@ Set ``java_executable`` to an absolute path in production, so tasks run on a kno
 Limitations
 -----------
 
-* **A Dag declared in Java cannot express everything.** Dag params and assets have no Java form. Declare such a Dag
+* **A Dag declared in Java cannot express everything.** Dag params have no Java form. Declare such a Dag
   in Python, and implement its tasks in Java with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A task cannot use its assets at run time.** It cannot emit outlet events, read inlet events or the events that
+  triggered the run, or use the asset state store. A Dag cannot define an asset-producing task or a trigger written in
+  Java.
 * **Not every task can be mapped.** Mapped task groups, mapped ``TriggerDagRun`` tasks, mapped conditions, switches
   and loop gates, and a mapped task on the interface surface (``DagDef.task``) have no Java form, and neither does
   ``expand_kwargs``: declare a record or class parameter and expand over objects instead.

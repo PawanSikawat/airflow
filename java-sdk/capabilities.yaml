@@ -125,8 +125,10 @@ capabilities:
     since: "3.4.0"
     sdk_version: "1.0.0"
   timetable:
-    supported: false
-    note: "a schedule is a cron expression or preset only"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "Schedules, Mappers and Python.timetableRef"
   task-args:
     supported: true
     since: "3.4.0"
@@ -202,9 +204,15 @@ capabilities:
     supported: false
     note: 'no local Dag runner yet; the "airflow dags test" command does not take a Java Dag'
   asset-definition:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "Asset, AssetAlias, AssetRef and AssetWatcher; Mappers for the partition mappers"
   asset-scheduling:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "Schedules.asset, assetOrTime, assetAndTime and partitionedAsset; AssetWatcher"
   mapped-task-groups:
     supported: false
   mapped-operator-tasks:
@@ -236,6 +244,7 @@ capabilities:
   asset-inlets-outlets:
     dag-definition:
       supported: false
+      note: "declared and sent to Airflow; the runtime reports no task outlets, so no event"
     stub-task-handler:
       supported: false
       note: "runtime does not report task outlets yet"

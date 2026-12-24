@@ -20,7 +20,18 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from airflow.sdk import dag, task, task_group
+from airflow.sdk import (
+    Asset,
+    AssetAlias,
+    AssetOrTimeSchedule,
+    CronTriggerTimetable,
+    DeltaTriggerTimetable,
+    PartitionedAssetTimetable,
+    StartOfDayMapper,
+    dag,
+    task,
+    task_group,
+)
 
 
 @task.stub(queue="java-test")
@@ -179,3 +190,40 @@ def java_resumable_stub():
 
 
 java_resumable_stub()
+
+
+_ORDERS = Asset(name="java_e2e_orders", uri="file:///tmp/java_e2e/orders")
+_CUSTOMERS = Asset(name="java_e2e_customers", uri="file:///tmp/java_e2e/Customers/")
+_EXPORTS = AssetAlias(name="java_e2e_exports", group="sales")
+
+
+@task.stub(queue="java-test", inlets=[_CUSTOMERS], outlets=[_ORDERS, _EXPORTS])
+def work(): ...
+
+
+# The Python twin of each Dag of AssetsDags.java: the same schedule, built with the Python classes. The tests compare what
+# Airflow reports for a Java Dag and for its twin.
+def _twin(dag_id: str, schedule) -> None:
+    @dag(dag_id=dag_id, schedule=schedule, catchup=False, tags=["java-sdk-assets-twin"])
+    def twin():
+        work()
+
+    twin()
+
+
+_twin(
+    "java_assets_cron_twin",
+    CronTriggerTimetable("0 3 * * *", timezone="Europe/Amsterdam", interval=timedelta(hours=1)),
+)
+_twin("java_assets_delta_twin", DeltaTriggerTimetable(timedelta(hours=6), interval=timedelta(minutes=5)))
+_twin("java_assets_any_twin", _ORDERS | _CUSTOMERS)
+_twin("java_assets_all_twin", _ORDERS & _CUSTOMERS)
+_twin(
+    "java_assets_or_time_twin",
+    AssetOrTimeSchedule(assets=_ORDERS, timetable=CronTriggerTimetable("0 0 * * *", timezone="UTC")),
+)
+_twin(
+    "java_assets_partitioned_twin",
+    PartitionedAssetTimetable(assets=_ORDERS, default_partition_mapper=StartOfDayMapper(timezone="UTC")),
+)
+_twin("java_assets_string_twin", "@daily")

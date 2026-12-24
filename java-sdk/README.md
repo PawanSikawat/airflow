@@ -164,7 +164,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | **Dag definition** |  |  |  |  |  |
 | capability: `dag-definition-authoring` | SHOULD | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `dag-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
-| capability: `timetable` | MAY † | ✗ | – | – | a schedule is a cron expression or preset only |
+| capability: `timetable` | MAY † | ✓ | 3.5.0 | 1.1.0 | Schedules, Mappers and Python.timetableRef |
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `dag-params` | MUST † | ✗ | – | – |  |
 | capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
@@ -181,14 +181,14 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `human-in-the-loop` | MAY † | ✗ | – | – |  |
 | capability: `task-test` | SHOULD † | ✗ | – | – | no local task runner yet; the "airflow tasks test" command does not take a Java Dag |
 | capability: `dag-test` | SHOULD † | ✗ | – | – | no local Dag runner yet; the "airflow dags test" command does not take a Java Dag |
-| capability: `asset-definition` | MAY † | ✗ | – | – |  |
-| capability: `asset-scheduling` | MAY † | ✗ | – | – |  |
+| capability: `asset-definition` | MAY † | ✓ | 3.5.0 | 1.1.0 | Asset, AssetAlias, AssetRef and AssetWatcher; Mappers for the partition mappers |
+| capability: `asset-scheduling` | MAY † | ✓ | 3.5.0 | 1.1.0 | Schedules.asset, assetOrTime, assetAndTime and partitionedAsset; AssetWatcher |
 | capability: `mapped-task-groups` | MAY † | ✗ | – | – |  |
 | capability: `mapped-operator-tasks` | MAY † | ✗ | – | – |  |
 | capability: `mapped-deciders` | MAY † | ✗ | – | – |  |
 | capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | @Airflow.Mapped; no mapped task on the interface surface (DagDef.task) |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | @Airflow.Loop / DagDef.loop |
-| capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
+| capability: `asset-inlets-outlets` | MAY † | ✗ | – | – | declared and sent to Airflow; the runtime reports no task outlets, so no event |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no @Airflow.Result annotation or result() method yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | a BaseSensor class with DagDef.task, or @Airflow.Task.Sensor |

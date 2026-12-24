@@ -268,7 +268,8 @@ object Schedules {
   /**
    * Runs when [condition] holds, and also on [timetable]; Python's `AssetOrTimeSchedule`.
    *
-   * @param timetable Any timetable but [none] and one that takes assets.
+   * @param timetable Any timetable but [none] and one that takes assets, which Airflow refuses there when it parses a
+   *    Dag declared in a Lang SDK, where a Python Dag may hold them.
    * @throws IllegalArgumentException if [timetable] is one of those.
    */
   @JvmStatic
@@ -288,7 +289,8 @@ object Schedules {
   /**
    * Runs on [timetable] only once [condition] holds; Python's `AssetAndTimeSchedule`.
    *
-   * @param timetable Any timetable but [none] and one that takes assets.
+   * @param timetable Any timetable but [none] and one that takes assets, which Airflow refuses there when it parses a
+   *    Dag declared in a Lang SDK, where a Python Dag may hold them.
    * @throws IllegalArgumentException if [timetable] is one of those.
    */
   @JvmStatic

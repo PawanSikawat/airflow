@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.util.List;
 import org.apache.airflow.e2e.nativedag.AnnotationDag;
+import org.apache.airflow.e2e.nativedag.AssetsDags;
 import org.apache.airflow.e2e.nativedag.CappedLoopDag;
 import org.apache.airflow.e2e.nativedag.DynamicDags;
 import org.apache.airflow.e2e.nativedag.LoopDag;
@@ -174,6 +175,7 @@ public class NativeBundleBuilder {
     TaskContextDags.build().forEach(bundle::register);
     OperatorDags.build().forEach(bundle::register);
     SensorDags.build().forEach(bundle::register);
+    AssetsDags.build().forEach(bundle::register);
     bundle.register(SensorAnnotationDag.class);
     bundle.register(ResumableDag.class);
     bundle.register(ResumableInterfaceDag.build());
