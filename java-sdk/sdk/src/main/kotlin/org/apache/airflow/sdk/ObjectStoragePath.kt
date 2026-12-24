@@ -22,13 +22,20 @@ package org.apache.airflow.sdk
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import com.fasterxml.jackson.databind.annotation.JsonSerialize
 import org.apache.airflow.sdk.internal.FileSystem
+import org.apache.airflow.sdk.internal.GuardedInputStream
+import org.apache.airflow.sdk.internal.GuardedOutputStream
 import org.apache.airflow.sdk.internal.ObjectStoragePathDeserializer
 import org.apache.airflow.sdk.internal.ObjectStoragePathSerializer
 import org.apache.airflow.sdk.internal.RegisteredBackend
 import org.apache.airflow.sdk.internal.StorageRegistry
 import org.apache.airflow.sdk.internal.copyJson
+import org.apache.airflow.sdk.internal.failIfStopped
 import org.apache.airflow.sdk.internal.hasLoneSurrogate
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.file.NoSuchFileException
+import java.util.stream.Stream
 
 /**
  * A path in an object store, such as `s3://aws_default@bucket/key`, or a file on the machine the task runs on.
@@ -190,6 +197,193 @@ class ObjectStoragePath private constructor(
     }
     return ObjectStoragePath(protocol, connId, container, cleanKey(protocol, joined), options)
   }
+
+  // Every method below reads or writes through the storage backend of the scheme. A scheme with no backend fails with
+  // a NoStorageBackendException on the first use, and a failure of the store comes back as the backend gave it. The
+  // errors of a missing object, an object that exists and a denied access are NoSuchFileException,
+  // FileAlreadyExistsException and AccessDeniedException. A method that takes a Context moves bytes, and fails with an
+  // IOException once Airflow asked the task to stop.
+
+  /**
+   * Whether an object or a directory is at the path. A path that is not there is `false`, not an error. On the disk it
+   * is `false` for any failure to look the path up, such as a path the task may not look up, one that loops through
+   * symbolic links, a name that is too long or an I/O error, as Python's `exists` is, so an I/O error reads as `false`;
+   * [stat] and the reads say why.
+   *
+   * @param client The client of the running task, which a backend reads connections through.
+   * @throws IOException if the store fails, or no backend serves the scheme.
+   */
+  @Throws(IOException::class)
+  fun exists(client: Client): Boolean =
+    try {
+      fileSystem(client).exists(fsPath())
+    } catch (e: NoSuchFileException) {
+      false
+    }
+
+  /**
+   * Describes the object or the directory at the path. A path that is not there is a [NoSuchFileException]. A path
+   * below a file, such as `/tmp/file/x`, is not there either, but the disk answers it with a "Not a directory" error,
+   * as Python's `NotADirectoryError` says, and that is not a [NoSuchFileException]; [exists] is `false` for it, and
+   * [openInputStream] and [delete] give the same error as this method.
+   *
+   * @param client The client of the running task.
+   * @throws IOException if the path is not there, the store fails, or no backend serves the scheme.
+   */
+  @Throws(IOException::class)
+  fun stat(client: Client): FileInfo = fileSystem(client).stat(fsPath())
+
+  /**
+   * The direct children of the directory at the path, as paths on the same connection with the same storage options,
+   * in the order the store lists them. It never lists the directory itself, and a directory marker is one child. The
+   * caller closes the stream. A failure while it is read is an [java.io.UncheckedIOException].
+   *
+   * @param client The client of the running task.
+   * @throws IOException if the store cannot list the path, or no backend serves the scheme.
+   * @throws IllegalArgumentException from the stream, naming the child, for a child whose name [resolve] refuses: one
+   *    that holds a tab, a carriage return, a line feed or a lone surrogate, or on a store a `?` or a `#`. The
+   *    children before it have been delivered, and the stream is to be closed.
+   */
+  @Throws(IOException::class)
+  fun list(client: Client): Stream<ObjectStoragePath> {
+    // Closing the stream that map returns closes the stream of the backend, since the two share their close handlers.
+    return fileSystem(client).list(fsPath()).map { info -> child(lastSegment(info.path())) }
+  }
+
+  /** The path of the child [name] of this directory, or an error that names it when a path cannot hold it. */
+  private fun child(name: String): ObjectStoragePath =
+    try {
+      resolve(name)
+    } catch (e: IllegalArgumentException) {
+      val message = "ObjectStoragePath.list: ${quoted(toString())} has a child named ${quoted(name)}, which a path cannot hold"
+      throw IllegalArgumentException(message, e)
+    }
+
+  /**
+   * Opens the object at the path for reading. The caller closes the stream. A read fails with an [IOException] once
+   * the task is asked to stop, and it moves at most 1 MiB at a time.
+   *
+   * @param context The context of the running task, which says whether Airflow asked it to stop.
+   * @param client The client of the running task.
+   * @throws IOException if the object cannot be opened, the task was asked to stop, or no backend serves the scheme.
+   */
+  @Throws(IOException::class)
+  fun openInputStream(
+    context: Context,
+    client: Client,
+  ): InputStream {
+    failIfStopped(context)
+    return GuardedInputStream(context, fileSystem(client).openInputStream(fsPath()))
+  }
+
+  /**
+   * Opens the object at the path for writing, which replaces an object that is there. The object is committed when the
+   * stream is closed. The caller closes it.
+   *
+   * A write that fails, and a task that is asked to stop before the stream is closed, commit nothing: the object is as
+   * it was, a failed write throws from the call, and a stop between the last write and the close throws from `close`.
+   * Closing the stream after a failed write discards the write and throws an [IOException] that says so, with the
+   * error of the write as its cause, so a body that caught that error cannot let the task succeed with nothing
+   * committed. A `try` with resources reports it beside the error of the write. A body that gives up on the stream
+   * after it caught the error of a write closes it and ignores the exception of that close. The one exception is a file path whose
+   * target exists and is not a regular file, such as a named pipe, which is written in place and keeps what was
+   * written. A write moves at most 1 MiB at a time, with a check for a stopped task before each.
+   *
+   * A write to a file path follows a symbolic link, as opening a file for writing does, and refuses a file that the
+   * task may not write without touching it. The new content is written to a temporary file in the directory of the
+   * target, named `.<name>.<number>.tmp` with at most the first 64 bytes of the name, and renamed over the target at
+   * the close, so a reader sees the old content or the new. A temporary file shows up in [list] until then, and a
+   * task that is killed leaves it behind. Ownership, hard links and extended attributes of a file that is replaced
+   * are not kept, and the directory must be writable, which Python does not need to write to a file that exists.
+   *
+   * @param context The context of the running task.
+   * @param client The client of the running task.
+   * @throws IOException if the object cannot be opened for writing, the task was asked to stop, or no backend serves
+   *    the scheme.
+   */
+  @Throws(IOException::class)
+  fun openOutputStream(
+    context: Context,
+    client: Client,
+  ): OutputStream {
+    failIfStopped(context)
+    return GuardedOutputStream(context, fileSystem(client).openOutputStream(fsPath()))
+  }
+
+  /**
+   * The whole object at the path. An empty object is an empty array.
+   *
+   * @param context The context of the running task.
+   * @param client The client of the running task.
+   * @throws IOException if the object cannot be read, the task was asked to stop, or no backend serves the scheme.
+   */
+  @Throws(IOException::class)
+  fun readBytes(
+    context: Context,
+    client: Client,
+  ): ByteArray = openInputStream(context, client).use { it.readAllBytes() }
+
+  /**
+   * Writes [data] as the whole object at the path, replacing one that is there. Nothing is committed when it fails,
+   * with the exception that [openOutputStream] names.
+   *
+   * @param context The context of the running task.
+   * @param client The client of the running task.
+   * @param data The content of the object.
+   * @throws IOException if the object cannot be written, the task was asked to stop, or no backend serves the scheme.
+   * @throws IllegalArgumentException if [data] is `null`.
+   */
+  @Throws(IOException::class)
+  fun writeBytes(
+    context: Context,
+    client: Client,
+    data: ByteArray?,
+  ) {
+    val bytes = notNull("ObjectStoragePath.writeBytes", "data", data)
+    val out = openOutputStream(context, client)
+    try {
+      out.write(bytes)
+    } catch (e: Throwable) {
+      // The stream is discarded, and the error of the write is the one that is thrown, with none beside it: the close
+      // of a stream that failed throws one of its own.
+      try {
+        out.close()
+      } catch (ignored: IOException) {
+        // It says only that the write failed earlier, which the error that is thrown says.
+      }
+      throw e
+    }
+    out.close()
+  }
+
+  /**
+   * Makes the directory at the path, and the directories above it. The root of a container exists, so it is made with
+   * [existOk] and refused without. With [existOk] `false` an existing path is a
+   * [java.nio.file.FileAlreadyExistsException].
+   *
+   * @param client The client of the running task.
+   * @param existOk Whether a directory that is already there is no error.
+   * @throws IOException if the directory cannot be made, or no backend serves the scheme.
+   */
+  @Throws(IOException::class)
+  fun mkdir(
+    client: Client,
+    existOk: Boolean,
+  ) = fileSystem(client).mkdir(fsPath(), existOk)
+
+  /**
+   * Deletes the object or the directory at the path. A directory with children is deleted only with [recursive], and a
+   * path that is not there is a [NoSuchFileException].
+   *
+   * @param client The client of the running task.
+   * @param recursive Whether to delete what is below a directory.
+   * @throws IOException if the path cannot be deleted, or no backend serves the scheme.
+   */
+  @Throws(IOException::class)
+  fun delete(
+    client: Client,
+    recursive: Boolean,
+  ) = fileSystem(client).delete(fsPath(), recursive)
 
   /**
    * The URL of the path: `scheme://[conn_id@]container/key`, with a `/` after the container when the key is empty, as
@@ -430,6 +624,9 @@ class ObjectStoragePath private constructor(
         text.withIndex().all { (index, c) ->
           c in 'a'..'z' || c in 'A'..'Z' || (index > 0 && (c in '0'..'9' || c == '+' || c == '-' || c == '.'))
         }
+
+    /** The part of [path] after its last slash, ignoring a slash at the end. */
+    private fun lastSegment(path: String): String = path.trimEnd('/').substringAfterLast('/')
 
     /** Whether [protocol] names files on the machine of the task. Such a URL has no container. */
     private fun isFileScheme(protocol: String) = protocol == "file" || protocol == "local"

@@ -102,6 +102,10 @@ interface Operator<R> {
    * rules: it runs on a thread of its own while [execute] keeps running, so what the two methods share must be safe to
    * use from two threads, and it can run before [execute] stored what it needs. The runner waits for it before it
    * reports. An operator that does not override this method does not catch the stop signal, and the JVM handles it.
+   *
+   * An [org.apache.airflow.sdk.ObjectStoragePath] transfer made with the context on the thread of this method is not
+   * refused because Airflow asked the task to stop, so this method can clean up through a path.
+   * [Context.isCancelled] still answers `true`.
    */
   @Throws(Exception::class)
   fun onKill(

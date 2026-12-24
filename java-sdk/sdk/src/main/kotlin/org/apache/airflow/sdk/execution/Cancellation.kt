@@ -53,6 +53,25 @@ internal class Cancellation : AutoCloseable {
     return requested.count == 0L
   }
 
+  /**
+   * Whether Airflow has asked the task to stop, which is `false` for a task that cannot see the request, where [check]
+   * throws. The streams of an [org.apache.airflow.sdk.ObjectStoragePath] ask this, so a transfer in a task that is not
+   * stoppable runs as it does without the check, and the JVM's exit on the signal ends it.
+   */
+  fun isRequested(): Boolean = isRequestedForTask() && runningOnKill.get() != true
+
+  /**
+   * Whether Airflow has asked the task to stop, as the task's own thread sees it, also on the thread of onKill. A
+   * stream that the task opened asks this, so onKill closing it does not commit a part of a write.
+   */
+  fun isRequestedForTask(): Boolean = held && requested.count == 0L
+
+  /**
+   * Whether the current thread is running the task's onKill, which is the only thread for which [isRequested] answers
+   * `false` after a request: a transfer there is cleanup, which Go lets `OnKill` do on a context that is not cancelled.
+   */
+  private val runningOnKill = ThreadLocal<Boolean>()
+
   fun await(timeout: Duration): Boolean {
     throwIfTaskCannotSeeRequest()
     return requested.await(TimeUnit.NANOSECONDS.convert(timeout), TimeUnit.NANOSECONDS)
@@ -84,7 +103,13 @@ internal class Cancellation : AutoCloseable {
     hook = {
       // On Java 11 and 17, a signal handler thread has no context class loader, and libraries can need one.
       Thread.currentThread().contextClassLoader = classLoader
-      onKill(context)
+      // The stop request is what runs onKill, so the cleanup it does must not be refused for it.
+      runningOnKill.set(true)
+      try {
+        onKill(context)
+      } finally {
+        runningOnKill.remove()
+      }
     }
     // Set first: a signal can run onKill, which may check for a stop request, before trapStopSignals returns.
     held = true

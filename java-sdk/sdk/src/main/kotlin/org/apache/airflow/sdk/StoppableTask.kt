@@ -88,7 +88,9 @@ interface StoppableTask : Task {
    * state while the task ran, for example by marking it failed, Airflow keeps that
    * state whatever the task reports.
    *
-   * @param context Runtime context of the task, which is what [execute] received.
+   * @param context Runtime context of the task, which is what [execute] received. An [ObjectStoragePath] transfer made
+   *    with it on the thread of this method is not refused because Airflow asked the task to stop, so this method can
+   *    clean up through a path; [Context.isCancelled] still answers `true`.
    * @throws Exception on failure. The SDK logs the exception and lets the JVM handle
    *    the signal, so the JVM exits without waiting for [execute].
    */

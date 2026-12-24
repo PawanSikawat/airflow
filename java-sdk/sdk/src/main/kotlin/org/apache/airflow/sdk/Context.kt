@@ -383,6 +383,15 @@ data class Context(
   fun isCancelled(): Boolean = cancellation?.check() ?: false
 
   /**
+   * Whether Airflow has asked this task to stop, without the exception that [isCancelled] throws for a task that
+   * cannot see the request. It is `false` for such a task, for a context a test builds and for one made with `copy()`.
+   */
+  internal fun stopRequested(): Boolean = cancellation?.isRequested() ?: false
+
+  /** Whether the task was asked to stop, as its own thread sees it, also when onKill asks. */
+  internal fun stopRequestedForTask(): Boolean = cancellation?.isRequestedForTask() ?: false
+
+  /**
    * Waits until Airflow asks this task to stop, or until [timeout] passes.
    *
    * Use this method in place of [Thread.sleep] in a polling loop, so the task

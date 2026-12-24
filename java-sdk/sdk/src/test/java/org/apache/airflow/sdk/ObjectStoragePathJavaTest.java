@@ -22,11 +22,21 @@ package org.apache.airflow.sdk;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** The Java spellings of ObjectStoragePath, which the ADR's example compiles against. */
 class ObjectStoragePathJavaTest {
@@ -85,5 +95,36 @@ class ObjectStoragePathJavaTest {
 
     assertEquals(a, b);
     assertEquals(a.hashCode(), b.hashCode());
+  }
+
+  @Test
+  @DisplayName(
+      "the I/O methods throw IOException, a missing path is a NoSuchFileException, and the Stream of"
+          + " list closes")
+  void io(@TempDir Path dir) throws IOException {
+    Client client = StorageTestSupportKt.storageTestClient();
+    Context context = ArgTestSupportKt.taskContext();
+    ObjectStoragePath root = ObjectStoragePath.of("file://" + dir);
+    ObjectStoragePath file = root.resolve("data.txt");
+
+    assertEquals(false, file.exists(client));
+    assertThrows(NoSuchFileException.class, () -> file.stat(client));
+    file.writeBytes(context, client, "hello".getBytes(StandardCharsets.UTF_8));
+    try (OutputStream out = file.openOutputStream(context, client)) {
+      out.write("hello again".getBytes(StandardCharsets.UTF_8));
+    }
+    try (InputStream in = file.openInputStream(context, client)) {
+      assertEquals("hello again", new String(in.readAllBytes(), StandardCharsets.UTF_8));
+    }
+    assertEquals(11, file.stat(client).size().getAsLong());
+    root.resolve("sub").mkdir(client, false);
+    List<String> children;
+    try (Stream<ObjectStoragePath> stream = root.list(client)) {
+      children = stream.map(ObjectStoragePath::name).collect(Collectors.toList());
+    }
+    assertEquals(List.of("data.txt", "sub"), children);
+    file.delete(client, false);
+    root.delete(client, true);
+    assertEquals(false, root.exists(client));
   }
 }
