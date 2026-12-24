@@ -99,7 +99,10 @@ internal fun encodeKwargs(
 ): Map<String, Any?> {
   val open = IdentityHashMap<Any, Boolean>()
   val encoded = LinkedHashMap<String, Any?>()
-  kwargs.forEach { (key, value) -> encoded[key] = encodeKwarg(method, "kwargs[\"$key\"]", value, open) }
+  kwargs.forEach { (key, value) ->
+    requireEncodable("$method: kwargs has a key that", key)
+    encoded[key] = encodeKwarg(method, "kwargs[\"$key\"]", value, open)
+  }
   return sortedByCodePoint(encoded)
 }
 

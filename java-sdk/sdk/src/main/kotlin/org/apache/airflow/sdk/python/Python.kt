@@ -19,19 +19,25 @@
 
 package org.apache.airflow.sdk.python
 
+import org.apache.airflow.sdk.DeadlineReference
 import org.apache.airflow.sdk.PartitionMapper
+import org.apache.airflow.sdk.PythonAsyncCallback
+import org.apache.airflow.sdk.PythonCallback
 import org.apache.airflow.sdk.Timetable
 import org.apache.airflow.sdk.Trigger
 import org.apache.airflow.sdk.internal.MapperImpl
 import org.apache.airflow.sdk.internal.TimetableImpl
 import org.apache.airflow.sdk.internal.TriggerImpl
+import org.apache.airflow.sdk.internal.checkCallbackKwargs
+import org.apache.airflow.sdk.internal.checkCallbackName
+import org.apache.airflow.sdk.internal.checkCallbackPath
 import org.apache.airflow.sdk.internal.checkImportPath
 import org.apache.airflow.sdk.internal.encodeKwargs
 import org.apache.airflow.sdk.internal.requireEncodable
 
 /**
- * References to Python classes, for what Airflow or a plugin provides and this SDK has no builder for: a custom timetable
- * or partition mapper, and the trigger of an asset watcher.
+ * References to Python classes and functions, for what Airflow or a plugin provides and this SDK has no builder for: a
+ * custom timetable or partition mapper, the trigger of an asset watcher, a callback, and a custom deadline reference.
  *
  * Airflow builds the Python object from the import path and the keyword arguments in the Dag processor, so the class has
  * to be importable there. Airflow accepts a built-in class, or one a plugin registers; any other path is an import error
@@ -118,4 +124,113 @@ object Python {
     queue?.let { requireEncodable("Python.triggerRef: queue", it) }
     return TriggerImpl(path, encodeKwargs("Python.triggerRef", kwargs), queue)
   }
+
+  private const val CALLBACK_EXAMPLE = "my_plugin.alerts.notify"
+
+  /**
+   * A Python function or class that Airflow calls as a callback of a Dag or a task, with the keyword arguments and the
+   * Python context that it gets. A notifier class such as `airflow.providers.smtp.notifications.smtp.SmtpNotifier` is
+   * one. It runs in a Python process, and has to be importable there.
+   *
+   * @param path The import path, such as `my_plugin.alerts.notify`. Surrounding whitespace is dropped, and a single
+   *    name is a path, as in Python.
+   * @param kwargs The keyword arguments. They cannot use the name `context`, which Airflow passes the context in, as
+   *    Python's `Callback` refuses it too.
+   * @throws IllegalArgumentException if [path] is not a dotted path, or [kwargs] holds a value Python cannot be given,
+   *    such as a string with a lone surrogate, which has no UTF-8 encoding.
+   */
+  @JvmStatic
+  fun callbackRef(
+    path: String?,
+    kwargs: Map<String, *>?,
+  ): PythonCallback = callback(path, kwargs, null)
+
+  /**
+   * A Python callback that runs on the executor [executor], which only the callback of a deadline alert takes.
+   *
+   * @param executor The name of the executor, which cannot be blank.
+   * @throws IllegalArgumentException as [callbackRef] without an executor, and if [executor] is `null` or blank.
+   */
+  @JvmStatic
+  fun callbackRef(
+    path: String?,
+    kwargs: Map<String, *>?,
+    executor: String?,
+  ): PythonCallback {
+    requireNotNull(executor) { "Python.callbackRef: executor must not be null; use callbackRef(path, kwargs) for none" }
+    return callback(path, kwargs, checkCallbackName("Python.callbackRef", "executor", executor))
+  }
+
+  private fun callback(
+    path: String?,
+    kwargs: Map<String, *>?,
+    executor: String?,
+  ): PythonCallback =
+    PythonCallback(
+      checkCallbackPath("Python.callbackRef", path, "a Python callback", CALLBACK_EXAMPLE),
+      checkCallbackKwargs("Python.callbackRef", kwargs, reserveContext = true),
+      executor,
+    )
+
+  /**
+   * A Python function or class that Airflow calls in the triggerer as the callback of a deadline alert, which is the
+   * only place that takes one. It has to be awaitable.
+   *
+   * @param path The import path, as [callbackRef] takes it.
+   * @param kwargs The keyword arguments, as [callbackRef] takes them.
+   * @throws IllegalArgumentException as [callbackRef].
+   */
+  @JvmStatic
+  fun asyncCallbackRef(
+    path: String?,
+    kwargs: Map<String, *>?,
+  ): PythonAsyncCallback = asyncCallback(path, kwargs, null)
+
+  /**
+   * An async Python callback that runs on the triggerer queue [queue].
+   *
+   * @param queue The name of the queue, which cannot be blank.
+   * @throws IllegalArgumentException as [callbackRef], and if [queue] is `null` or blank.
+   */
+  @JvmStatic
+  fun asyncCallbackRef(
+    path: String?,
+    kwargs: Map<String, *>?,
+    queue: String?,
+  ): PythonAsyncCallback {
+    requireNotNull(queue) { "Python.asyncCallbackRef: queue must not be null; use asyncCallbackRef(path, kwargs) for none" }
+    return asyncCallback(path, kwargs, checkCallbackName("Python.asyncCallbackRef", "queue", queue))
+  }
+
+  private fun asyncCallback(
+    path: String?,
+    kwargs: Map<String, *>?,
+    queue: String?,
+  ): PythonAsyncCallback =
+    PythonAsyncCallback(
+      checkCallbackPath("Python.asyncCallbackRef", path, "a Python callback", CALLBACK_EXAMPLE),
+      checkCallbackKwargs("Python.asyncCallbackRef", kwargs, reserveContext = true),
+      queue,
+    )
+
+  /**
+   * A deadline reference of a Python class that a plugin registers in `deadline_references`, built by Airflow as
+   * `Class(**kwargs)`. It is what a deadline alert counts its interval from.
+   *
+   * @param path The import path of the class, as [callbackRef] takes a path.
+   * @param kwargs The keyword arguments of its constructor.
+   * @throws IllegalArgumentException if [path] is not a dotted path or [kwargs] holds a value Python cannot be given.
+   */
+  @JvmStatic
+  fun deadlineReferenceRef(
+    path: String?,
+    kwargs: Map<String, *>?,
+  ): DeadlineReference =
+    DeadlineReference(
+      linkedMapOf(
+        "kind" to "python",
+        "path" to checkCallbackPath("Python.deadlineReferenceRef", path, "a Python deadline reference", "my_plugin.deadlines.Landed"),
+        "kwargs" to checkCallbackKwargs("Python.deadlineReferenceRef", kwargs, reserveContext = false),
+      ),
+    )
 }
