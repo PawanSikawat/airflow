@@ -41,6 +41,7 @@ import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.internal.MappedArgs
 import org.apache.airflow.sdk.internal.OperatorSpec
+import org.apache.airflow.sdk.internal.hasLoneSurrogate
 import org.apache.airflow.sdk.provider.BaseSensor
 import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
@@ -173,13 +174,6 @@ private fun runLoopGate(
   )
   return TaskResult.success().also { it.loopDecision = payload }
 }
-
-internal fun String.hasLoneSurrogate(): Boolean =
-  indices.any { i ->
-    val c = this[i]
-    (c.isHighSurrogate() && (i + 1 >= length || !this[i + 1].isLowSurrogate())) ||
-      (c.isLowSurrogate() && (i == 0 || !this[i - 1].isHighSurrogate()))
-  }
 
 /**
  * Has Airflow resolve the arguments of a mapped instance of a Dag definition's task, which is what its parameters

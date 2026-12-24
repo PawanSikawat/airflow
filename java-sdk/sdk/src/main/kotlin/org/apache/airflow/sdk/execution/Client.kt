@@ -59,6 +59,7 @@ import org.apache.airflow.sdk.execution.comm.XComCountResponse
 import org.apache.airflow.sdk.execution.comm.XComResult
 import org.apache.airflow.sdk.execution.comm.XComSequenceIndexResult
 import org.apache.airflow.sdk.execution.comm.XComSequenceSliceResult
+import org.apache.airflow.sdk.internal.hasLoneSurrogate
 import org.apache.airflow.sdk.toDateTime
 import java.time.OffsetDateTime
 import java.util.UUID
