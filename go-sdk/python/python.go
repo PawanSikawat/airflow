@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Package python builds the references to Python classes that Airflow builds for a Dag at parse
-// time: a custom timetable, a custom partition mapper and the trigger of an asset watcher. The
-// class lives in a plugin or in Airflow, and the Dag names it by import path and gives it the
-// arguments of its constructor, as Python code would.
+// Package python builds the references to Python code that Airflow builds or calls for a Dag: a
+// custom timetable, a custom partition mapper, the trigger of an asset watcher, a Python callback and
+// a custom deadline reference. The code lives in a plugin or in Airflow, and the Dag names it by import
+// path and gives it the arguments of its constructor or call, as Python code would.
 //
 // Airflow accepts only an import path that names one of its own timetable, partition mapper or
 // trigger classes or one that a plugin registers; the check of the path here is of its syntax only.

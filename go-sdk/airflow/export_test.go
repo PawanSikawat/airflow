@@ -46,3 +46,12 @@ func SpecFieldNames(spec any) map[string]string {
 // Source returns what Serve gives the runtime for b: its task handlers and its Dags, so that a test
 // of package airflow_test can run a task through execution.RunTask.
 func Source(b *BundleRef) bundle.Bundle { return coordinatorSource{&b.taskHandlers, &b.dags} }
+
+// CheckDeadlineAlert lets the tests of package airflow_test check one alert as airflow.Dag does.
+var CheckDeadlineAlert = checkDeadlineAlert
+
+// CallbackFunctionName lets the tests of package airflow_test read the name a function is found by.
+var CallbackFunctionName = callbackFunctionName
+
+// CallbackNameOf lets the tests of package airflow_test apply the name rule to a qualified name.
+var CallbackNameOf = callbackNameOf
