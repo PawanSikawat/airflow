@@ -174,3 +174,148 @@ def test_receive_names_the_dag_that_airflow_cannot_load(tmp_path, capsys):
         serialize_python_and_receive(tmp_path, "conformance_assets", write_like_an_sdk)
 
     assert "Airflow cannot load Dag 'conformance_assets' as the SDK wrote it" in capsys.readouterr().err
+
+
+def test_timetables_serialize_as_the_class_their_schedule_names():
+    types = {
+        dag_id: serialize(dag_id)["timetable"]["__type"]
+        for dag_id in (
+            "conformance_timetable_cron_trigger",
+            "conformance_timetable_cron_data_interval",
+            "conformance_timetable_multiple_cron",
+            "conformance_timetable_cron_partition",
+            "conformance_timetable_delta_trigger",
+            "conformance_timetable_delta_data_interval",
+            "conformance_timetable_events",
+            "conformance_timetable_none",
+            "conformance_timetable_partitioned_at_runtime",
+            "conformance_timetable_asset_triggered",
+            "conformance_timetable_asset_or_time",
+            "conformance_timetable_asset_and_time",
+            "conformance_timetable_partitioned_asset",
+        )
+    }
+
+    assert types == {
+        "conformance_timetable_cron_trigger": "airflow.timetables.trigger.CronTriggerTimetable",
+        "conformance_timetable_cron_data_interval": "airflow.timetables.interval.CronDataIntervalTimetable",
+        "conformance_timetable_multiple_cron": "airflow.timetables.trigger.MultipleCronTriggerTimetable",
+        "conformance_timetable_cron_partition": "airflow.timetables.trigger.CronPartitionTimetable",
+        "conformance_timetable_delta_trigger": "airflow.timetables.trigger.DeltaTriggerTimetable",
+        "conformance_timetable_delta_data_interval": "airflow.timetables.interval.DeltaDataIntervalTimetable",
+        "conformance_timetable_events": "airflow.timetables.events.EventsTimetable",
+        "conformance_timetable_none": "airflow.timetables.simple.NullTimetable",
+        "conformance_timetable_partitioned_at_runtime": "airflow.timetables.simple.PartitionedAtRuntime",
+        "conformance_timetable_asset_triggered": "airflow.timetables.simple.AssetTriggeredTimetable",
+        "conformance_timetable_asset_or_time": "airflow.timetables.assets.AssetOrTimeSchedule",
+        "conformance_timetable_asset_and_time": "airflow.timetables.assets.AssetAndTimeSchedule",
+        "conformance_timetable_partitioned_asset": "airflow.timetables.simple.PartitionedAssetTimetable",
+    }
+
+
+def test_the_mapper_dags_hold_every_kind_of_partition_mapper_and_window():
+    kinds = set()
+
+    def collect(node: Any) -> None:
+        if isinstance(node, dict):
+            if isinstance(kind := node.get("__type"), str) and kind.startswith("airflow.partition_mappers."):
+                kinds.add(kind.rsplit(".", 1)[1])
+            for value in node.values():
+                collect(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                collect(value)
+
+    for dag_id in ("conformance_partition_mappers", "conformance_partition_mappers_windows"):
+        collect(serialize(dag_id)["timetable"])
+
+    assert kinds == {
+        "AllowedKeyMapper",
+        "ChainMapper",
+        "FanOutMapper",
+        "FixedKeyMapper",
+        "IdentityMapper",
+        "ProductMapper",
+        "RollupMapper",
+        "StartOfDayMapper",
+        "StartOfHourMapper",
+        "StartOfMonthMapper",
+        "StartOfQuarterMapper",
+        "StartOfWeekMapper",
+        "StartOfYearMapper",
+        "DayWindow",
+        "HourWindow",
+        "MonthWindow",
+        "QuarterWindow",
+        "SegmentWindow",
+        "WeekWindow",
+        "YearWindow",
+        "MinimumCount",
+        "WaitForAll",
+    }
+
+
+def test_receive_builds_the_timetable_an_sdk_sends_as_its_class_with_arguments(tmp_path):
+    def write_like_an_sdk(dag: dict[str, Any]) -> None:
+        dag["timetable"] = {
+            "__type": "airflow.timetables.trigger.CronTriggerTimetable",
+            "__kwargs": {
+                "expression": "0 3 * * MON-FRI",
+                "timezone": "Europe/Amsterdam",
+                "interval": 3600,
+                "run_immediately": True,
+            },
+        }
+
+    python, received = serialize_python_and_receive(
+        tmp_path, "conformance_timetable_cron_trigger", write_like_an_sdk
+    )
+
+    assert compare(python, received, get_task_defaults()) == []
+
+
+def write_bad_timezone_like_an_sdk(timezone: str) -> dict[str, Any]:
+    dag = DagSerialization.to_dict(build_dag(find_case("conformance_timetable_cron_trigger")))
+    dag["dag"]["dag_id"] = "conformance_timetable_bad_timezone"
+    dag["dag"]["timetable"] = {
+        "__type": "airflow.timetables.trigger.CronTriggerTimetable",
+        "__kwargs": {"expression": "0 0 * * *", "timezone": timezone},
+    }
+    return {"conformance_timetable_bad_timezone": json.loads(json.dumps(dag))}
+
+
+def test_a_dag_that_airflow_must_refuse_is_checked_and_left_out_of_the_received_output(tmp_path):
+    sdk_output, received_output = tmp_path / "sdk.json", tmp_path / "received.json"
+    sdk_output.write_text(json.dumps(write_bad_timezone_like_an_sdk("Mars/Olympus")))
+
+    receive(
+        sdk_output,
+        received_output,
+        rejected={"conformance_timetable_bad_timezone": "must be a timezone name"},
+    )
+
+    assert json.loads(received_output.read_text()) == {}
+
+
+def test_a_dag_that_airflow_accepts_but_should_refuse_fails_the_check(tmp_path):
+    sdk_output, received_output = tmp_path / "sdk.json", tmp_path / "received.json"
+    sdk_output.write_text(json.dumps(write_bad_timezone_like_an_sdk("Europe/Paris")))
+
+    with pytest.raises(SystemExit, match="Airflow accepted Dag 'conformance_timetable_bad_timezone'"):
+        receive(
+            sdk_output,
+            received_output,
+            rejected={"conformance_timetable_bad_timezone": "must be a timezone name"},
+        )
+
+
+def test_a_dag_that_airflow_refuses_with_another_error_fails_the_check(tmp_path):
+    sdk_output, received_output = tmp_path / "sdk.json", tmp_path / "received.json"
+    sdk_output.write_text(json.dumps(write_bad_timezone_like_an_sdk("Mars/Olympus")))
+
+    with pytest.raises(SystemExit, match="which does not say 'must be about something else'"):
+        receive(
+            sdk_output,
+            received_output,
+            rejected={"conformance_timetable_bad_timezone": "must be about something else"},
+        )

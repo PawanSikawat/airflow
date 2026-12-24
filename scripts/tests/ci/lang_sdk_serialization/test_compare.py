@@ -421,7 +421,7 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
         "The go SDK wrote the Dags ['d'], but it supports "
         "['asset_watchers', 'assets', 'branch', 'derived_gate_names', 'edge_labels', 'group_options', "
         "'literal_inputs', 'loops', 'map_index_template', 'params', 'retry_policy', 'sensors', 'setup_teardown', "
-        "'switch', 'trigger_dag_run'] "
+        "'switch', 'timetables', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
 
@@ -557,12 +557,36 @@ def test_test_dags_without_the_sensors_feature_leave_out_every_dag_that_has_a_se
     assert any("sensor" in task for task in cases["conformance_sensors"]["tasks"])
 
 
+def test_test_dags_without_the_timetables_feature_leave_out_every_dag_that_has_a_timetable():
+    cases = {case["dag_id"]: case for case in load_test_dags()}
+    _, dag_ids = filter_cases(TEST_DAGS.read_text(), FEATURES - {"timetables"})
+
+    for dag_id in dag_ids:
+        assert "type" not in (cases[dag_id].get("spec", {}).get("schedule") or {}), dag_id
+        assert "rejected" not in cases[dag_id], dag_id
+    assert len(dag_ids) < len(cases)
+    assert "conformance_timetable_bad_timezone" in cases
+    assert "conformance_timetable_bad_timezone" not in dag_ids
+
+
+def test_test_dags_require_the_timetables_feature_of_each_timetable_and_rejection_they_hold():
+    timetables = [case for case in load_test_dags() if "type" in (case.get("spec", {}).get("schedule") or {})]
+
+    assert len(timetables) >= 15
+    for case in timetables:
+        assert "timetables" in case["requires"], case["dag_id"]
+        assert ("assets" in case["requires"]) == bool(case.get("assets")), case["dag_id"]
+    for case in load_test_dags():
+        if "rejected" in case:
+            assert "timetables" in case["requires"], case["dag_id"]
+
+
 def test_test_dags_name_only_the_assets_they_declare():
     for case in load_test_dags():
         declared = set(case.get("assets", {}))
         used = set()
         schedule = case.get("spec", {}).get("schedule")
-        if isinstance(schedule, dict):
+        if isinstance(schedule, dict) and "assets" in schedule:
             used |= get_condition_keys(schedule["assets"])
         for task in case["tasks"]:
             used |= {*task.get("spec", {}).get("inlets", []), *task.get("spec", {}).get("outlets", [])}

@@ -60,6 +60,7 @@ from airflow.sdk import (
     Label,
     Param,
     TaskGroup,
+    Window,
 )
 from airflow.sdk.bases.branch import BaseBranchOperator
 from airflow.sdk.bases.sensor import BaseSensorOperator
@@ -161,15 +162,48 @@ def build_condition(node: Any, assets: dict[str, BaseAsset]) -> BaseAsset:
     return {"all": AssetAll, "any": AssetAny}[kind](*(build_condition(item, assets) for item in nodes))
 
 
+def build_object(node: Any, assets: dict[str, BaseAsset]) -> Any:
+    """
+    Build the value of a timetable's ``schedule``, which names the classes it builds.
+
+    ``{type: <name>, args: [...], kwargs: {...}}`` calls ``airflow.sdk.<name>``. ``{assets: <condition>}`` is an asset
+    condition, ``{asset: <key>}`` one asset of the case, and ``{asset_map: [[<key>, <mapper>], ...]}`` a dict from
+    assets to partition mappers. A ``direction`` is a window's. Any other value is its own.
+    """
+    if isinstance(node, list):
+        return [build_object(item, assets) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "type" in node:
+        cls = getattr(importlib.import_module("airflow.sdk"), node["type"])
+        args = [build_object(item, assets) for item in node.get("args", [])]
+        kwargs = {key: build_object(value, assets) for key, value in node.get("kwargs", {}).items()}
+        if "direction" in kwargs:
+            kwargs["direction"] = Window.Direction(kwargs["direction"])
+        return cls(*args, **kwargs)
+    if node.keys() == {"assets"}:
+        return build_condition(node["assets"], assets)
+    if node.keys() == {"asset"}:
+        return assets[node["asset"]]
+    if node.keys() == {"asset_map"}:
+        return {assets[key]: build_object(mapper, assets) for key, mapper in node["asset_map"]}
+    return {key: build_object(value, assets) for key, value in node.items()}
+
+
 def resolve_assets(spec: dict[str, Any], assets: dict[str, BaseAsset]) -> dict[str, Any]:
     """
     Swap the asset keys in a ``spec`` for the assets of its case.
 
-    The keys sit in ``schedule: {assets: ...}``, ``inlets`` and ``outlets``.
+    The keys sit in ``schedule: {assets: ...}``, ``inlets`` and ``outlets``. A ``schedule`` with a ``type`` builds
+    a timetable, as build_object reads it.
     """
     resolved = dict(spec)
     if isinstance(schedule := spec.get("schedule"), dict):
-        resolved["schedule"] = build_condition(schedule["assets"], assets)
+        resolved["schedule"] = (
+            build_object(schedule, assets)
+            if "type" in schedule
+            else build_condition(schedule["assets"], assets)
+        )
     for key in ("inlets", "outlets"):
         if key in spec:
             resolved[key] = [assets[name] for name in spec[key]]
@@ -276,8 +310,40 @@ def get_node(tasks: dict[str, BaseOperator], groups: dict[str, TaskGroup], node_
     return groups[node_id] if node_id in groups else tasks[node_id]
 
 
-def receive(sdk_output: Path, received_output: Path) -> None:
+def refuse(dag_id: str, data: dict[str, Any], text: str) -> None:
+    """Check that Airflow's steps refuse a Dag an SDK wrote, with an error that holds ``text``."""
+    ctx = PostParseContext(bundle_name="conformance", dag_file_rel_path="bundle")
+    try:
+        requests = collect_requests([LazyDeserializedDAG(data=data)], PRE_VALIDATE_STEPS)
+        if requests.errors:
+            raise next(iter(requests.errors.values()))
+        if requests.requests:
+            replies = resolve(ResolveParseRequests(requests=requests.requests), SidecarContext())
+            ctx.sidecar_results.update(read_replies(requests, replies))
+        for raw_step in PRE_VALIDATE_STEPS:
+            raw_step.apply(data, ctx)
+        deserialized = DagSerialization.validate_serialized_dag(data)
+        for step in POST_VALIDATE_STEPS:
+            step.apply(data, deserialized, ctx)
+    except Exception as error:
+        if text not in str(error):
+            raise SystemExit(f"Airflow refused Dag {dag_id!r} with {error!r}, which does not say {text!r}")
+        return
+    raise SystemExit(
+        f"Airflow accepted Dag {dag_id!r}, which it must refuse with an error that says {text!r}"
+    )
+
+
+def receive(sdk_output: Path, received_output: Path, rejected: dict[str, str] | None = None) -> None:
+    """
+    Run an SDK's output through the steps Airflow applies, and write it as Airflow receives it.
+
+    ``rejected`` maps the id of a Dag that Airflow must refuse to the text its error has. Such a Dag is checked
+    on its own and left out of the output, which holds the Dags Airflow accepts.
+    """
     received = json.loads(sdk_output.read_text())
+    for dag_id, text in (rejected or {}).items():
+        refuse(dag_id, received.pop(dag_id), text)
     ctx = PostParseContext(bundle_name="conformance", dag_file_rel_path="bundle")
     requests = collect_requests(
         [LazyDeserializedDAG(data=data) for data in received.values()], PRE_VALIDATE_STEPS
@@ -318,10 +384,13 @@ def main() -> None:
     args = parser.parse_args()
 
     cases = load_cases(args.test_dags)
-    serialized = {case["dag_id"]: DagSerialization.to_dict(build_dag(case)) for case in cases}
+    rejected = {case["dag_id"]: case["rejected"] for case in cases if "rejected" in case}
+    serialized = {
+        case["dag_id"]: DagSerialization.to_dict(build_dag(case)) for case in cases if "rejected" not in case
+    }
     args.output.write_text(json.dumps(serialized, indent=2) + "\n")
     if args.receive:
-        receive(*args.receive)
+        receive(*args.receive, rejected=rejected)
 
 
 if __name__ == "__main__":

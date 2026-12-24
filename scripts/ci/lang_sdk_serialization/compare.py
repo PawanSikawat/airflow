@@ -84,6 +84,7 @@ FEATURES = frozenset(
         "sensors",
         "assets",
         "asset_watchers",
+        "timetables",
     }
 )
 
