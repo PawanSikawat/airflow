@@ -75,6 +75,7 @@ func main() {
 		newObjectStorageStopDag(),
 	)
 	bundle.Register(newAssetsDags()...)
+	bundle.Register(newAssetEventsDags()...)
 
 	if err := bundle.Serve(); err != nil {
 		log.Fatal(err)

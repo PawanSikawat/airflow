@@ -470,3 +470,22 @@ _assets_twin(
     PartitionedAssetTimetable(assets=_ORDERS, default_partition_mapper=StartOfDayMapper(timezone="UTC")),
 )
 _assets_twin("go_assets_string_twin", "@daily")
+
+
+# A stub task that uses assets of its own and the ones that ``go_native_events_producer_e2e`` records events for. The
+# handler in ``example/bundle/assetevents`` names them by the same name and URI.
+_EVENTS_ORDERS = Asset(name="go_e2e_events_orders", uri="file:///tmp/go_e2e/events/orders")
+_STUB_OUT = Asset(name="go_e2e_stub_out", uri="file:///tmp/go_e2e/stub/out")
+_STUB_EXPORTS = AssetAlias(name="go_e2e_stub_exports")
+
+
+@task.stub(queue="golang", inlets=[_EVENTS_ORDERS], outlets=[_STUB_OUT, _STUB_EXPORTS])
+def assets_report(): ...
+
+
+@dag(dag_id="go_assets_stub", schedule=None, catchup=False)
+def go_assets_stub():
+    assets_report()
+
+
+go_assets_stub()

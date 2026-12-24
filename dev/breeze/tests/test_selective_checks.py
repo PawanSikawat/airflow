@@ -1849,6 +1849,15 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             id="Run go and java e2e tests when the mock job server script changes",
         ),
         pytest.param(
+            ("airflow-e2e-tests/tests/airflow_e2e_tests/e2e_test_utils/asset_events.py",),
+            {
+                "run-go-sdk-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "true",
+                "prod-image-build": "true",
+            },
+            id="Run go and java e2e tests when the asset event helpers change",
+        ),
+        pytest.param(
             ("airflow-e2e-tests/docker/go.yml",),
             {
                 "run-go-sdk-tests": "false",

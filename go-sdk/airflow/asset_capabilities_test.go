@@ -56,30 +56,27 @@ func TestTheCapabilitiesThatAuthoringAndParsingMakeTrueAreDeclared(t *testing.T)
 	}
 }
 
-// A task that succeeds reports its outlets and the events its code records, so the capabilities that
-// need only that are on.
+// The runtime reports the outlets and the events of a task that succeeds, a task can read events and keep
+// state for its assets, and a handler of a Python Dag's stub task gets the assets of the stub.
 func TestTheCapabilitiesThatTheRuntimeMakesTrueAreDeclared(t *testing.T) {
 	m := readManifest(t)
 	emit := m.Capabilities["asset-event-emit"]
 	read := m.Capabilities["asset-event-read"]
 	state := m.Capabilities["asset-state-store"]
-	dagDefinition := m.Capabilities["asset-inlets-outlets"]["dag-definition"].(map[string]any)
+	inletsAndOutlets := m.Capabilities["asset-inlets-outlets"]
+	dagDefinition := inletsAndOutlets["dag-definition"].(map[string]any)
+	stub := inletsAndOutlets["stub-task-handler"].(map[string]any)
 	for name, capability := range map[string]map[string]any{
 		"asset-event-emit":                         emit,
 		"asset-event-read":                         read,
 		"asset-state-store":                        state,
 		"asset-inlets-outlets in a Dag definition": dagDefinition,
+		"asset-inlets-outlets in a stub task":      stub,
 	} {
 		assert.Equal(t, true, capability["supported"], name)
 		assert.Equal(t, "3.5.0", capability["since"], name)
 		assert.Equal(t, "1.1.0", capability["sdk_version"], name)
 	}
-}
-
-func TestTheCapabilitiesThatNeedMoreThanThatAreNotDeclared(t *testing.T) {
-	m := readManifest(t)
-	stub := m.Capabilities["asset-inlets-outlets"]["stub-task-handler"].(map[string]any)
-	assert.Equal(t, false, stub["supported"])
 }
 
 func TestTheDeclaredSchemaVersionIsNotOlderThanTheOneThatAddsTheTaskAssets(t *testing.T) {

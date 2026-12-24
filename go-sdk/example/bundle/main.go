@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/apache/airflow/go-sdk/airflow"
+	"github.com/apache/airflow/go-sdk/example/bundle/assetevents"
 	"github.com/apache/airflow/go-sdk/example/bundle/concurrentxcom"
 	"github.com/apache/airflow/go-sdk/example/bundle/loopstub"
 	"github.com/apache/airflow/go-sdk/example/bundle/mappedstub"
@@ -63,6 +64,8 @@ func main() {
 		airflow.TaskHandler("go_mapped_stub", "total", mappedstub.Total),
 
 		airflow.TaskHandler("go_task_context_stub", "report", taskcontext.Report),
+
+		airflow.TaskHandler("go_assets_stub", "assets_report", assetevents.Report),
 
 		airflow.TaskHandler("go_sensors_stub", "wait_for_report", sensorstub.WaitForReport),
 

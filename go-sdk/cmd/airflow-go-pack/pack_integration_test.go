@@ -156,6 +156,9 @@ dags:
   "concurrent_xcom_dag":
     tasks:
       - "pull_xcoms_concurrently"
+  "go_assets_stub":
+    tasks:
+      - "assets_report"
   "go_loop_stub":
     tasks:
       - "refine.improve"

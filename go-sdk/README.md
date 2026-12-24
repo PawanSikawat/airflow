@@ -165,7 +165,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `mapped-tasks` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Entry, airflow.XComSequence and SkipTask in a task handler |
 | capability: `task-loops` | MAY | ✓ | 3.5.0 | 1.1.0 | actx.Loop() in a task handler |
-| capability: `asset-inlets-outlets` | MAY | ✗ | – | – | reported from the run context, but no end-to-end test covers a stub task's events |
+| capability: `asset-inlets-outlets` | MAY | ✓ | 3.5.0 | 1.1.0 | the inlets and outlets of the @task.stub; the handler reports its outlets |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |
 | capability: `sensors` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Sensor with TaskHandler |

@@ -1779,6 +1779,11 @@ Python Dag with stub TaskHandler
 By default, the coordinator loads the bundle that implements a stub task from the stub task's own Dag bundle, at
 the version its Dag run was created with, so the bundle goes next to the Python Dag that declares the stub.
 
+A task handler uses the inlets and outlets that the Python Dag declares on its ``@task.stub`` task, through the same
+calls as a task of a Dag declared in Go: ``actx.OutletEvents``, ``actx.TriggeringAssetEvents``,
+``airflow.InletEvents`` and ``airflow.AssetStateStore``. Airflow sends the task's assets with the run context, and
+the runtime reports its outlets when the handler succeeds, so the stub task emits its events.
+
 To keep such bundles in a Dag bundle of their own, name it with ``task_handler_bundle_name``. A task then uses the
 version that bundle is on when the task starts:
 

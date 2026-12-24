@@ -260,8 +260,10 @@ capabilities:
       sdk_version: "1.1.0"
       note: "a task that succeeds reports its outlets, which Airflow records as events"
     stub-task-handler:
-      supported: false
-      note: "reported from the run context, but no end-to-end test covers a stub task's events"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "the inlets and outlets of the @task.stub; the handler reports its outlets"
   task-callbacks:
     dag-definition:
       supported: false
