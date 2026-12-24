@@ -117,7 +117,7 @@ capabilities:
     note: "Client.inletEvents(asset) and Context.triggeringAssetEvents(asset)"
   object-store:
     supported: false
-    note: "no object-storage API yet"
+    note: "ObjectStoragePath serves the file and local schemes only; no other storage backend"
   listeners:
     supported: false
     note: "no hook into the Python listener API, so a task emits no OpenLineage facets of its own"

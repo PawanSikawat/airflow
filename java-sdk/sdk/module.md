@@ -172,7 +172,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `asset-state-store` | MAY | ✓ | 3.5.0 | 1.1.0 | Client.assetStateStore(asset) |
 | capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | Context.outletEvents(asset) |
 | capability: `asset-event-read` | MAY | ✓ | 3.5.0 | 1.1.0 | Client.inletEvents(asset) and Context.triggeringAssetEvents(asset) |
-| capability: `object-store` | MAY | ✗ | – | – | no object-storage API yet |
+| capability: `object-store` | MAY | ✗ | – | – | ObjectStoragePath serves the file and local schemes only; no other storage backend |
 | capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
 | **TaskInstance states** |  |  |  |  |  |
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |

@@ -1768,6 +1768,207 @@ resumed the job under it, or ``null`` to submit a new job. The options, which ``
     empty string, which Python's mixin leaves out. A failed write of the record is logged and does not fail
     the task, and a record that cannot be read is not rewritten.
 
+.. _java-sdk/object-storage:
+
+Object storage
+--------------
+
+``ObjectStoragePath`` is the Java form of Python's ``ObjectStoragePath``: the location of an object in a store, such
+as ``s3://aws_default@bucket/key``. It is a value. Building one reads nothing and needs no connection, so a Dag can
+build it when it is parsed:
+
+.. code-block:: java
+
+    ObjectStoragePath base = ObjectStoragePath.of("s3://aws_default@airflow-tutorial-data/");
+    ObjectStoragePath report = base.resolve("reports", "2026-12-24.json");
+    // report.toString() is s3://aws_default@airflow-tutorial-data/reports/2026-12-24.json
+    ObjectStoragePath other = ObjectStoragePath.of("s3://bucket/key", "reports_default", null);
+
+The URL is ``scheme://[conn_id@]container/key``. The text before the last ``@`` of the authority is the Airflow
+connection that gives access, and a path without one names no connection. An absolute path such as ``/tmp/x``, or
+``file:///tmp/x``, is a file on the machine that runs the task. The ``connId`` argument of ``of`` replaces the
+connection of the URL, an empty one is a connection of its own, as in Python, which writes it as ``""``, and ``null``
+keeps it. ``storageOptions`` sets the options of the
+storage service, which must be JSON: a number must fit a ``long``, a ``float`` stays a ``float``, and a ``BigDecimal``
+is refused. The keys ``conn_id`` and ``protocol`` are refused too, because Python's ``ObjectStoragePath`` takes them
+as arguments of its own and cannot read a path that has them in its options. ``protocol``, ``connId``, ``container``,
+``key``, ``storageOptions`` and ``name`` read the parts, ``connId`` as an ``Optional``, and ``parent`` and ``resolve``
+return new paths. Two paths are equal when their protocol, connection and text are, as in Python, so the storage
+options do not take part, and the options a path gives back cannot be changed.
+
+``ObjectStoragePath.of`` throws ``IllegalArgumentException`` for a URL it cannot read: an empty or relative one, one
+without a container, one with a ``?`` or a ``#`` in a store URL, one with a tab, a carriage return, a line feed or a
+lone surrogate, a ``file`` or ``local`` URL with no path or one that names a host. ``resolve`` refuses a part with the
+same characters, and ``connId`` a connection ID with them. The text of a path reads back as the same path, so a path
+whose text would read back as another one is refused when it is built. The one thing the text does not carry is the
+connection of a path with no scheme and an empty connection ID, which only the JSON form of the path has.
+
+.. note::
+
+   A path reads as Python's does. The scheme is lower-cased and the container is not, ``%`` is not decoded, and empty
+   segments and ``.`` and ``..`` stay in the key as written, except in a path with no scheme (see the next note). The
+   slashes at the start of a key stay in the text of the path, so ``s3://bucket//x`` is not ``s3://bucket/x``, and
+   ``key`` leaves them out, as Python's ``key`` does. The slashes at the end of a key are dropped for ``s3://``,
+   ``s3a://``, ``memory://``, ``file://`` and ``local://`` and kept for the other schemes, as in the Python that
+   Airflow installs: ``s3://bucket/dir/`` is ``s3://bucket/dir``, and ``gs://bucket/dir/`` is not changed. A path with
+   a connection is written from the path of its file system, as Python writes it, so ``gs://conn@bucket/dir/`` is
+   ``gs://conn@bucket/dir`` although ``key`` still ends with the slash, and a path in memory is
+   ``memory://conn@/bucket/key``. For ``http://`` Python writes ``http://conn@http://host/path``, which it cannot read
+   back, and the SDK writes ``http://conn@host/path``. ``resolve`` keeps ``..`` too, because an object key is not a
+   file tree. On a file path ``..`` still reaches the parent directory, and the task author owns that.
+
+   A part that starts with a slash adds an empty segment, as in Python, except on ``abfss://`` and ``memory://``,
+   where it replaces the path, as in Python: ``abfss://b/dir`` resolved with ``/x`` is ``abfss://b/x``, and
+   ``memory://b/dir`` is ``memory://x``, where the first segment is the bucket. A part that would leave a path in
+   memory with no bucket, such as ``/``, is refused unless a later part gives one: ``memory://b`` resolved with ``/``
+   and ``x`` is ``memory://x``. On ``http://`` and ``https://`` a part is appended to the key as it is, so every slash
+   is kept, as in Python: ``http://h/a//`` resolved with ``b`` is ``http://h/a//b``. ``name`` and ``parent`` follow
+   Python, including the name of a key that ends in a slash on ``http://`` and ``https://``, which is empty, and the
+   name of the root of a bucket in ``memory://``, which is the bucket. The one difference is that the parent of a root
+   is the root: Python's parent of the root of a bucket in ``memory://`` is ``memory://``, which has no bucket and is
+   no path of this SDK.
+
+.. note::
+
+   A file path is read more strictly than Python reads it. Python normalises a path with no scheme, so
+   ``Path("/tmp/x") / "/x"`` is ``/x``. ``resolve`` on a file path only appends, so a part that starts with a slash
+   does not replace the path. A path with no scheme drops its empty and ``.`` segments, keeps ``..`` and keeps two
+   slashes at its start, as pathlib does, while a ``file://`` or ``local://`` URL keeps every segment as written, as
+   Python does, except that the slashes after the first at its start are dropped: ``file:////x`` is ``file:///x``. A
+   ``?`` or a ``#`` in a file path is part of its name, as in Python, where the URL of a store refuses both.
+
+.. note::
+
+   Some inputs that Python's ``ObjectStoragePath`` accepts are refused, because it reads them with the current
+   directory or drops part of them: a relative path, ``file://host/path``, ``file://`` with no path, which Python
+   takes for the current directory and this SDK would take for ``/``, a ``?`` or a ``#`` in a store URL, a tab, a
+   carriage return or a line feed, which Python removes without a word, and a URL with no container such as ``s3://``.
+   The connection that ``of`` is given beats the one in the URL, as Python's ``conn_id`` argument does not. A scheme
+   that no backend serves, such as ``foo://x``, builds, and a read or a write of it fails with
+   ``NoStorageBackendException``, where Python refuses the scheme when it builds the path.
+
+A path reads and writes the object it names. A method that moves bytes takes the ``Context`` of the task, which stops
+a transfer when Airflow asks the task to stop, and every method takes the ``Client``, which a backend reads
+connections through:
+
+.. code-block:: java
+
+    @Airflow.Task(id = "archive")
+    public void archive(Context context, Client client) throws IOException {
+      ObjectStoragePath report = ObjectStoragePath.of("file:///tmp/reports").resolve("daily.json");
+      report.parent().mkdir(client, true);
+      report.writeBytes(context, client, "{\"rows\": 3}".getBytes(StandardCharsets.UTF_8));
+      if (!report.exists(client)) { // a missing object is false, not an error
+        throw new IllegalStateException(report + " was not written");
+      }
+      try (Stream<ObjectStoragePath> children = report.parent().list(client)) {
+        children.forEach(child -> System.out.println("found " + child));
+      }
+      report.copyTo(context, client, report.parent().resolve("daily.bak"));
+    }
+
+``exists``, ``stat``, ``list``, ``openInputStream``, ``openOutputStream``, ``readBytes``, ``writeBytes``, ``mkdir``
+and ``delete`` work on one path. Each throws ``IOException``. ``list`` returns the direct children as paths on the
+same connection, never the directory itself, and its ``Stream`` is closed by the caller. A child whose name cannot be
+part of a path, which is a tab, a carriage return, a line feed or a lone surrogate, and on a store a ``?`` or a ``#``,
+fails the stream with an ``IllegalArgumentException`` that names the child, after the children before it.
+``openOutputStream`` and ``writeBytes`` commit the object when the stream is closed, so a write that fails, or that a
+stopped task interrupts, leaves the object as it was, except for a target that is not a regular file (see the note
+below). The streams are not buffered: wrap one in a ``BufferedOutputStream`` or a ``BufferedInputStream`` for many
+small writes or reads. A stream that failed keeps throwing the error of the write, and closing it discards the write
+and throws an ``IOException`` that says the write failed earlier, with that error as its cause, so a body that caught
+the error cannot let the task succeed with nothing committed. A ``try`` with resources reports it beside the error of
+the write. A body that gives up on the stream after it caught the error of a write closes it and ignores the exception
+of that close. A wrapper that swallows the exceptions of its own ``close``, such as ``PrintWriter``, can still let the
+task succeed with nothing committed, so check its ``checkError``. A second ``close`` does nothing. A missing object is
+a ``NoSuchFileException``, and ``mkdir`` of one that exists, without ``existOk``, a ``FileAlreadyExistsException``,
+for a file too, as Python's ``FileExistsError``. ``delete`` removes a symbolic link whose target is gone, as Python's
+``unlink`` does. A file path below a file, such as ``/tmp/file/x``, is answered by the disk with a "Not a directory"
+error, as Python raises ``NotADirectoryError``, and the error is not a ``NoSuchFileException``; ``exists`` is false
+for it, and for any other failure of the disk to look the path up, such as a path that the task may not look up, one
+that loops through symbolic links, a name that is too long or an I/O error, as Python's ``exists`` is, so an I/O error
+reads as false. ``stat`` and the reads say why.
+
+``copyTo`` and ``moveTo`` take the path of the copy, not a directory to copy into. When both paths have the same
+backend and the same connection, which ``file://`` and ``local://`` do, the backend copies or moves the object itself.
+Otherwise the bytes are streamed through the task in chunks of at most 1 MiB, and a move deletes the source only after
+the destination is committed, so a failure keeps it. A copy that fails or is stopped commits nothing, except onto a
+target that is not a regular file. A directory is not copied or moved: the ``file`` backend refuses it, and a store
+gives its own error.
+
+A copy or a move of an object onto itself fails and changes nothing. In Python a copy there raises ``SameFileError``,
+while a move on the disk does nothing for the same path or a hard link and replaces a symbolic link with the moved
+file, and a move between paths that Python counts as two stores raises ``SameFileError`` too; this SDK refuses both,
+so that no move can lose the file. The two paths are one object when they are the same path under one connection, when
+they are two names of one file, such as a link, and, for a backend that gives every connection the same objects, as
+the ``file`` backend does, when they are the same path under any two connections. A backend that gives each connection
+its own storage has two objects there, and the bytes are streamed from one to the other. Storage options are not
+compared, as in Python: two paths that differ only in their options are one object.
+
+A task sees a stop request only if it is a ``StoppableTask``, or has an ``@Airflow.OnKill`` method (see
+:ref:`java-sdk/cancellation`); the streams of a path ask for it without the exception that ``Context.isCancelled``
+throws for any other task. In a task that cannot see the request the transfer is not interrupted, and the JVM's exit
+on ``SIGTERM`` ends it. A killed task commits nothing, except onto a target that is not a regular file (see the note
+below), but it can leave the temporary file of a write. ``onKill``, which runs because of the stop request, is not
+refused: the streams and the copies it makes with the ``Context`` it gets work, so it can clean up through a path. That
+holds for the thread that runs ``onKill``, and for a sensor's ``onKill`` too: a stream that ``onKill`` opens commits
+only if that thread writes and closes it. A stream that the task opened and ``onKill`` closes still commits nothing.
+
+This SDK serves the ``file`` and ``local`` schemes, from the disk of the worker. A path with another scheme, such as
+``s3://``, builds and travels between tasks, but a read or a write of it throws ``NoStorageBackendException``, whose
+``scheme()`` names the scheme. The ``file`` backend ignores the connection and takes no storage options, because it
+cannot honour them, so a path with one fails instead of dropping it. A path is written as ``container/key`` for every
+backend, so the root of a bucket is ``bucket/``.
+
+.. note::
+
+   The ``file`` backend writes by renaming a temporary file over the target, so that a reader never sees half a file.
+   A write follows a symbolic link and writes the file it points at, and it refuses a file that the task may not
+   write, as Python's does. Because the file is replaced, a write loses what belongs to the old file and not to its
+   name: the owner when the task runs as another user, ACLs and extended attributes, and the setuid, setgid and sticky
+   bits, while the permission bits are kept. Another hard link to the file keeps the old content, where Python writes
+   in place and every name sees the new content, so a write to a hard-linked target does not reach its other names. A
+   directory that the task cannot write refuses a write even when the file in it is writable. The temporary file,
+   named ``.<name>.<number>.tmp`` with the name cut to 64 bytes at a character, is in the directory of the target, so
+   ``list`` shows it while the write runs, and a task that is killed with ``SIGKILL`` leaves it behind. Nothing is
+   fsynced before the rename, as in Python's local file system.
+
+   A target that exists and is not a regular file, such as a named pipe or ``/dev/null``, is written in place, as
+   Python opens it, because a regular file could not stand in for it. Such a write is not atomic: a task that is
+   stopped leaves what was written, and the write to a pipe waits until a reader has opened it.
+
+A path travels between tasks as an XCom, in the form that Python writes for an ``ObjectStoragePath``, so a Python
+task, a Java task and a stub task all read each other's paths. Return an ``ObjectStoragePath`` from a task, put one in
+a list, a map or a bean that the task returns, pass one to ``setXCom``, or give one to a task as a constant with
+``lit``. A parameter of type ``ObjectStoragePath``, or a list, a map or a bean of them, takes the path from the result
+of another task, from a constant and from an argument of a stub task, and ``getXCom`` with the class and an
+``XComSequence`` of paths read one:
+
+.. code-block:: java
+
+    @Airflow.Task(id = "extract")
+    public ObjectStoragePath extract() {
+      return ObjectStoragePath.of("s3://aws_default@bucket/raw/data.json");
+    }
+
+    @Airflow.Task(id = "load")
+    public void load(ObjectStoragePath source) {
+      System.out.println("loading from " + source);
+    }
+
+A read with no type, such as ``getXCom`` without a class or a parameter of type ``Object``, returns the envelope as a
+``Map``.
+
+.. note::
+
+   Python's serde writes ``kwargs``, the storage options, for every path, so the envelope always holds it and its
+   bytes are the ones that Python writes; a task reads an envelope without it, as Python's ``deserialize`` does. A
+   ``float`` in the options is written as a float, as Python writes it. A task reads what Python's ``deserialize``
+   reads, except that the envelope must name its version as an integer, the ``conn_id`` must be a string or ``null``,
+   and ``kwargs`` must not hold ``conn_id`` or ``protocol``, which Python's reader takes as arguments of its own and
+   refuses. A version above ``1`` fails with Python's text. The connection in the URL wins over the ``conn_id`` field,
+   as in Python.
+
 .. _java-sdk/logging:
 
 Logging
@@ -1867,6 +2068,10 @@ as a ``java.util.Map`` for a JSON object and a ``java.util.List`` for an array.
 
 An item of a Python ``dict``, which Airflow hands to a task as a ``[key, value]`` array, arrives in a
 ``Map.Entry<K, V>`` parameter, and its value can be ``null``.
+
+A Python ``ObjectStoragePath`` is stored as a ``dict`` with the keys ``__classname__``, ``__version__`` and
+``__data__``. A task that reads it with no type gets that ``Map``, and a parameter of type ``ObjectStoragePath`` gets
+the path. See :ref:`java-sdk/object-storage`.
 
 .. note::
 
@@ -2188,6 +2393,10 @@ Limitations
   operator.
 * **A sensor is a plain task.** It cannot be mapped, a setup, a teardown, a condition or a switch.
 * **One JVM per task instance.** Tasks cannot share in-process state; use XComs or an external store.
+* **Object storage reads and writes only files.** ``ObjectStoragePath`` builds a path for any scheme and carries it
+  between tasks, but a read or a write of an ``s3://``, ``gs://`` or ``abfs://`` path throws
+  ``NoStorageBackendException``. ``sign``, ``checksum``, ``read_block``, ``glob``, ``walk`` and the lineage that
+  Python's path emits have no Java form. ``copyTo`` and ``moveTo`` take one object, not a directory.
 * **Resumable jobs have no metrics or traces, and a task written in Java cannot defer.** ``ResumableJobs.execute``
   does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for a job inside the task,
   never by deferring.
