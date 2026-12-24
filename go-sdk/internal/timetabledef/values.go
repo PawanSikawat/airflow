@@ -118,3 +118,48 @@ func isNilValue(v any) bool {
 
 // ErrorForm returns a form that carries message, for a builder that failed a check.
 func ErrorForm(message string) map[string]any { return map[string]any{ErrorKey: Carry(message)} }
+
+// RequiresBatching reports whether the form of an asset condition needs [scheduler]
+// batch_asset_events to be true, as Python's requires_batching does: an all-condition with more than
+// one item, or any condition under it that needs it. A single asset, a reference and an alias never do.
+func RequiresBatching(form map[string]any) bool {
+	objects, _ := form["objects"].([]any)
+	if form["__type"] == "asset_all" && len(objects) > 1 {
+		return true
+	}
+	for _, object := range objects {
+		if child, ok := object.(map[string]any); ok && RequiresBatching(child) {
+			return true
+		}
+	}
+	return false
+}
+
+// ConditionForm returns a copy of the form of an asset condition, or an error when it is not a form
+// Airflow reads. condition is the value the author passed to the builder of method.
+func ConditionForm(
+	method string,
+	condition interface{ AssetExpressionJSON() map[string]any },
+) (map[string]any, error) {
+	if isNilValue(condition) {
+		return nil, fmt.Errorf("%s: the condition is nil", method)
+	}
+	copied, err := CopyJSON("form", condition.AssetExpressionJSON())
+	if err != nil {
+		return nil, fmt.Errorf("%s: %T: %w", method, condition, err)
+	}
+	form, _ := copied.(map[string]any)
+	switch form["__type"] {
+	case "asset", "asset_alias", "asset_ref", "asset_all", "asset_any":
+		if where, problem := FormShapeProblem(form); problem != "" {
+			if where == "" {
+				return nil, fmt.Errorf("%s: %T returned %s", method, condition, problem)
+			}
+			return nil, fmt.Errorf(
+				"%s: %T returned a condition whose %s is %s", method, condition, where, problem,
+			)
+		}
+		return form, nil
+	}
+	return nil, fmt.Errorf("%s: %T returned %s", method, condition, BadAssetType(form))
+}

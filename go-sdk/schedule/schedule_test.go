@@ -446,12 +446,10 @@ func TestEveryParameterOfABuiltTimetableClassIsSent(t *testing.T) {
 	for _, timetable := range append(slices.Clone(scheduleTimetables), otherTimetables...) {
 		forms = append(forms, form(timetable))
 	}
-	// schedule.None sends no form, so NullTimetable has no builder.
+	// schedule.None sends no form, so NullTimetable has no builder, and nothing builds the
+	// partitioned asset timetable.
 	unbuilt := []string{
 		"airflow.timetables.simple.NullTimetable",
-		"airflow.timetables.assets.AssetAndTimeSchedule",
-		"airflow.timetables.assets.AssetOrTimeSchedule",
-		"airflow.timetables.simple.AssetTriggeredTimetable",
 		"airflow.timetables.simple.PartitionedAssetTimetable",
 	}
 	snapshottest.RequireEveryParameterSent(

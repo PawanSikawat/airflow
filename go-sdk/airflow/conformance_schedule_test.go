@@ -123,6 +123,10 @@ func conformanceTimetable(
 	t *testing.T, node *yaml.Node, assets map[string]airflow.AssetLike, label string,
 ) airflow.Timetable {
 	t.Helper()
+	if len(node.Content) == 2 && node.Content[0].Value == "assets" {
+		// A schedule of {assets: <condition>} runs on the condition alone.
+		return schedule.Asset(conformanceCondition(t, node.Content[1], assets, label+": schedule"))
+	}
 	call := readConformanceCall(t, node, label+": schedule")
 	var timetable airflow.Timetable
 	switch call.class {
@@ -193,6 +197,30 @@ func conformanceTimetable(
 			options.Description = conformanceString(t, description, call.label)
 		}
 		timetable = schedule.Events(dates, options)
+	case "AssetTriggeredTimetable":
+		timetable = schedule.Asset(
+			conformanceAssetsKwarg(t, call, assets), schedule.AssetOptions{
+				BatchAssetEvents: conformanceOptionalBool(
+					t,
+					call.kwarg("batch_asset_events"),
+					call.label,
+				),
+			})
+	case "AssetOrTimeSchedule":
+		timetable = schedule.AssetOrTime(
+			conformanceAssetsKwarg(t, call, assets),
+			conformanceTimetable(t, call.kwarg("timetable"), assets, call.label),
+			schedule.AssetOptions{
+				BatchAssetEvents: conformanceOptionalBool(
+					t,
+					call.kwarg("batch_asset_events"),
+					call.label,
+				),
+			})
+	case "AssetAndTimeSchedule":
+		timetable = schedule.AssetAndTime(
+			conformanceAssetsKwarg(t, call, assets),
+			conformanceTimetable(t, call.kwarg("timetable"), assets, call.label))
 	case "OnceTimetable":
 		timetable = schedule.Once()
 	case "ContinuousTimetable":
@@ -220,4 +248,53 @@ func conformanceOptionalDuration(t *testing.T, node *yaml.Node, label string) ti
 		return 0
 	}
 	return conformanceDuration(t, node, label)
+}
+
+// conformanceAssetsKwarg reads the `assets` keyword of an asset timetable, which is written as
+// {assets: <condition>}.
+func conformanceAssetsKwarg(
+	t *testing.T, call conformanceCall, assets map[string]airflow.AssetLike,
+) airflow.AssetExpression {
+	t.Helper()
+	node := call.kwarg("assets")
+	require.NotNil(t, node, "%s: no assets", call.label)
+	require.Len(t, node.Content, 2, call.label)
+	require.Equal(t, "assets", node.Content[0].Value, call.label)
+	return conformanceCondition(t, node.Content[1], assets, call.label)
+}
+
+// conformanceCondition reads a condition: the key of an asset, {all: [...]} or {any: [...]}.
+func conformanceCondition(
+	t *testing.T, node *yaml.Node, assets map[string]airflow.AssetLike, label string,
+) airflow.AssetExpression {
+	t.Helper()
+	if node.Kind == yaml.ScalarNode {
+		asset, ok := assets[node.Value]
+		require.True(t, ok, "%s: no asset %q", label, node.Value)
+		return asset
+	}
+	require.Equal(t, yaml.MappingNode, node.Kind, label)
+	require.Len(t, node.Content, 2, label)
+	items := make([]airflow.AssetExpression, len(node.Content[1].Content))
+	for i, item := range node.Content[1].Content {
+		items[i] = conformanceCondition(t, item, assets, label)
+	}
+	switch node.Content[0].Value {
+	case "all":
+		return airflow.AllOf(items...)
+	case "any":
+		return airflow.AnyOf(items...)
+	}
+	require.Failf(t, "unknown condition", "%s: %q is not all or any", label, node.Content[0].Value)
+	return nil
+}
+
+func conformanceOptionalBool(t *testing.T, node *yaml.Node, label string) *bool {
+	t.Helper()
+	if node == nil {
+		return nil
+	}
+	var value bool
+	require.NoError(t, node.Decode(&value), label)
+	return &value
 }

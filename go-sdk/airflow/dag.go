@@ -92,9 +92,9 @@ type DagRef struct {
 //   - Schedule and Timetable are both set, or Timetable is a nil pointer or another typed nil
 //   - the Timetable came from a builder that failed one of its checks, such as schedule.Literal with a
 //     blank expression or a python reference with a value Python cannot take
-//   - the Schedule or Timetable is "@continuous" or schedule.Continuous() and MaxActiveRuns is more
-//     than 1. An unset MaxActiveRuns is left to Airflow, which refuses the default of 16 for these
-//     when it loads the Dag.
+//   - the Schedule or Timetable is "@continuous" or schedule.Continuous(), or schedule.AssetOrTime or
+//     schedule.AssetAndTime around it, and MaxActiveRuns is more than 1. An unset MaxActiveRuns is
+//     left to Airflow, which refuses the default of 16 for these when it loads the Dag.
 //   - Catchup is true and StartDate is the zero Time, for a Dag whose timetable creates runs
 //   - a tag in Tags is longer than 100 characters
 //   - the year of StartDate or EndDate in UTC is not from 1 to 9999

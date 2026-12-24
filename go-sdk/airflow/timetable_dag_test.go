@@ -279,3 +279,56 @@ func TestChangingTheTimetableValueAfterDagLeavesTheDagAsItWas(t *testing.T) {
 		timetableOf(dag),
 	)
 }
+
+func TestAnAssetTimetableKeepsTheLimitsOfTheTimetableInsideIt(t *testing.T) {
+	orders := airflow.Asset{Name: "orders"}
+	yes := true
+	continuous := schedule.AssetOrTime(orders, schedule.Continuous())
+	assert.PanicsWithValue(
+		t,
+		`airflow.Dag: Dag "etl": airflow.DagSpec.Timetable is schedule.AssetOrTime(..., schedule.Continuous()), `+
+			`which allows one active Dag run at a time; set MaxActiveRuns to 1`,
+		func() { airflow.Dag("etl", airflow.DagSpec{Timetable: continuous, MaxActiveRuns: 2}) },
+	)
+	assert.PanicsWithValue(
+		t,
+		`airflow.Dag: Dag "etl": airflow.DagSpec.Timetable is schedule.AssetAndTime(..., schedule.Continuous()), `+
+			`which allows one active Dag run at a time; set MaxActiveRuns to 1`,
+		func() {
+			airflow.Dag("etl", airflow.DagSpec{
+				Timetable: schedule.AssetAndTime(orders, schedule.Continuous()), MaxActiveRuns: 2,
+			})
+		},
+	)
+	assert.NotPanics(t, func() {
+		airflow.Dag("etl", airflow.DagSpec{Timetable: continuous, MaxActiveRuns: 1})
+		airflow.Dag("etl", airflow.DagSpec{Timetable: schedule.Asset(orders), MaxActiveRuns: 16})
+	})
+
+	// Catch-up needs a start date when the timetable around the assets creates runs, and not for a
+	// timetable that never does.
+	const message = `airflow.Dag: Dag "etl": airflow.DagSpec.Catchup is true, which needs a StartDate to ` +
+		`catch up from; set StartDate`
+	for timetable, refused := range map[airflow.Timetable]bool{
+		schedule.Asset(orders): true,
+		schedule.AssetOrTime(orders, schedule.Cron("@daily", "UTC")):   true,
+		schedule.AssetOrTime(orders, schedule.PartitionedAtRuntime()):  false,
+		schedule.AssetAndTime(orders, schedule.PartitionedAtRuntime()): false,
+	} {
+		spec := airflow.DagSpec{Timetable: timetable, Catchup: &yes}
+		if refused {
+			assert.PanicsWithValue(t, message, func() { airflow.Dag("etl", spec) })
+		} else {
+			assert.NotPanics(t, func() { airflow.Dag("etl", spec) })
+		}
+	}
+}
+
+func TestADagReportsAnInvalidAssetInsideItsTimetable(t *testing.T) {
+	assert.PanicsWithValue(t, `airflow.Dag: Dag "etl": airflow.Asset: set Name or URI`, func() {
+		airflow.Dag(
+			"etl",
+			airflow.DagSpec{Timetable: schedule.Asset(airflow.AnyOf(airflow.Asset{}))},
+		)
+	})
+}
