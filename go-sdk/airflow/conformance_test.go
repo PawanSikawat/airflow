@@ -46,13 +46,13 @@ import (
 // A plain go test run passes no paths, so the test skips.
 //
 // The Airflow core tests load airflow-core/tests/unit/dag_processing/lang_sdk_fixtures/go_native.json
-// to check that Airflow still loads what this SDK writes. It is this test's output for every Dag of
-// test_dags.yaml. After a change to the serializer or to test_dags.yaml, rewrite it from the
-// repository root with
+// to check that Airflow still loads what this SDK writes. After a change to the serializer or to
+// test_dags.yaml, rewrite that file from the repository root with
 //
-//	go -C go-sdk test ./airflow -count=1 -run '^TestSerializeConformanceDags$' -args \
-//	  $PWD/scripts/ci/lang_sdk_serialization/test_dags.yaml \
-//	  $PWD/airflow-core/tests/unit/dag_processing/lang_sdk_fixtures/go_native.json
+//	uv run --project airflow-core python scripts/ci/lang_sdk_serialization/write_go_native.py
+//
+// which runs this test, turns each schedule string into the timetable that Airflow builds from it,
+// and leaves out the Dags that Airflow reads in steps the core tests skip.
 func TestSerializeConformanceDags(t *testing.T) {
 	args := flag.Args()
 	if len(args) != 2 {

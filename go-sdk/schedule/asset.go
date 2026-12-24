@@ -54,9 +54,12 @@ func Asset(condition airflow.AssetExpression, opts ...AssetOptions) airflow.Time
 }
 
 // AssetOrTime runs the Dag when the assets in the condition are ready or when the timetable says,
-// with Python's AssetOrTimeSchedule. The timetable is one that schedule built, other than
+// with Python's AssetOrTimeSchedule. The timetable is one that schedule or python built, other than
 // [Literal], [None] and a timetable that takes assets, and the Dag keeps its limit on active runs
-// and whether it creates runs.
+// and whether it creates runs. Airflow reads the timetable as an object, so a [Literal], which is a
+// schedule string, is refused here: build the schedule with a builder such as [CronDataInterval].
+// Airflow refuses [None] and a timetable that takes assets when it parses a Lang SDK Dag, though a
+// Python Dag may hold them.
 func AssetOrTime(
 	condition airflow.AssetExpression, timetable airflow.Timetable, opts ...AssetOptions,
 ) airflow.Timetable {

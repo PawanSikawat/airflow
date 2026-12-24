@@ -188,11 +188,91 @@ Dag and task options
     loaded := dag.Task(loadRows, airflow.Inputs(summarized), airflow.TaskSpec{Retries: 2})
 
 ``Schedule`` accepts ``@once``, ``@continuous``, a cron preset such as ``@daily``, or a cron expression. Leave it
-empty for a Dag that only runs when triggered. A cron schedule runs in UTC.
+empty for a Dag that only runs when triggered. A cron schedule runs in UTC. A timetable that a string cannot say is
+set in ``Timetable`` instead, as described in :ref:`go-sdk/assets-and-schedules`.
 
 Every task of the Dag runs in the Go bundle, so it needs a queue that
 :ref:`queue_to_coordinator <go-sdk/coordinator-config>` sends to the Go coordinator. Set ``Queue`` once on the
 ``DagSpec`` and each task inherits it. A task's own ``Queue`` wins over the Dag's.
+
+.. _go-sdk/assets-and-schedules:
+
+Assets and schedules
+~~~~~~~~~~~~~~~~~~~~
+
+A Dag runs on a ``Schedule`` string, or on a timetable that you build and pass to ``DagSpec.Timetable``. A task lists
+the assets it reads and writes with ``Inlets`` and ``Outlets``, and a Dag can run when assets have events, as in
+Python (see :ref:`language-sdks/assets`). ``airflow.Asset``, ``airflow.AssetAlias`` and ``airflow.AssetRef`` are
+structs, ``airflow.AllOf`` and ``airflow.AnyOf`` make conditions, and the packages ``schedule``, ``mapper`` and
+``python`` make the rest:
+
+.. code-block:: go
+
+    orders := airflow.Asset{
+        Name:  "orders",
+        URI:   "s3://lake/orders",
+        Group: "sales",
+        Extra: airflow.AssetExtra{"owner": "sales"},
+    }
+    exports := airflow.AssetAlias{Name: "daily_exports", Group: "sales"}
+
+    dag := airflow.Dag("reports", airflow.DagSpec{
+        Timetable: schedule.AssetOrTime(orders, schedule.Cron("0 3 * * *", "UTC")),
+        Queue:     "golang",
+    })
+    dag.Task(load, airflow.TaskSpec{
+        Inlets:  []airflow.AssetLike{orders},
+        Outlets: []airflow.AssetLike{exports},
+    })
+
+A ``DagSpec`` sets one of ``Schedule`` and ``Timetable``. ``schedule.Literal`` wraps a schedule string as a timetable,
+and a Dag with neither runs only when triggered. A schedule string is sent as typed and Airflow builds the timetable
+from it, so a Go Dag follows
+:ref:`[scheduler] create_cron_data_intervals <config:scheduler__create_cron_data_intervals>` as a Python Dag does.
+A timetable is built with the arguments of the Python timetable of the same name. A required argument is a parameter,
+and optional ones are a trailing options struct that you leave out when Airflow's default should decide. A timetable
+or a partition mapper that a plugin provides, and the trigger of an ``AssetWatcher``, are Python classes: name them
+with ``python.TimetableRef``, ``python.PartitionMapperRef`` and ``python.TriggerRef``, and pass their constructor
+arguments as ``python.Kwargs``.
+
+.. note::
+
+   * The SDK sends asset names and URIs as typed. Airflow normalizes a URI with the handler of its scheme when it
+     parses the Dag, so ``FILE:///tmp/Customers/`` and ``file:///tmp/Customers`` are one asset.
+   * A timezone name is checked by Airflow, not by the SDK, because the zones a Go program knows depend on the system
+     it runs on. A name that is no zone makes the Dag an import error.
+   * A Dag runs a cron schedule string in UTC, whatever ``[core] default_timezone`` is and whatever the location of
+     its ``StartDate``. Python uses the timezone of the ``start_date`` or ``[core] default_timezone``, which a Go
+     bundle cannot read, so build the schedule with ``schedule.Cron`` and a timezone when the zone matters.
+   * ``airflow.AllOf()`` and ``airflow.AnyOf()`` accept no item, as Python's ``AssetAll()`` does, and nest as written:
+     Go has no operator that flattens a condition as Python's ``&`` does.
+   * A Dag on ``schedule.Continuous()`` or ``"@continuous"`` has to set ``MaxActiveRuns`` to 1: ``airflow.Dag`` panics
+     for more, and Airflow refuses a Dag that leaves it unset, as it does a Python Dag, because the default of
+     ``[core] max_active_runs_per_dag`` is 16. A Dag with ``Catchup`` needs a ``StartDate`` unless its timetable never
+     runs by itself, as ``schedule.None()`` and ``schedule.PartitionedAtRuntime()`` never do.
+   * The SDK checks only the shape of a cron expression, as ``schedule.Cron`` or a schedule string takes it: a preset,
+     or five to seven fields. Airflow checks the values when it parses the Dag, so ``"99 99 99 99 99"`` makes the Dag
+     an import error for that Dag alone.
+   * An asset's ``Extra`` and the arguments of a Python reference take a string, a bool, ``nil``, a slice, an array, a
+     map with string keys and a number of an integer or float type. Anything else is refused, where converting it would
+     change it silently: a struct, ``time.Time`` in an ``Extra``, a ``json.Number``, a ``*big.Int`` or a
+     ``*big.Float``. Pass a string to keep digits. A reference also takes a ``time.Time``, a ``time.Duration`` and an
+     ``airflow.AssetExpression``.
+   * An empty ``Group`` is the group ``asset``. Go cannot tell it from an unset one, so it cannot send the empty
+     group that Python's ``Asset(group="")`` would.
+   * ``schedule.AssetOrTime`` and ``schedule.AssetAndTime`` take no ``schedule.Literal``, no ``schedule.None()`` and no
+     timetable that takes assets. Airflow reads the timetable inside them as an object, not as a schedule string, so
+     build the schedule with a builder such as ``schedule.CronDataInterval``. Airflow refuses ``None`` and a timetable
+     that takes assets there when it parses a Lang SDK Dag, though a Python Dag may hold them.
+   * An asset has no ``description`` and no subclass such as Python's ``Dataset``. A trigger has to be a Python class,
+     since a trigger written in Go is not supported.
+   * Task outlets are declared and sent to Airflow, which shows an ``Asset`` or an ``AssetAlias`` among them as a
+     dependency of the Dag, and an ``AssetRef`` as none. The runtime does not report them when a task succeeds, so a
+     task emits no asset event.
+   * A check of the SDK that fails, such as an invalid ``Asset``, an invalid timetable argument or a string of an
+     asset or a timetable that is not valid UTF-8, panics in ``airflow.Dag`` or in the method that adds the task.
+     The panic ends the parse of the whole bundle, so the Dag processor reports an import error for every Dag of
+     the bundle, not only for the invalid one.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -1573,8 +1653,8 @@ With more than one ``ExecutableCoordinator``, map each Dag bundle that holds Go 
 Their tasks run from the same Dag bundle, at the version their Dag run was created with, so a Dag declared in Go
 needs no coordinator option to find its bundle.
 
-A bundle that cannot be read, or whose Dags fail a check, shows up as an import error, and the other Dags keep
-working.
+A bundle that cannot be read, or whose Dags fail a check, shows up as an import error, and the Dags of the other
+bundles keep working.
 
 Python Dag with stub TaskHandler
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1672,9 +1752,11 @@ read from.
 Limitations
 -----------
 
-* **A Dag declared in Go does not cover everything.** Assets, Dag params, custom timetables and
-  human-in-the-loop tasks have no Go form. Declare such a Dag in Python,
-  and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A Dag declared in Go does not cover everything.** Dag params and human-in-the-loop tasks have no Go form.
+  Declare such a Dag in Python, and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
+* **A task cannot use its assets at run time.** It cannot emit outlet events, read inlet events or the events that
+  triggered the run, or use the asset state store. A Dag has no Go form of Python's ``@asset`` decorator, which
+  defines an asset together with the task that produces it, and a trigger cannot be written in Go.
 * **Template fields differ from Python's.** An operator's template fields are rendered with the built-in macros
   only: no ``user_defined_macros``, no ``template_ext`` files and no Dag ``params`` defaults, and the result is a
   string.

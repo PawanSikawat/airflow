@@ -132,7 +132,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | **Dag definition** |  |  |  |  |  |
 | capability: `dag-definition-authoring` | SHOULD | ✓ | 3.4.0 | 1.0.0 | airflow.Dag |
 | capability: `dag-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
-| capability: `timetable` | MAY † | ✗ | – | – | a schedule is a cron expression or preset only |
+| capability: `timetable` | MAY † | ✓ | 3.5.0 | 1.1.0 | package schedule, package mapper and python.TimetableRef |
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `dag-params` | MUST † | ✗ | – | – |  |
 | capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
@@ -149,14 +149,14 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `human-in-the-loop` | MAY † | ✗ | – | – |  |
 | capability: `task-test` | SHOULD † | ✗ | – | – | a task can be unit-tested with a Context from airflow.NewContext, but there is no local task runner yet; the "airflow tasks test" command does not take a Go Dag |
 | capability: `dag-test` | SHOULD † | ✗ | – | – | no local Dag runner yet; the "airflow dags test" command does not take a Go Dag |
-| capability: `asset-definition` | MAY † | ✗ | – | – |  |
-| capability: `asset-scheduling` | MAY † | ✗ | – | – |  |
+| capability: `asset-definition` | MAY † | ✓ | 3.5.0 | 1.1.0 | Asset, AssetAlias, AssetRef and AssetWatcher; package mapper for the partition mappers |
+| capability: `asset-scheduling` | MAY † | ✓ | 3.5.0 | 1.1.0 | schedule.Asset, AssetOrTime, AssetAndTime and PartitionedAsset; AssetWatcher |
 | capability: `mapped-task-groups` | MAY † | ✗ | – | – |  |
 | capability: `mapped-operator-tasks` | MAY † | ✗ | – | – |  |
 | capability: `mapped-deciders` | MAY † | ✗ | – | – |  |
 | capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.MappedTask / TaskGroupRef.MappedTask |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | TaskGroupRef.Loop |
-| capability: `asset-inlets-outlets` | MAY † | ✗ | – | – |  |
+| capability: `asset-inlets-outlets` | MAY † | ✗ | – | – | declared and sent to Airflow; the runtime reports no task outlets, so no event |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no ReturnsDagResult field in TaskSpec yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.Sensor and BaseSensor; a sensor class takes Python's defaults |

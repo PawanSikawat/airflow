@@ -114,6 +114,7 @@ These Dags are declared entirely in Go:
 | `go_resumable`                                 | `native/resumable.go`         | `ExecuteResumable`: a retry reconnects to, resumes or replaces a job after a kill      |
 | `go_object_storage`                            | `native/objectstorage.go`     | `ObjectStoragePath`: paths as XComs and literals, file I/O, copy, move, no backend     |
 | `go_object_storage_stop`                       | `native/objectstorage_e2e.go` | A write that a stopped task interrupts commits nothing                                 |
+| `go_native_assets_*_e2e` (seven Dags)          | `native/assets.go`            | Schedules built with `schedule` and `mapper`, and a task with inlets and outlets       |
 | `go_dynamic_a`, `go_dynamic_b`, `go_dynamic_c` | `dynamic/` and `dags.yaml`    | One Dag per entry of `dags.yaml`, which changes the Dags with no rebuild               |
 
 `go_native_pipeline` reads two Variables. Set `go_native_cadence` to `weekly` to take the other branch of
@@ -144,6 +145,7 @@ The Python Dags in `go-sdk/dags/go_examples.py` declare stub tasks, and `bundle/
 | `go_sensors_stub`        | A stub task whose body is a Go sensor in reschedule mode                       |
 | `go_resumable_stub`      | A stub task whose body is a resumable job that a retry reconnects to           |
 | `go_object_storage_stub` | Stub tasks that read and return `ObjectStoragePath` values, and take a literal |
+| `go_assets_*_twin`       | The Python twin of each `go_native_assets_*_e2e` Dag, with the same schedule   |
 
 `go_resumable` and `go_resumable_stub` run their jobs on a mock job server,
 `airflow-e2e-tests/docker/mock-job-server.mjs`, whose address the Dags read from `MOCK_JOB_SERVER_URL`. Each task kills

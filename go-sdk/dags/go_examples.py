@@ -62,7 +62,20 @@ from __future__ import annotations
 import re
 from datetime import timedelta
 
-from airflow.sdk import ObjectStoragePath, dag, get_current_context, task, task_group
+from airflow.sdk import (
+    Asset,
+    AssetAlias,
+    AssetOrTimeSchedule,
+    CronTriggerTimetable,
+    DeltaTriggerTimetable,
+    ObjectStoragePath,
+    PartitionedAssetTimetable,
+    StartOfDayMapper,
+    dag,
+    get_current_context,
+    task,
+    task_group,
+)
 
 
 @task()
@@ -420,3 +433,40 @@ def go_object_storage_stub():
 
 
 go_object_storage_stub()
+
+
+_ORDERS = Asset(name="go_e2e_orders", uri="file:///tmp/go_e2e/orders")
+_CUSTOMERS = Asset(name="go_e2e_customers", uri="file:///tmp/go_e2e/Customers/")
+_EXPORTS = AssetAlias(name="go_e2e_exports", group="sales")
+
+
+@task.stub(queue="golang", inlets=[_CUSTOMERS], outlets=[_ORDERS, _EXPORTS])
+def work(): ...
+
+
+# The Python twin of each Dag of ``example/native/assets.go``: the same schedule, built with the Python classes. The
+# tests compare what Airflow reports for a Go Dag and for its twin.
+def _assets_twin(dag_id: str, schedule) -> None:
+    @dag(dag_id=dag_id, schedule=schedule, catchup=False, tags=["go-sdk-assets-twin"])
+    def twin():
+        work()
+
+    twin()
+
+
+_assets_twin(
+    "go_assets_cron_twin",
+    CronTriggerTimetable("0 3 * * *", timezone="Europe/Amsterdam", interval=timedelta(hours=1)),
+)
+_assets_twin("go_assets_delta_twin", DeltaTriggerTimetable(timedelta(hours=6), interval=timedelta(minutes=5)))
+_assets_twin("go_assets_any_twin", _ORDERS | _CUSTOMERS)
+_assets_twin("go_assets_all_twin", _ORDERS & _CUSTOMERS)
+_assets_twin(
+    "go_assets_or_time_twin",
+    AssetOrTimeSchedule(assets=_ORDERS, timetable=CronTriggerTimetable("0 0 * * *", timezone="UTC")),
+)
+_assets_twin(
+    "go_assets_partitioned_twin",
+    PartitionedAssetTimetable(assets=_ORDERS, default_partition_mapper=StartOfDayMapper(timezone="UTC")),
+)
+_assets_twin("go_assets_string_twin", "@daily")
