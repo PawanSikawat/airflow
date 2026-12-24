@@ -159,6 +159,10 @@ dags:
   "go_assets_stub":
     tasks:
       - "assets_report"
+  "go_callbacks_stub":
+    tasks:
+      - "stub_ok"
+      - "stub_fail"
   "go_loop_stub":
     tasks:
       - "refine.improve"

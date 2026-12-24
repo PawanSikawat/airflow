@@ -304,6 +304,31 @@ def go_task_context_stub():
 go_task_context_stub()
 
 
+def _notify_stub(context):
+    """Record that the Dag processor ran the Dag's own callback for a failed run."""
+    from callbacks_plugin import notify
+
+    notify("#stub", context)
+
+
+@task.stub(queue="golang")
+def stub_ok(): ...
+
+
+@task.stub(queue="golang")
+def stub_fail(): ...
+
+
+@dag(dag_id="go_callbacks_stub", on_failure_callback=_notify_stub)
+def go_callbacks_stub():
+    """Run Go handlers that succeed and fail: a stub task takes no callback, the Dag's own still runs."""
+    stub_ok()
+    stub_fail()
+
+
+go_callbacks_stub()
+
+
 @task()
 def words():
     return ["a", "bb", "", "ccc"]

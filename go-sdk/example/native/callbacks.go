@@ -19,8 +19,8 @@ package main
 
 // Callbacks and deadline alerts on a Dag definition.
 //
-// go_callbacks has Dag callbacks (a function and a Python callback), task callbacks of every kind and a
-// deadline alert. Trigger it with {"fail": true} to make boom fail. The other Dags each show one case: a
+// go_callbacks has Dag callbacks (a function and a Python callback), task callbacks of every kind, among
+// them ones that fail and panic, and a deadline alert. Trigger it with {"fail": true} to make boom fail. The other Dags each show one case: a
 // deadline that passes (go_callbacks_deadline), a Dag callback that fails (go_callbacks_throw), a task that
 // Airflow fails after its runtime is gone (go_callbacks_interrupt), a failure callback that holds its task
 // in running and a skipped task (go_callbacks_window), and a success callback that outlasts
@@ -93,7 +93,36 @@ func notifyTeam(ctx airflow.CallbackContext) error { return mark("notifyTeam", c
 func page(ctx airflow.CallbackContext) error       { return mark("page", ctx) }
 func pageTask(ctx airflow.CallbackContext) error   { return mark("pageTask", ctx) }
 
-func explode(airflow.CallbackContext) error { return errors.New("explode failed on purpose") }
+// explode marks that it ran, so a test can tell a callback that failed from one that never started.
+func explode(ctx airflow.CallbackContext) error {
+	if err := mark("explode", ctx); err != nil {
+		return err
+	}
+	return errors.New("explode failed on purpose")
+}
+
+// panicCallback marks that it ran and then panics.
+func panicCallback(ctx airflow.CallbackContext) error {
+	if err := mark("onSuccessPanic:"+taskName(ctx), ctx); err != nil {
+		return err
+	}
+	panic("onSuccessPanic panicked on purpose")
+}
+
+// failCallback marks that it ran and then returns an error.
+func failCallback(ctx airflow.CallbackContext) error {
+	if err := mark("onSuccessError:"+taskName(ctx), ctx); err != nil {
+		return err
+	}
+	return errors.New("onSuccessError failed on purpose")
+}
+
+func taskName(ctx airflow.CallbackContext) string {
+	if ti, ok := ctx.TaskInstance(); ok {
+		return ti.TaskID
+	}
+	return ""
+}
 
 // taskCallbacks marks every callback of a task under name.
 func taskCallbacks(task, name string) airflow.TaskSpec {
@@ -141,10 +170,18 @@ func newCallbacksDag() *airflow.DagRef {
 			),
 		}},
 	})
-	ok := dag.Task(
-		func(airflow.Context) (string, error) { return "fine", nil },
-		taskCallbacks("ok", "ok"),
-	)
+	// The success callbacks of ok are a function, one that fails, one that panics and a last one, which
+	// shows that the failures stop nothing and change nothing of the task.
+	okSpec := taskCallbacks("ok", "ok")
+	okSpec.OnSuccessCallback = []airflow.Callback{
+		okSpec.OnSuccessCallback[0],
+		airflow.CallbackFunc(failCallback),
+		airflow.CallbackFunc(panicCallback),
+		airflow.CallbackFunc(
+			func(ctx airflow.CallbackContext) error { return mark("onSuccessLast:ok", ctx) },
+		),
+	}
+	ok := dag.Task(func(airflow.Context) (string, error) { return "fine", nil }, okSpec)
 
 	retryDelay := 2 * time.Second
 	flakySpec := taskCallbacks("flaky", "flaky")
@@ -265,10 +302,8 @@ func newCallbacksOvertimeDag() *airflow.DagRef {
 				if err := mark("onSuccess:late_success:start", ctx); err != nil {
 					return err
 				}
-				select {
-				case <-time.After(time.Minute):
-				case <-ctx.Done():
-				}
+				// It ignores ctx.Done on purpose: the supervisor stops the runtime when the overtime is up.
+				time.Sleep(time.Minute)
 				return mark("onSuccess:late_success:end", ctx)
 			}),
 			python.CallbackRef(
