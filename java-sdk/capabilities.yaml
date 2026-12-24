@@ -293,3 +293,10 @@ capabilities:
       since: "3.5.0"
       sdk_version: "1.1.0"
       note: "@Airflow.TaskHandler.Sensor, or a BaseSensor class with Bundle.register"
+  provider-operators:
+    dag-definition:
+      supported: false
+      note: "no provider operator API"
+    stub-task-handler:
+      supported: false
+      note: "no provider runner"
