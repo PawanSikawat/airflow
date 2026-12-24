@@ -26,6 +26,7 @@ import pytest
 from ci.lang_sdk_serialization.compare import TEST_DAGS, compare, get_task_defaults
 from ci.lang_sdk_serialization.serialize_python import build_dag, build_deadline_alert, load_cases, receive
 
+from airflow.exceptions import SerializationError
 from airflow.serialization.serialized_objects import DagSerialization
 
 
@@ -352,3 +353,106 @@ def test_a_dag_that_airflow_refuses_with_another_error_fails_the_check(tmp_path)
             received_output,
             rejected={"conformance_timetable_bad_timezone": "must be about something else"},
         )
+
+
+def provider_case(**task: Any) -> dict[str, Any]:
+    return {"dag_id": "provider_case", "tasks": [{"task_id": "up"}, {"task_id": "put", **task}]}
+
+
+def test_a_provider_operator_serializes_its_arguments_as_python_does_for_a_wrapper():
+    dag = serialize("conformance_provider_operators")
+    tasks = get_tasks(dag)
+    put = tasks["put_full"]
+
+    assert (put["task_type"], put["_task_module"], put["is_stub"]) == (
+        "PutObject",
+        "example.provider.operators",
+        True,
+    )
+    assert put["template_fields"] == ["key", "body"]
+    assert "_arg_bindings" not in put
+    assert put["_operator_kwargs"] == [
+        {"name": "bucket", "kind": "literal", "value": "reports"},
+        {"name": "key", "kind": "literal", "value": "out/{{ ds }}.csv"},
+        {"name": "body", "kind": "xcom", "task_id": "extract"},
+        {"name": "size", "kind": "literal", "value": 12345678901},
+        {"name": "ratio", "kind": "literal", "value": 0.5},
+        {"name": "replace", "kind": "literal", "value": False},
+        {
+            "name": "timeout",
+            "kind": "literal",
+            "value": 90.5,
+            "value_schema": {"type": "number", "format": "duration-seconds"},
+        },
+        {"name": "tags", "kind": "literal", "value": {"team": "data", "env": "prod"}},
+        {"name": "parts", "kind": "literal", "value": [1, 2, 3]},
+    ]
+    assert [binding["name"] for binding in tasks["put_required"]["_operator_kwargs"]] == [
+        "bucket",
+        "key",
+        "body",
+    ]
+    assert tasks["extract"]["downstream_task_ids"] == ["put_full"]
+    assert tasks["stage.put_grouped"]["_operator_kwargs"][2] == {
+        "name": "body",
+        "kind": "xcom",
+        "task_id": "put_required",
+    }
+
+
+def test_use_operator_serializes_the_arguments_it_names_and_no_template_fields():
+    shell = get_tasks(serialize("conformance_provider_operators"))["shell"]
+
+    assert shell["template_fields"] == []
+    assert [binding["name"] for binding in shell["_operator_kwargs"]] == [
+        "append_env",
+        "bash_command",
+        "cwd",
+        "env",
+    ]
+    assert shell["_operator_kwargs"][2] == {"name": "cwd", "kind": "literal", "value": None}
+
+
+@pytest.mark.parametrize(
+    ("task", "message"),
+    [
+        pytest.param(
+            {"use_operator": {"class": "a.B", "arguments": {"z": 1, "a": 2}}},
+            "the arguments of use_operator are in name order",
+            id="unsorted-use-operator",
+        ),
+        pytest.param(
+            {
+                "provider_operator": {"class": "a.B", "arguments": {}},
+                "use_operator": {"class": "a.B", "arguments": {}},
+            },
+            "provider_operator and use_operator cannot both be set",
+            id="both",
+        ),
+        pytest.param(
+            {"provider_operator": {"class": "a.B", "params": [], "arguments": {}}, "upstream": ["up"]},
+            "takes its edges from result_of and order_edges",
+            id="upstream",
+        ),
+        pytest.param(
+            {"provider_operator": {"class": "a.B", "params": [], "arguments": {}}, "sensor": {}},
+            "cannot be combined with branch, sensor or trigger_dag_run",
+            id="sensor",
+        ),
+        pytest.param(
+            {
+                "provider_operator": {
+                    "class": "a.B",
+                    "params": ["x"],
+                    "template_fields": [],
+                    "arguments": {"x": {"result_of": "up"}},
+                }
+            },
+            "only a template field can take a task result",
+            id="result-of-a-field-that-is-not-a-template-field",
+        ),
+    ],
+)
+def test_a_provider_task_that_python_refuses_fails_the_build_or_the_serialization(task, message):
+    with pytest.raises((ValueError, SerializationError), match=message):
+        DagSerialization.to_dict(build_dag(provider_case(**task)))
