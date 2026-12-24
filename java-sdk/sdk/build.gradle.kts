@@ -494,7 +494,8 @@ abstract class GenerateDagDslTask : DefaultTask() {
                         "String",
                         quote(""),
                         null,
-                        "`\"@once\"`, `\"@continuous\"`, a cron expression, or empty for no schedule.",
+                        "`\"@once\"`, `\"@continuous\"` or a cron expression. Leave it out for no schedule; " +
+                            "a blank one is an import error for the Dag.",
                     ),
                 )
                 // The schema has no Dag-level queue; a Python Dag sets one through default_args instead.

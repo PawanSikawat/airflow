@@ -25,6 +25,7 @@ import org.apache.airflow.sdk.internal.GROUP_ID
 import org.apache.airflow.sdk.internal.SENSOR_CONFIG_KEYS
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
+import org.apache.airflow.sdk.internal.TimetableImpl
 import org.apache.airflow.sdk.internal.applySensorConfig
 import org.apache.airflow.sdk.internal.checkConfigValue
 import org.apache.airflow.sdk.internal.deriveJoinNodeIds
@@ -98,7 +99,7 @@ class DagDef(
    * It is the queue every task of the Dag runs on, unless the task sets its own `"queue"`, and it cannot be blank.
    *
    * @param key Airflow Dag setting name.
-   * @param value Value matching the key's schema type. Durations take
+   * @param value Value matching the key's schema type. `"schedule"` takes a [String] or a [Timetable]. Durations take
    *    [java.time.Duration], date-times [java.time.OffsetDateTime] or
    *    [java.time.Instant], string arrays any `Iterable` of `String`.
    * @return This Dag, for chaining.
@@ -109,8 +110,48 @@ class DagDef(
     key: String,
     value: Any?,
   ): DagDef {
-    dagConfig[key] = checkConfigValue("Dag", SchemaFields.DAG, key, value)
+    dagConfig[key] =
+      if (key == "schedule" &&
+        value != null &&
+        value !is String
+      ) {
+        checkTimetable(value)
+      } else {
+        checkConfigValue("Dag", SchemaFields.DAG, key, value)
+      }
     return this
+  }
+
+  /**
+   * Sets when the Dag runs, from a cron expression or a preset such as `"@daily"`, or `"@once"` or `"@continuous"`.
+   * Airflow builds the timetable from the string, so `[scheduler] create_cron_data_intervals` applies, as it does to a
+   * Python Dag.
+   *
+   * @param expression The schedule. A blank one, or one that is not the shape of a cron expression, is refused when the
+   *    Dag is serialized, which makes it an import error for this Dag alone.
+   * @return This Dag, for chaining.
+   */
+  fun schedule(expression: String): DagDef = config("schedule", expression)
+
+  /**
+   * Sets when the Dag runs, from a timetable built with [org.apache.airflow.sdk.schedule.Schedules] or
+   * [org.apache.airflow.sdk.python.Python.timetableRef].
+   *
+   * @param timetable The timetable.
+   * @return This Dag, for chaining.
+   * @throws IllegalArgumentException if [timetable] is not one of those.
+   */
+  fun schedule(timetable: Timetable): DagDef = config("schedule", timetable)
+
+  private fun checkTimetable(value: Any): Timetable {
+    require(value is TimetableImpl) {
+      if (value is Timetable) {
+        "Dag config 'schedule' takes a Timetable that Schedules or Python.timetableRef built; ${value.javaClass.name} is not one"
+      } else {
+        "Dag config 'schedule' takes a String or a Timetable, not ${value.javaClass.simpleName}"
+      }
+    }
+    return value
   }
 
   /**

@@ -45,6 +45,7 @@ import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
+import org.apache.airflow.sdk.internal.TimetableImpl
 import org.apache.airflow.sdk.internal.layeredSensorSettings
 import org.apache.airflow.sdk.provider.BaseSensor
 import org.apache.airflow.sdk.taskAssetForm
@@ -641,48 +642,75 @@ private fun applyDagConfig(
   config["is_paused_upon_creation"]?.let { data["is_paused_upon_creation"] = it }
 }
 
-// TODO: respect [scheduler] create_cron_data_intervals like Python's
-// _create_timetable; the JVM bundle cannot read airflow.cfg, so the
-// supervisor must send those flags over the coordinator protocol first.
-// The same gap applies to [core] default_timezone, which Python's
-// _extract_tz uses for a Dag with no start date; this uses UTC.
-// The TypeScript SDK waits on the same flag; tracked at
-// https://github.com/apache/airflow/issues/67938
+/**
+ * What a Dag sends as `timetable`: a schedule string as the author typed it, the stored form of a `NullTimetable` for none,
+ * or a timetable's own form. Airflow's Dag processor builds the timetable from a string, so a preset is expanded there
+ * and `[scheduler] create_cron_data_intervals` applies, as it does to a Python Dag.
+ *
+ * Also checks what Python's Dag checks once it has a timetable: `max_active_runs` of at most one for a timetable that
+ * allows one active run (an unset one is left to Airflow, which fills in its configured default and checks that), and a
+ * `start_date` for `catchup` on one that creates runs.
+ */
 private fun serializeTimetable(
   dagId: String,
   config: Map<String, Any>,
-): Map<String, Any?> =
-  when (val schedule = config["schedule"] as String?) {
-    null -> mapOf("__type" to "airflow.timetables.simple.NullTimetable", "__var" to emptyMap<String, Any?>())
-    "@once" -> mapOf("__type" to "airflow.timetables.simple.OnceTimetable", "__var" to emptyMap<String, Any?>())
-    "@continuous" ->
-      mapOf("__type" to "airflow.timetables.simple.ContinuousTimetable", "__var" to emptyMap<String, Any?>())
+): Any? {
+  val schedule = config["schedule"]
+  val timetable = schedule as? TimetableImpl
+  val limit: Int?
+  val canBeScheduled: Boolean
+  val name: String
+  when {
+    schedule == null -> {
+      limit = null
+      canBeScheduled = false
+      name = "no schedule"
+    }
+    timetable != null -> {
+      limit = timetable.activeRunsLimit
+      canBeScheduled = timetable.canBeScheduled
+      name = timetable.name
+    }
     else -> {
-      val expression = CRON_PRESETS[schedule] ?: schedule
-      require(isCronExpression(expression)) {
-        "Schedule '$schedule' of Dag '$dagId' is not a cron expression or a preset " +
-          "(${(CRON_PRESETS.keys + CRON_ALIASES).joinToString()}, @once, @continuous); a schedule the " +
+      val text = schedule as String
+      require(text == "@once" || text == "@continuous" || isCronExpression(text)) {
+        "Schedule '$text' of Dag '$dagId' is not a cron expression or a preset " +
+          "(${CRON_PRESET_NAMES.joinToString()}, @once, @continuous); a schedule the " +
           "scheduler cannot parse would leave the Dag unschedulable"
       }
-      mapOf(
-        "__type" to "airflow.timetables.trigger.CronTriggerTimetable",
-        "__var" to
-          mapOf(
-            "expression" to expression,
-            "timezone" to dagTimezone(config),
-            "interval" to 0.0,
-            "run_immediately" to false,
-          ),
-      )
+      limit = if (text == "@continuous") 1 else null
+      canBeScheduled = true
+      name = "\"$text\""
     }
   }
+  val configured = (config["max_active_runs"] as? Number)?.toLong()
+  require(limit == null || configured == null || configured <= limit) {
+    "Dag '$dagId' schedule is $name, which allows at most $limit active Dag run at a time; set max_active_runs to $limit or less"
+  }
+  require(config["catchup"] != true || !canBeScheduled || "start_date" in config) {
+    "Dag '$dagId' sets catchup to true, which needs a start_date to catch up from; set start_date"
+  }
+  return when {
+    timetable != null -> timetable.wire ?: noTimetable()
+    schedule == null -> noTimetable()
+    else -> schedule
+  }
+}
+
+/**
+ * How Python stores a Dag that has no schedule. The Dag processor would also take `null`, but Airflow validates the
+ * recorded payloads of the runtimes against a schema that types the timetable as an object, so this is what is sent.
+ */
+private fun noTimetable(): Map<String, Any?> =
+  mapOf("__type" to "airflow.timetables.simple.NullTimetable", "__var" to emptyMap<String, Any?>())
 
 /**
  * The Dag's timezone, as Python's `encode_timezone` writes it: `"UTC"` for a
  * zero offset, otherwise the offset in seconds.
  *
  * Python takes it from `start_date`, so a cron schedule runs in the zone the
- * Dag's start date was written in. A Dag with no start date runs in UTC.
+ * Dag's start date was written in. A Dag with no start date runs in UTC, where Python
+ * uses `[core] default_timezone`, which a JVM bundle cannot read.
  */
 private fun dagTimezone(config: Map<String, Any>): Any =
   (config["start_date"] as? OffsetDateTime)
@@ -691,20 +719,14 @@ private fun dagTimezone(config: Map<String, Any>): Any =
     ?.takeIf { it != 0 }
     ?: "UTC"
 
-/**
- * Presets expanded the way `CronMixin.__init__` expands them, so the
- * serialized expression is the one Python records, which the Dag's summary and
- * its hash are both taken from. Mirrors `airflow.utils.dates.cron_presets`.
- */
-private val CRON_PRESETS =
-  mapOf(
-    "@hourly" to "0 * * * *",
-    "@daily" to "0 0 * * *",
-    "@weekly" to "0 0 * * 0",
-    "@monthly" to "0 0 1 * *",
-    "@quarterly" to "0 0 1 */3 *",
-    "@yearly" to "0 0 1 1 *",
-  )
+/** The presets the author can type, which Airflow expands when it builds the timetable from the schedule string. */
+internal val CRON_PRESET_NAMES = listOf("@hourly", "@daily", "@weekly", "@monthly", "@quarterly", "@yearly", "@midnight", "@annually")
+
+/** What `cron_presets` of Airflow's core expands, which core matches as typed, so `@QUARTERLY` is not one. */
+private val CORE_PRESETS = setOf("@hourly", "@daily", "@weekly", "@monthly", "@quarterly", "@yearly")
+
+/** The aliases croniter reads itself, in any letter case, which is how it takes `@DAILY` and `@midnight`. */
+private val CRON_ALIASES = setOf("@midnight", "@annually", "@hourly", "@daily", "@weekly", "@monthly", "@yearly")
 
 /** One value in a cron field: a number, `*`, `?`, or a three-letter month or weekday name. */
 private const val CRON_VALUE = "(\\d+|\\*|\\?|[A-Z]{3})"
@@ -717,25 +739,20 @@ private val CRON_ELEMENT =
   Regex("$CRON_VALUE(-$CRON_VALUE)?([/#]\\d+)?[LW]*|L(-\\d+)?|LW", RegexOption.IGNORE_CASE)
 
 /**
- * Aliases croniter accepts that `cron_presets` does not expand, so Python
- * stores them unexpanded and so does this.
- */
-private val CRON_ALIASES = setOf("@midnight", "@annually")
-
-/**
- * Whether [expression] has the shape croniter accepts: five or six
- * space-separated fields of cron characters, or an `@` alias.
+ * Whether [expression] has the shape Airflow's Dag processor accepts, which is what croniter reads once core has
+ * expanded its own presets: five to seven fields separated by ASCII white space, where any amount of it may also begin
+ * or end the expression, or an alias taken as typed, with no white space around it. Core matches its presets
+ * (`@quarterly` among them) by case, and croniter its aliases without.
  *
- * A shape check, not a parse: croniter validates the ranges, and repeating
- * that here would be a second implementation to keep in step. What it catches
- * is prose, such as `"every tuesday"`, which would otherwise be written into a
- * Dag the scheduler then fails to build a timetable for.
+ * A shape check, not a parse: croniter validates the values and the ranges, so `99 99 99 99 99` has the shape and
+ * fails when Airflow parses the Dag, as an import error for it. Repeating that here would be a second implementation
+ * to keep in step. What this catches is prose, such as `"every tuesday"`, which would otherwise be written into a Dag
+ * the scheduler then fails to build a timetable for.
  */
-private fun isCronExpression(expression: String): Boolean {
-  val trimmed = expression.trim()
-  if (trimmed.startsWith("@")) return trimmed in CRON_PRESETS || trimmed in CRON_ALIASES
-  val fields = trimmed.split(Regex("\\s+"))
-  return fields.size in 5..6 &&
+internal fun isCronExpression(expression: String): Boolean {
+  if (expression in CORE_PRESETS || expression.lowercase() in CRON_ALIASES) return true
+  val fields = Regex("[^ \\t\\n\\r\\u000B\\u000C]+").findAll(expression).map { it.value }.toList()
+  return fields.size in 5..7 &&
     fields.all { field -> field.split(',').all { CRON_ELEMENT.matches(it) } }
 }
 

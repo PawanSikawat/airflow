@@ -157,34 +157,13 @@ internal class SerdeTest {
   }
 
   @Test
-  @DisplayName("Should map schedule strings to the matching timetable")
-  fun shouldMapScheduleToTimetable() {
-    val cron = serializeDag(DagDef("d").config("schedule", "@daily"), "", ".")
-    assertEquals(
-      mapOf(
-        "__type" to "airflow.timetables.trigger.CronTriggerTimetable",
-        "__var" to
-          mapOf(
-            "expression" to "0 0 * * *",
-            "timezone" to "UTC",
-            "interval" to 0.0,
-            "run_immediately" to false,
-          ),
-      ),
-      cron["timetable"],
-    )
-
-    val once = serializeDag(DagDef("d").config("schedule", "@once"), "", ".")
-    assertEquals(
-      mapOf("__type" to "airflow.timetables.simple.OnceTimetable", "__var" to emptyMap<String, Any?>()),
-      once["timetable"],
-    )
-
-    val continuous = serializeDag(DagDef("d").config("schedule", "@continuous"), "", ".")
-    assertEquals(
-      mapOf("__type" to "airflow.timetables.simple.ContinuousTimetable", "__var" to emptyMap<String, Any?>()),
-      continuous["timetable"],
-    )
+  @DisplayName("Should send a schedule string as typed, for Airflow to turn into a timetable")
+  fun shouldSendScheduleString() {
+    listOf("@daily", "@once", "0 3 * * *", "@midnight").forEach { schedule ->
+      assertEquals(schedule, serializeDag(DagDef("d").config("schedule", schedule), "", ".")["timetable"])
+    }
+    val continuous = serializeDag(DagDef("d").config("schedule", "@continuous").config("max_active_runs", 1), "", ".")
+    assertEquals("@continuous", continuous["timetable"])
   }
 
   @Test
@@ -421,13 +400,10 @@ internal class SerdeTest {
     val serialized = serializeDag(dag, "", ".")
 
     assertEquals(19800, serialized["timezone"])
-    assertEquals(19800, (serialized["timetable"] as Map<*, *>)["__var"].let { (it as Map<*, *>)["timezone"] })
+    assertEquals("0 3 * * *", serialized["timetable"])
   }
 
-  private fun cronExpression(schedule: String): Any? {
-    val timetable = serializeDag(DagDef("d").config("schedule", schedule), "", ".")["timetable"] as Map<*, *>
-    return (timetable["__var"] as Map<*, *>)["expression"]
-  }
+  private fun cronExpression(schedule: String): Any? = serializeDag(DagDef("d").config("schedule", schedule), "", ".")["timetable"]
 
   @Test
   @DisplayName("Should accept every cron schedule croniter does")
@@ -442,11 +418,11 @@ internal class SerdeTest {
   }
 
   @Test
-  @DisplayName("Should serialize croniter's @midnight and @annually aliases unexpanded")
-  fun shouldKeepCronAliasesUnexpanded() {
-    assertEquals("@midnight", cronExpression("@midnight"))
-    assertEquals("@annually", cronExpression("@annually"))
-    assertEquals("0 0 * * *", cronExpression("@daily"))
+  @DisplayName("Should send every preset as typed, for Airflow to expand")
+  fun shouldSendPresetsAsTyped() {
+    listOf("@midnight", "@annually", "@daily", "@hourly", "@weekly", "@monthly", "@quarterly", "@yearly").forEach {
+      assertEquals(it, cronExpression(it))
+    }
   }
 
   @Test
@@ -495,6 +471,38 @@ internal class SerdeTest {
       ),
       result["import_errors"],
     )
+  }
+
+  @Test
+  @DisplayName("Should report a Dag with a blank schedule as an import error and still load the others")
+  fun shouldReportBlankScheduleAsImportErrorAndLoadTheRest() {
+    val request =
+      DagFileParseRequest().also {
+        it.file = "/bundles/app/dags.jar"
+        it.bundlePath = "/bundles"
+      }
+    val tasked = DagDef("healthy").addTask(TaskDef("t", SerdeNoopTask::class.java))
+
+    listOf("", " ", "\t").forEach { blank ->
+      val broken = DagDef("blank").schedule(blank)
+
+      val result = parseDags(Bundle(listOf(broken, tasked)), request)
+
+      val loaded =
+        (result["serialized_dags"] as List<*>).map { dag ->
+          (((dag as Map<*, *>)["data"] as Map<*, *>)["dag"] as Map<*, *>)["dag_id"]
+        }
+      assertEquals(listOf("healthy"), loaded)
+      assertEquals(
+        mapOf(
+          "app/dags.jar" to
+            "Dag \"blank\": Schedule '$blank' of Dag 'blank' is not a cron expression or a preset " +
+            "(@hourly, @daily, @weekly, @monthly, @quarterly, @yearly, @midnight, @annually, @once, @continuous); a schedule the " +
+            "scheduler cannot parse would leave the Dag unschedulable",
+        ),
+        result["import_errors"],
+      )
+    }
   }
 
   @Test
