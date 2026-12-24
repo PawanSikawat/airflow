@@ -261,6 +261,19 @@ an asset, an alias or a reference, as Python's ``triggering_asset_events`` does:
         actx.Logger().Info("triggered by", "run", event.SourceRunID, "extra", event.Extra)
     }
 
+``airflow.InletEvents`` reads the events of an inlet, with the filters of Python's ``inlet_events``:
+
+.. code-block:: go
+
+    recent, err := airflow.InletEvents(actx, orders).Query(actx, airflow.InletEventQueryParams{
+        After:                     time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+        Order:                     airflow.Descending,
+        Limit:                     10,
+        PartitionKeyRegexpPattern: "^2026-12-",
+        Extra:                     map[string]string{"region": "eu"},
+    })
+    oldest, err := airflow.InletEvents(actx, orders).First(actx)
+
 .. note::
 
    * The SDK sends asset names and URIs as typed. Airflow normalizes a URI with the handler of its scheme when it
@@ -311,6 +324,18 @@ an asset, an alias or a reference, as Python's ``triggering_asset_events`` does:
      asset and a failed request panic, which ends the task as failed. On a context that no runtime made, such as the
      one ``airflow.NewContext`` builds, it returns nil, where ``actx.OutletEvents`` returns an accessor that fails.
      ``SourceMapIndex`` is -1 for an event made by a task that is not mapped, and nil for an event that no task made.
+   * ``airflow.InletEvents`` matches an asset to an inlet by its name and its URI as Airflow stores it, a reference
+     to an inlet asset by its name or its URI, and an alias to an inlet alias by its name. An inlet that is a
+     reference is the asset it points at. An asset, alias or reference that is not an inlet makes every method of the
+     accessor return an error, before the request for the events, though the runtime may first look up a reference
+     or have a URI normalized to tell. ``First`` and ``Last`` return nil when there is no event, and an error when
+     the params set ``Limit`` or ``Order``, even ``Ascending``, which they set themselves. An unset ``Order`` is
+     ``Ascending``, oldest first. A filter that is unset is the zero value: the zero time, ``""``, 0 and a nil map.
+     A negative ``Limit`` is an error, where Airflow's database would fail the query, and so is an ``Extra`` key that
+     contains ``=``, which Airflow reads as the end of the key. The names are core's, so the regular expression
+     filter is ``PartitionKeyRegexpPattern``. A string of a filter has to be valid UTF-8.
+   * An inlet event has ``SourceMapIndex`` -1 when a task that is not mapped made it, and nil when no task did. A
+     client that cannot read inlet events, such as a test double, gets an accessor whose methods return an error.
    * A task that fails, retries or is skipped reports no event. A loop gate and a task from ``airflow.TriggerDagRun``
      report their outlets when they succeed. A reference that points at no asset makes the accessor return an error
      from every method, and ``actx.OutletEvents`` returns one from a context that no runtime made, such as the one
@@ -1818,9 +1843,9 @@ Limitations
 
 * **A Dag declared in Go does not cover everything.** Dag params and human-in-the-loop tasks have no Go form.
   Declare such a Dag in Python, and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
-* **A task cannot use all of its assets at run time.** It cannot read inlet events or use the asset state store. A
-  Dag has no Go form of Python's ``@asset`` decorator, which defines an asset together with the task that produces
-  it, and a trigger cannot be written in Go.
+* **A task cannot use all of its assets at run time.** It cannot use the asset state store. A Dag has no Go form of
+  Python's ``@asset`` decorator, which defines an asset together with the task that produces it, and a trigger
+  cannot be written in Go.
 * **Template fields differ from Python's.** An operator's template fields are rendered with the built-in macros
   only: no ``user_defined_macros``, no ``template_ext`` files and no Dag ``params`` defaults, and the result is a
   string.

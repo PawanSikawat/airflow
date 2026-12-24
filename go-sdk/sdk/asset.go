@@ -17,7 +17,10 @@
 
 package sdk
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // AssetExtra is the extra of an asset or of an asset event: a JSON object. It is an alias of
 // map[string]any, so a plain map literal fits.
@@ -28,9 +31,12 @@ type AssetExtra = map[string]any
 // for a reference, and AliasName for an alias.
 type AssetKey struct{ Name, URI, AliasName string }
 
-// AssetKeyer is implemented by every asset type of package airflow. It exists because package sdk
-// cannot import package airflow.
+// AssetKeyer is implemented by every asset type of package airflow, and by [AssetKey] itself. It exists
+// because package sdk cannot import package airflow.
 type AssetKeyer interface{ AssetKey() AssetKey }
+
+// AssetKey returns the key itself, so that a key can be passed where an [AssetKeyer] is taken.
+func (k AssetKey) AssetKey() AssetKey { return k }
 
 // AssetInfo is an asset as an event names it. Group is empty for an event that triggered a Dag run,
 // which carries no group.
@@ -56,4 +62,76 @@ type TriggeringAssetEvent struct {
 	SourceAliases []string
 	// PartitionKey is the partition key of the event, empty when it has none.
 	PartitionKey string
+}
+
+// SortOrder is the order of the events a query returns, by time. Its zero value is unset, which is
+// oldest first as Python's InletEventsAccessor does by default.
+type SortOrder int
+
+const (
+	// Ascending is oldest first, which is also what an unset order means.
+	Ascending SortOrder = iota + 1
+	// Descending is newest first.
+	Descending
+)
+
+// InletEventQueryParams are the filters of an inlet event query, as Python's InletEventsAccessor
+// methods are. A filter that is not set is not sent.
+type InletEventQueryParams struct {
+	// After and Before keep the events at or after, and at or before, an instant. The zero time is unset.
+	After, Before time.Time
+	// Order is the order of the events, oldest first when it is unset. First and Last refuse any
+	// Order, even Ascending, because each sets its own.
+	Order SortOrder
+	// Limit is the most events to return. 0 is no limit, and a negative Limit is refused.
+	Limit int
+	// PartitionKey keeps the events with exactly this partition key. "" is unset.
+	PartitionKey string
+	// PartitionKeyRegexpPattern keeps the events whose partition key matches a regular expression, which
+	// Airflow's database evaluates. "" is unset.
+	PartitionKeyRegexpPattern string
+	// Extra keeps the events whose extra holds each of these strings under these keys. A key cannot
+	// contain "=", which Airflow reads as the end of the key, so a key that does is refused.
+	Extra map[string]string
+}
+
+// AssetEvent is an event of an asset, as an inlet of a task reads it with [InletEventAccessor].
+type AssetEvent struct {
+	ID        int
+	Timestamp time.Time
+	// Extra is the extra of the event, empty when it has none.
+	Extra AssetExtra
+	Asset AssetInfo
+	// SourceDagID, SourceTaskID and SourceRunID name the task instance that made the event, and are
+	// empty for an event no task made.
+	SourceDagID, SourceTaskID, SourceRunID string
+	// SourceMapIndex is the map index of that task instance, which is -1 for a task that is not mapped,
+	// and nil for an event no task made.
+	SourceMapIndex *int
+	// PartitionKey is the partition key of the event, empty when it has none.
+	PartitionKey string
+}
+
+// InletEventAccessor reads the events of one inlet of the task. Get one with airflow.InletEvents. Each
+// call asks Airflow, and nothing is kept. A call returns an error when the asset is not an inlet of
+// the task.
+type InletEventAccessor interface {
+	// Query returns the events that params selects, at most one params, oldest first unless Order says
+	// otherwise.
+	Query(ctx context.Context, params ...InletEventQueryParams) ([]AssetEvent, error)
+	// First returns the oldest event that params selects, or nil when there is none. It returns an
+	// error when params sets Limit or Order, which it sets itself.
+	First(ctx context.Context, params ...InletEventQueryParams) (*AssetEvent, error)
+	// Last returns the newest event that params selects, or nil. It returns an error for the same
+	// params as First.
+	Last(ctx context.Context, params ...InletEventQueryParams) (*AssetEvent, error)
+}
+
+// AssetClient reads the events of the inlets of the running task instance. It is not part of [Client],
+// so a fake client that implements Client keeps compiling; the client the runtime gives a task
+// implements it. See airflow.InletEvents.
+type AssetClient interface {
+	// InletEvents returns the accessor of the events of an inlet. Its methods return an error when
+	// asset is not an inlet of the task.
+	InletEvents(asset AssetKeyer) InletEventAccessor
 }

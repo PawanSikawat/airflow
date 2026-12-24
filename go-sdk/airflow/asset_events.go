@@ -18,6 +18,7 @@
 package airflow
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -209,4 +210,75 @@ func (c Context) TriggeringAssetEvents(asset AssetLike) []sdk.TriggeringAssetEve
 		panic("airflow.TriggeringAssetEvents: " + err.Error())
 	}
 	return events
+}
+
+type (
+	// InletEventQueryParams are the filters of an inlet event query. See [sdk.InletEventQueryParams].
+	InletEventQueryParams = sdk.InletEventQueryParams
+
+	// InletEventAccessor reads the events of one inlet. See [sdk.InletEventAccessor].
+	InletEventAccessor = sdk.InletEventAccessor
+
+	// AssetEvent is an event of an asset that an inlet query returns. See [sdk.AssetEvent].
+	AssetEvent = sdk.AssetEvent
+
+	// TriggeringAssetEvent is an event that caused the Dag run. See [sdk.TriggeringAssetEvent].
+	TriggeringAssetEvent = sdk.TriggeringAssetEvent
+)
+
+// The orders of an inlet event query, by time.
+const (
+	// Ascending is oldest first, which is also what an unset order means.
+	Ascending = sdk.Ascending
+	// Descending is newest first.
+	Descending = sdk.Descending
+)
+
+// InletEvents returns the accessor of the events of asset, an inlet of the task, as Python's
+// inlet_events does:
+//
+//	recent, err := airflow.InletEvents(actx, orders).Query(actx, airflow.InletEventQueryParams{
+//		Order: airflow.Descending, Limit: 10, PartitionKeyRegexpPattern: "^2026-12-",
+//	})
+//
+// An asset is matched by its name and its URI as Airflow stores it, so a value need not be the one
+// that declares the inlet, and a URI of the same name that differs is another asset. A reference
+// matches an inlet asset by its name, or by its URI, and an inlet that is a reference is the asset it
+// points at. An alias matches an inlet alias by its name. Every method of the accessor asks Airflow and
+// returns an error when the asset is not an inlet.
+//
+// A client that cannot read inlet events, such as a test double, gets an accessor whose methods return
+// an error, and not one that claims there are no events. So does a nil or invalid asset.
+func InletEvents(actx Context, asset AssetLike) InletEventAccessor {
+	ref, err := assetRefOf("airflow.InletEvents", asset)
+	if err != nil {
+		return inletEventsError{err}
+	}
+	reader, ok := actx.Client().(sdk.AssetClient)
+	if !ok {
+		return inletEventsError{errors.New(
+			"airflow.InletEvents: this client cannot read inlet events, such as a test double")}
+	}
+	return reader.InletEvents(ref.Key)
+}
+
+// inletEventsError is the accessor that returns the error from every method.
+type inletEventsError struct{ err error }
+
+func (e inletEventsError) Query(
+	context.Context,
+	...InletEventQueryParams,
+) ([]sdk.AssetEvent, error) {
+	return nil, e.err
+}
+
+func (e inletEventsError) First(
+	context.Context,
+	...InletEventQueryParams,
+) (*sdk.AssetEvent, error) {
+	return nil, e.err
+}
+
+func (e inletEventsError) Last(context.Context, ...InletEventQueryParams) (*sdk.AssetEvent, error) {
+	return nil, e.err
 }

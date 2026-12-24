@@ -61,9 +61,11 @@ func TestTheCapabilitiesThatAuthoringAndParsingMakeTrueAreDeclared(t *testing.T)
 func TestTheCapabilitiesThatTheRuntimeMakesTrueAreDeclared(t *testing.T) {
 	m := readManifest(t)
 	emit := m.Capabilities["asset-event-emit"]
+	read := m.Capabilities["asset-event-read"]
 	dagDefinition := m.Capabilities["asset-inlets-outlets"]["dag-definition"].(map[string]any)
 	for name, capability := range map[string]map[string]any{
 		"asset-event-emit":                         emit,
+		"asset-event-read":                         read,
 		"asset-inlets-outlets in a Dag definition": dagDefinition,
 	} {
 		assert.Equal(t, true, capability["supported"], name)
@@ -74,7 +76,7 @@ func TestTheCapabilitiesThatTheRuntimeMakesTrueAreDeclared(t *testing.T) {
 
 func TestTheCapabilitiesThatNeedMoreThanThatAreNotDeclared(t *testing.T) {
 	m := readManifest(t)
-	for _, key := range []string{"asset-state-store", "asset-event-read"} {
+	for _, key := range []string{"asset-state-store"} {
 		assert.Equal(t, false, m.Capabilities[key]["supported"], key)
 	}
 	stub := m.Capabilities["asset-inlets-outlets"]["stub-task-handler"].(map[string]any)
@@ -95,7 +97,9 @@ func TestEachDeclaredCapabilityHasTheAPIItNames(t *testing.T) {
 		"schedule.Literal":  schedule.Literal, "schedule.Cron": schedule.Cron, "schedule.Asset": schedule.Asset,
 		"schedule.AssetOrTime": schedule.AssetOrTime, "schedule.AssetAndTime": schedule.AssetAndTime,
 		"schedule.PartitionedAsset": schedule.PartitionedAsset, "mapper.Rollup": mapper.Rollup,
-		"airflow.Context.OutletEvents": airflow.Context.OutletEvents,
+		"airflow.Context.OutletEvents":          airflow.Context.OutletEvents,
+		"airflow.Context.TriggeringAssetEvents": airflow.Context.TriggeringAssetEvents,
+		"airflow.InletEvents":                   airflow.InletEvents,
 	} {
 		assert.NotNil(t, api, name)
 	}

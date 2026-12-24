@@ -180,7 +180,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
 | capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Context.OutletEvents: extra, partition keys and alias events |
-| capability: `asset-event-read` | MAY | ✗ | – | – | no task-facing asset-event API yet |
+| capability: `asset-event-read` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.InletEvents and airflow.Context.TriggeringAssetEvents |
 | capability: `object-store` | MAY | ✗ | – | – | ObjectStoragePath serves the file and local schemes only; no other storage backend |
 | capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
 | **TaskInstance states** |  |  |  |  |  |
