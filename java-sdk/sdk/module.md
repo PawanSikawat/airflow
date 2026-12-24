@@ -171,7 +171,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 | Client.getTaskStateStore() get/set/delete/clear |
 | capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
 | capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | Context.outletEvents(asset) |
-| capability: `asset-event-read` | MAY | ✗ | – | – | no task-facing asset-event API yet |
+| capability: `asset-event-read` | MAY | ✓ | 3.5.0 | 1.1.0 | Client.inletEvents(asset) and Context.triggeringAssetEvents(asset) |
 | capability: `object-store` | MAY | ✗ | – | – | no object-storage API yet |
 | capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
 | **TaskInstance states** |  |  |  |  |  |

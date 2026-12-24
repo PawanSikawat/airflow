@@ -28,8 +28,10 @@ import org.apache.airflow.sdk.FakeXComTransport
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.execution.comm.AssetAliasReferenceAssetEventDagRun
 import org.apache.airflow.sdk.execution.comm.AssetEventDagRunReference
+import org.apache.airflow.sdk.execution.comm.AssetEventResponse
 import org.apache.airflow.sdk.execution.comm.AssetProfile
 import org.apache.airflow.sdk.execution.comm.AssetReferenceAssetEventDagRun
+import org.apache.airflow.sdk.execution.comm.AssetResponse
 import org.apache.airflow.sdk.execution.comm.AssetResult
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
@@ -143,6 +145,38 @@ internal fun assetOf(
     it.extra = extra
   }
 
+/** One event as the supervisor answers an asset event query. */
+internal fun eventResponse(
+  id: Int,
+  name: String = "orders",
+  uri: String = "s3://lake/orders",
+  group: String = "sales",
+  extra: Map<String, Any?>? = mapOf("rows" to id),
+  timestamp: String = "2026-11-22T10:00:00Z",
+  sourceDagId: String? = "producer",
+  sourceTaskId: String? = "produce",
+  sourceRunId: String? = "run_1",
+  sourceMapIndex: Int? = -1,
+  partitionKey: String? = null,
+): AssetEventResponse =
+  AssetEventResponse().also {
+    it.id = id
+    it.timestamp = OffsetDateTime.parse(timestamp)
+    it.extra = extra
+    it.asset =
+      AssetResponse().also { asset ->
+        asset.name = name
+        asset.uri = uri
+        asset.group = group
+        asset.extra = mapOf("owner" to "sales")
+      }
+    it.sourceDagId = sourceDagId
+    it.sourceTaskId = sourceTaskId
+    it.sourceRunId = sourceRunId
+    it.sourceMapIndex = sourceMapIndex
+    it.partitionKey = partitionKey
+  }
+
 internal fun profileOf(
   type: String,
   name: String?,
@@ -170,6 +204,12 @@ internal class AssetSupervisor(
   var normalize: (String) -> String = { it.lowercase() }
   var failure: ApiError? = null
 
+  /** What each asset event query carried, as the keys of the message and their values. */
+  val eventQueries = mutableListOf<Map<String, Any?>>()
+
+  /** What the supervisor answers to an asset event query. */
+  var events: List<AssetEventResponse> = emptyList()
+
   /** The XComs and the other things the run pushes are recorded in the transport. */
   override fun getAssetByName(name: String): AssetResult? {
     calls += "GetAssetByName:$name"
@@ -182,6 +222,38 @@ internal class AssetSupervisor(
     failure?.let { throw it }
     return byUri[uri]
   }
+
+  private fun record(
+    kind: String,
+    target: Map<String, Any?>,
+    filter: AssetEventFilter,
+  ): List<AssetEventResponse> {
+    calls += "$kind:$target"
+    failure?.let { throw it }
+    eventQueries +=
+      linkedMapOf<String, Any?>("kind" to kind).also {
+        it += target
+        it["after"] = filter.after
+        it["before"] = filter.before
+        it["limit"] = filter.limit
+        it["ascending"] = filter.ascending
+        it["partition_key"] = filter.partitionKey
+        it["partition_key_regexp_pattern"] = filter.partitionKeyRegexpPattern
+        it["extra"] = filter.extra
+      }
+    return events
+  }
+
+  override fun getAssetEventByAsset(
+    name: String?,
+    uri: String?,
+    filter: AssetEventFilter,
+  ): List<AssetEventResponse> = record("GetAssetEventByAsset", mapOf("name" to name, "uri" to uri), filter)
+
+  override fun getAssetEventByAssetAlias(
+    aliasName: String,
+    filter: AssetEventFilter,
+  ): List<AssetEventResponse> = record("GetAssetEventByAssetAlias", mapOf("alias_name" to aliasName), filter)
 
   override fun validateInletsAndOutlets(tiId: UUID): List<AssetProfile> {
     calls += "ValidateInletsAndOutlets"

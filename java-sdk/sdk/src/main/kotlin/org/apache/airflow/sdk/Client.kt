@@ -21,6 +21,8 @@ package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.execution.ArgBinding
 import org.apache.airflow.sdk.execution.Client
+import org.apache.airflow.sdk.execution.InletEvents
+import org.apache.airflow.sdk.execution.RunAssets
 import org.apache.airflow.sdk.execution.UnsupportedArgBindingException
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.decodeArgBindings
@@ -101,6 +103,28 @@ class Client internal constructor(
      * Default XCom key used for a task's return value ({@value}).
      */
     const val XCOM_RETURN_KEY = "return_value"
+  }
+
+  // Set by the runtime for every run, and read by the accessors of the task's assets. A client built in any other way
+  // has none.
+  internal var runAssets: RunAssets? = null
+
+  /**
+   * The events of [asset], an inlet of this task, which Airflow has recorded: the oldest or the newest one, or those
+   * that filters select, as Python's `inlet_events[asset]` does. Each call of the accessor asks Airflow, and nothing
+   * is kept. An `Asset` is matched by its name and its URI as Airflow stores it, so the object need not be the one
+   * that declares the inlet, but one of the name of an inlet and another URI is not an inlet. An inlet that is a
+   * reference is matched with the asset it points at, and a reference by its name or its URI.
+   *
+   * @param asset An asset, an alias or a reference, which is an inlet of the task.
+   * @return The accessor.
+   * @throws IllegalStateException if [asset] is not an inlet of the task, or this client was not made by the runtime
+   *    of a task.
+   * @throws IllegalArgumentException if [asset] is `null`.
+   */
+  fun inletEvents(asset: AssetLike?): InletEventAccessor {
+    val assets = runAssets ?: throw IllegalStateException("Client.inletEvents: this client has no task assets; the runtime sets them")
+    return InletEvents(assets.inletTarget(notNull("Client.inletEvents", "asset", asset)), impl)
   }
 
   /**

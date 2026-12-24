@@ -317,6 +317,7 @@ internal object TaskRunner {
     val context = Context.from(request, taskDef, cancellation)
     val assets = RunAssets.of(request, declared, client.impl)
     context.runAssets = assets
+    client.runAssets = assets
     // Held before anything else runs, so that a stop during construct or render calls onKill too.
     operator.stopHook(client)?.let { cancellation?.hold(it, context) }
     context.sensorRun =

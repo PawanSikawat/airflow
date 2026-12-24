@@ -1746,4 +1746,60 @@ class CommsTest {
     Assertions.assertEquals(mapOf("S3://B/K" to "s3://b/K", "x" to "x"), uris)
     Assertions.assertInstanceOf(ApiError::class.java, error)
   }
+
+  @Test
+  @DisplayName("an asset event query sends the asset, every filter as Python's accessor does, and reads the events")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun assetEventQueries() {
+    val event =
+      newMapBuilder()
+        .put(newString("id"), newInteger(7))
+        .put(newString("timestamp"), newString("2026-11-22T10:00:00Z"))
+        .put(newString("extra"), newMapBuilder().put(newString("rows"), newInteger(3)).build())
+        .put(
+          newString("asset"),
+          newMapBuilder()
+            .put(newString("name"), newString("orders"))
+            .put(newString("uri"), newString("s3://lake/orders"))
+            .put(newString("group"), newString("sales"))
+            .build(),
+        ).put(newString("created_dagruns"), newArray())
+        .put(newString("source_dag_id"), newString("producer"))
+        .put(newString("source_map_index"), newInteger(-1))
+        .put(newString("partition_key"), newNil())
+        .build()
+    val reply = bodyFrame("AssetEventsResult", "asset_events" to newArray(event))
+    val after = OffsetDateTime.parse("2026-11-01T00:00:00+05:30")
+    val filter = AssetEventFilter(after, null, 5, false, "k", "^k", mapOf("region" to "eu"))
+
+    val (asset, events, failure) = transportRoundTrip(reply) { it.getAssetEventByAsset("orders", null, filter) }
+    val (alias, _, aliasFailure) = transportRoundTrip(reply) { it.getAssetEventByAssetAlias("exports", AssetEventFilter()) }
+
+    Assertions.assertNull(failure)
+    Assertions.assertNull(aliasFailure)
+    Assertions.assertEquals("GetAssetEventByAsset", asset["type"])
+    Assertions.assertEquals("orders", asset["name"])
+    Assertions.assertNull(asset["uri"])
+    Assertions.assertEquals("2026-11-01T00:00:00+05:30", asset["after"])
+    Assertions.assertNull(asset["before"])
+    Assertions.assertEquals(
+      listOf(5, false, "k", "^k"),
+      listOf(asset["limit"], asset["ascending"], asset["partition_key"], asset["partition_key_regexp_pattern"]).map {
+        (it as? Number)?.toInt()
+          ?: it
+      },
+    )
+    Assertions.assertEquals(mapOf("region" to "eu"), asset["extra"])
+    Assertions.assertEquals("GetAssetEventByAssetAlias", alias["type"])
+    Assertions.assertEquals("exports", alias["alias_name"])
+    Assertions.assertEquals(true, alias["ascending"])
+    Assertions.assertNull(alias["extra"])
+    Assertions.assertNull(alias["limit"])
+    val first = events!!.single()
+    Assertions.assertEquals(7, first.id)
+    Assertions.assertEquals(OffsetDateTime.parse("2026-11-22T10:00:00Z"), first.timestamp)
+    Assertions.assertEquals("sales", first.asset.group)
+    Assertions.assertEquals("producer", first.sourceDagId)
+    Assertions.assertEquals(emptyList<Any>(), events.drop(1))
+  }
 }

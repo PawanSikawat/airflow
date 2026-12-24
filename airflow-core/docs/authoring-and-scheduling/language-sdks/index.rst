@@ -808,7 +808,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
    * - ``asset-event-read`` (MAY)
      - ✗
-     - ✗
+     - ✓ 1.1.0
      - ✗
    * - ``object-store`` (MAY)
      - ✗

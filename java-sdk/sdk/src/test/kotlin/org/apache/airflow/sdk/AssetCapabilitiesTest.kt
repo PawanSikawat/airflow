@@ -45,11 +45,13 @@ class AssetCapabilitiesTest {
   }
 
   @Test
-  @DisplayName("the runtime reports outlets and outlet events, so those capabilities are declared, with the release that has them")
+  @DisplayName("the runtime reports outlets and outlet events, and the task reads events, so those capabilities are declared")
   fun declaredByTheRuntime() {
-    assertTrue(supported("asset-event-emit"))
-    assertEquals("3.5.0", capabilities.path("asset-event-emit").path("since").asText())
-    assertEquals("1.1.0", capabilities.path("asset-event-emit").path("sdk_version").asText())
+    listOf("asset-event-emit", "asset-event-read").forEach { key ->
+      assertTrue(supported(key), key)
+      assertEquals("3.5.0", capabilities.path(key).path("since").asText(), key)
+      assertEquals("1.1.0", capabilities.path(key).path("sdk_version").asText(), key)
+    }
     val inletsAndOutlets = capabilities.path("asset-inlets-outlets").path("dag-definition")
     assertTrue(inletsAndOutlets.path("supported").asBoolean())
     assertEquals("3.5.0", inletsAndOutlets.path("since").asText())
@@ -59,7 +61,7 @@ class AssetCapabilitiesTest {
   @Test
   @DisplayName("the capabilities whose API the SDK does not have are not declared")
   fun notDeclared() {
-    listOf("asset-state-store", "asset-event-read").forEach { key -> assertEquals(false, supported(key), key) }
+    assertEquals(false, supported("asset-state-store"))
     assertEquals(
       false,
       capabilities
@@ -103,5 +105,7 @@ class AssetCapabilitiesTest {
         .toSet()
     assertTrue(python.containsAll(setOf("timetableRef", "partitionMapperRef", "triggerRef")), python.toString())
     assertTrue(Class.forName("org.apache.airflow.sdk.Context").methods.any { it.name == "outletEvents" })
+    assertTrue(Class.forName("org.apache.airflow.sdk.Context").methods.any { it.name == "triggeringAssetEvents" })
+    assertTrue(Class.forName("org.apache.airflow.sdk.Client").methods.any { it.name == "inletEvents" })
   }
 }

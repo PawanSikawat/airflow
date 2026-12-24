@@ -403,6 +403,24 @@ name and its URI as Airflow stores it, so the object need not be the one that de
 and another URI is another asset. The SDK asks the supervisor to normalize a URI it does not already have, once for
 each URI.
 
+``Client.inletEvents(asset)`` reads the events that Airflow has recorded for an inlet, as Python's ``inlet_events``
+does. Each call asks Airflow, and the ``Consumer`` of query filters is applied once. ``first`` and ``last`` return the
+oldest and the newest event that the filters select, or ``null``, and take no ``ascending`` or ``limit`` of their own:
+
+.. code-block:: java
+
+    List<AssetEvent> recent = client.inletEvents(orders).query(p -> p
+        .after(Instant.parse("2026-11-01T00:00:00Z"))
+        .ascending(false)
+        .limit(10)
+        .extra("region", "eu"));
+    AssetEvent latest = client.inletEvents(orders).last();
+
+An inlet that is a reference is the asset it points at, so ``inletEvents`` takes that asset too. An ``Asset`` is an
+inlet when its name and its URI as Airflow stores it are those of an inlet, so one with the name of an inlet and
+another URI is not. ``inletEvents`` throws ``IllegalStateException`` for an asset that is not an inlet of the task, as
+Python raises ``KeyError``.
+
 ``Context.triggeringAssetEvents(asset)`` lists the events that caused the Dag run, as a Python task reads
 ``triggering_asset_events``. Airflow puts them in the run's start-up details, so an ``AssetAlias`` asks for nothing,
 and an ``Asset`` asks only to normalize a URI the task does not already have. The list is empty for an asset the run
@@ -422,8 +440,11 @@ has no event for, as in Python, and a reference that points at no asset throws `
    * ``addPartitions`` takes keys that are not empty, not only white space, and at most 250 characters. A key given
      twice is one event, and the events are sent in code point order of the keys. An alias has no partition, so
      ``addPartitions`` on its accessor throws ``IllegalStateException``.
-   * A partition key, or a string in an ``extra``, that holds an unpaired surrogate throws
-     ``IllegalArgumentException``: it has no UTF-8 encoding, and Python fails to encode it.
+   * A negative ``limit`` and an ``=`` in the key of an ``extra`` filter of ``inletEvents`` throw
+     ``IllegalArgumentException``: Airflow's database refuses the first, and Airflow reads the second as the end of
+     the key, so the filter would select other events than the ones written. Python sends the same filter as it is.
+   * A partition key, a string in an ``extra`` and a string of an ``inletEvents`` filter that holds an unpaired
+     surrogate throw ``IllegalArgumentException``: it has no UTF-8 encoding, and Python fails to encode it.
    * ``setExtra`` on the accessor of an alias has no effect, as in Python: the alias has no event of its own.
    * The gate of a task loop reports its outlets and events each time it succeeds, as Python does, and not when it
      fails at the last iteration.
@@ -2127,8 +2148,8 @@ Limitations
 
 * **A Dag declared in Java cannot express everything.** Dag params have no Java form. Declare such a Dag
   in Python, and implement its tasks in Java with :func:`@task.stub <airflow.sdk.task.stub>`.
-* **A task cannot use all of its assets at run time.** It cannot read inlet events or use the asset state store. A Dag
-  cannot define an asset-producing task or a trigger written in Java.
+* **A task cannot use all of its assets at run time.** It cannot use the asset state store. A Dag cannot define an
+  asset-producing task or a trigger written in Java.
 * **Not every task can be mapped.** Mapped task groups, mapped ``TriggerDagRun`` tasks, mapped conditions, switches
   and loop gates, and a mapped task on the interface surface (``DagDef.task``) have no Java form, and neither does
   ``expand_kwargs``: declare a record or class parameter and expand over objects instead.

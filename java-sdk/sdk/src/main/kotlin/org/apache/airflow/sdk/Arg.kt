@@ -100,8 +100,9 @@ open class TaskRef<T> internal constructor(
 
   /**
    * Lists [assets] as inlets of the task, as Python's `inlets` does: what the task reads. They are sent with the task,
-   * but it cannot read their events, because the runtime does not pass them on. A later call adds to the earlier
-   * ones.
+   * and the task reads the events of each with [Client.inletEvents]. Before the task runs, Airflow looks up the asset
+   * of an inlet reference, which fails the task when it points at no asset, and checks that no inlet is inactive. A
+   * later call adds to the earlier ones.
    *
    * @param assets Assets, aliases and references; a condition is not an inlet.
    * @return This handle, for chaining.

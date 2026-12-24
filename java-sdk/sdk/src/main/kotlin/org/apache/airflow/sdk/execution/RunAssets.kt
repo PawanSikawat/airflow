@@ -221,8 +221,9 @@ internal class DeclaredAssets(
  * with the URIs Airflow stores. The runtime cannot normalize a URI itself, so a URI it builds is sent to the
  * supervisor.
  *
- * It is made before the task's code runs, and kept in the [org.apache.airflow.sdk.Context] the task receives. Every method takes one lock, which is never held while author code runs,
- * though it is held across a request to the supervisor.
+ * It is made before the task's code runs, and kept in the [org.apache.airflow.sdk.Context] and the
+ * [org.apache.airflow.sdk.Client] the task receives. Every method takes one lock, which is never held while author
+ * code runs, though it is held across a request to the supervisor.
  */
 internal class RunAssets(
   private var inlets: List<Profile>,
@@ -402,6 +403,61 @@ internal class RunAssets(
     message.taskOutlets = taskOutlets()
     message.outletEvents = outletEventsPayload()
   }
+
+  /** What an inlet event query asks Airflow about: an asset by its name and URI, or one of them, or an alias. */
+  sealed class InletTarget {
+    data class Asset(
+      val name: String?,
+      val uri: String?,
+    ) : InletTarget()
+
+    data class Alias(
+      val name: String,
+    ) : InletTarget()
+  }
+
+  /**
+   * What a query for the events of [like] asks about, as Python's `InletEventsAccessors` finds it: an asset among the
+   * inlets, which is also the asset an inlet reference points at, is asked for by its name and URI, and a reference by
+   * the one it holds; an alias among the inlets by its name. An asset is matched by its name and its stored URI, and a
+   * reference by its name or its URI.
+   *
+   * @throws IllegalStateException if [like] is not an inlet of the task.
+   */
+  fun inletTarget(like: AssetLike): InletTarget =
+    synchronized(lock) {
+      normalizeDeclared()
+      val notInlet = IllegalStateException("Client.inletEvents: ${labelOf(like)} is not an inlet of this task")
+      if (like is AssetAlias) {
+        if (inlets.none { it is Profile.Alias && it.name == like.name }) throw notInlet
+        return@synchronized InletTarget.Alias(like.name)
+      }
+      val assets =
+        inlets.mapNotNull {
+          when (it) {
+            is Profile.Concrete -> it.name to it.uri
+            is Profile.NameRef, is Profile.UriRef -> lookUp(it)?.let { found -> found.name to found.uri }
+            is Profile.Alias -> null
+          }
+        }
+      when (like) {
+        is Asset -> {
+          val key = keyOf(like)
+          val found = assets.firstOrNull { it == key } ?: throw notInlet
+          InletTarget.Asset(found.first, found.second)
+        }
+        is AssetRef -> {
+          if (like.name != null) {
+            val found = assets.firstOrNull { it.first == like.name } ?: throw notInlet
+            InletTarget.Asset(found.first, null)
+          } else {
+            val found = assets.firstOrNull { it.second == like.uri } ?: throw notInlet
+            InletTarget.Asset(null, found.second)
+          }
+        }
+        else -> throw notInlet
+      }
+    }
 
   private val triggering: List<TriggeringAssetEvent> by lazy(LazyThreadSafetyMode.NONE) { consumed.map(::triggeringEventOf) }
 

@@ -109,8 +109,10 @@ capabilities:
     sdk_version: "1.1.0"
     note: "Context.outletEvents(asset)"
   asset-event-read:
-    supported: false
-    note: "no task-facing asset-event API yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "Client.inletEvents(asset) and Context.triggeringAssetEvents(asset)"
   object-store:
     supported: false
     note: "no object-storage API yet"

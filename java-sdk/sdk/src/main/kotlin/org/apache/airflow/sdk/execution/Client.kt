@@ -23,6 +23,8 @@ import kotlinx.coroutines.runBlocking
 import org.apache.airflow.sdk.ApiError
 import org.apache.airflow.sdk.execution.comm.ArgBindingsFailed
 import org.apache.airflow.sdk.execution.comm.ArgBindingsResult
+import org.apache.airflow.sdk.execution.comm.AssetEventResponse
+import org.apache.airflow.sdk.execution.comm.AssetEventsResult
 import org.apache.airflow.sdk.execution.comm.AssetProfile
 import org.apache.airflow.sdk.execution.comm.AssetResult
 import org.apache.airflow.sdk.execution.comm.ClearTaskStateStore
@@ -34,6 +36,8 @@ import org.apache.airflow.sdk.execution.comm.DeleteVariable
 import org.apache.airflow.sdk.execution.comm.ErrorResponse
 import org.apache.airflow.sdk.execution.comm.GetAssetByName
 import org.apache.airflow.sdk.execution.comm.GetAssetByUri
+import org.apache.airflow.sdk.execution.comm.GetAssetEventByAsset
+import org.apache.airflow.sdk.execution.comm.GetAssetEventByAssetAlias
 import org.apache.airflow.sdk.execution.comm.GetConnection
 import org.apache.airflow.sdk.execution.comm.GetDag
 import org.apache.airflow.sdk.execution.comm.GetDagRunState
@@ -70,7 +74,31 @@ import org.apache.airflow.sdk.execution.comm.XComSequenceSliceResult
 import org.apache.airflow.sdk.internal.hasLoneSurrogate
 import org.apache.airflow.sdk.toDateTime
 import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
+
+/**
+ * @suppress
+ *
+ * The filters of an asset event query, as Python's `InletEventsAccessor` sends them.
+ *
+ * @property after Only events at or after this date.
+ * @property before Only events at or before this date.
+ * @property limit At most this many events.
+ * @property ascending Oldest first when `true`.
+ * @property partitionKey Only events with this partition key.
+ * @property partitionKeyRegexpPattern Only events whose partition key matches this regular expression.
+ * @property extra Only events whose extra holds each of these pairs.
+ */
+class AssetEventFilter(
+  val after: OffsetDateTime? = null,
+  val before: OffsetDateTime? = null,
+  val limit: Int? = null,
+  val ascending: Boolean = true,
+  val partitionKey: String? = null,
+  val partitionKeyRegexpPattern: String? = null,
+  val extra: Map<String, String> = emptyMap(),
+)
 
 /** Airflow could not render a template field, and says why in its own words. */
 internal class TemplateRenderException(
@@ -307,6 +335,22 @@ interface Client {
    * @throws ApiError with Airflow's message when a URI is not valid.
    */
   fun normalizeAssetUris(uris: List<String>): Map<String, String> = throw UnsupportedOperationException("NormalizeAssetUris")
+
+  /**
+   * The events of an asset that [filter] selects. The asset is named by [name], by [uri], or by both, and the others
+   * are left out of the request.
+   */
+  fun getAssetEventByAsset(
+    name: String?,
+    uri: String?,
+    filter: AssetEventFilter,
+  ): List<AssetEventResponse> = throw UnsupportedOperationException("GetAssetEventByAsset")
+
+  /** The events that arrived through the alias [aliasName] that [filter] selects. */
+  fun getAssetEventByAssetAlias(
+    aliasName: String,
+    filter: AssetEventFilter,
+  ): List<AssetEventResponse> = throw UnsupportedOperationException("GetAssetEventByAssetAlias")
 }
 
 /**
@@ -617,6 +661,44 @@ class CoordinatorClient(
   override fun normalizeAssetUris(uris: List<String>): Map<String, String> {
     val reply = runBlocking { exec.communicate<NormalizedAssetUris>(NormalizeAssetUris().also { it.uris = ArrayList(uris) }) }
     return reply.uris.mapValues { (_, normalized) -> normalized as String }
+  }
+
+  override fun getAssetEventByAsset(
+    name: String?,
+    uri: String?,
+    filter: AssetEventFilter,
+  ): List<AssetEventResponse> {
+    val message =
+      GetAssetEventByAsset().also {
+        it.name = name
+        it.uri = uri
+        it.after = filter.after?.let(DateTimeFormatter.ISO_OFFSET_DATE_TIME::format)
+        it.before = filter.before?.let(DateTimeFormatter.ISO_OFFSET_DATE_TIME::format)
+        it.limit = filter.limit
+        it.ascending = filter.ascending
+        it.partitionKey = filter.partitionKey
+        it.partitionKeyRegexpPattern = filter.partitionKeyRegexpPattern
+        it.extra = filter.extra.ifEmpty { null }
+      }
+    return runBlocking { exec.communicate<AssetEventsResult>(message) }.assetEvents
+  }
+
+  override fun getAssetEventByAssetAlias(
+    aliasName: String,
+    filter: AssetEventFilter,
+  ): List<AssetEventResponse> {
+    val message =
+      GetAssetEventByAssetAlias().also {
+        it.aliasName = aliasName
+        it.after = filter.after?.let(DateTimeFormatter.ISO_OFFSET_DATE_TIME::format)
+        it.before = filter.before?.let(DateTimeFormatter.ISO_OFFSET_DATE_TIME::format)
+        it.limit = filter.limit
+        it.ascending = filter.ascending
+        it.partitionKey = filter.partitionKey
+        it.partitionKeyRegexpPattern = filter.partitionKeyRegexpPattern
+        it.extra = filter.extra.ifEmpty { null }
+      }
+    return runBlocking { exec.communicate<AssetEventsResult>(message) }.assetEvents
   }
 
   override fun skipDownstreamTasks(taskIds: List<String>) {
