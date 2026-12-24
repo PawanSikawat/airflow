@@ -35,6 +35,7 @@ import org.apache.airflow.e2e.nativedag.MappedLoopDag;
 import org.apache.airflow.e2e.nativedag.ObjectStorageDag;
 import org.apache.airflow.e2e.nativedag.ObjectStorageStopDag;
 import org.apache.airflow.e2e.nativedag.OperatorDags;
+import org.apache.airflow.e2e.nativedag.ProviderDags;
 import org.apache.airflow.e2e.nativedag.ResumableDag;
 import org.apache.airflow.e2e.nativedag.ResumableInterfaceDag;
 import org.apache.airflow.e2e.nativedag.SensorAnnotationDag;
@@ -178,6 +179,7 @@ public class NativeBundleBuilder {
             .register(MappedLoopDag.class);
     TaskContextDags.build().forEach(bundle::register);
     OperatorDags.build().forEach(bundle::register);
+    ProviderDags.build().forEach(bundle::register);
     SensorDags.build().forEach(bundle::register);
     AssetsDags.build().forEach(bundle::register);
     AssetEventsDags.build().forEach(bundle::register);

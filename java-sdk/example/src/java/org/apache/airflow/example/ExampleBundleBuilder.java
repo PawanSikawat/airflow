@@ -46,6 +46,7 @@ public class ExampleBundleBuilder {
         .register(org.apache.airflow.example.nativedag.MappedExample.class)
         .register(org.apache.airflow.example.nativedag.TaskContextExample.class)
         .register(org.apache.airflow.example.nativedag.OperatorExample.class)
+        .register(org.apache.airflow.example.nativedag.ProvidersExample.build())
         .register(org.apache.airflow.example.nativedag.ObjectStorageExample.class)
         .register(org.apache.airflow.example.nativedag.SensorsExample.class)
         .register(org.apache.airflow.example.nativedag.SensorsExample.buildClassDag())

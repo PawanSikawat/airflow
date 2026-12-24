@@ -152,7 +152,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `task-callbacks` | MAY † | ✓ | 3.5.0 | 1.1.0 | the five callbacks on every task handle, or the annotations, as functions or Python.callbackRef |
 | capability: `dag-result` | MAY † | ✗ | – | – | no @Airflow.Result annotation or result() method yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | a BaseSensor class with DagDef.task, or @Airflow.Task.Sensor |
-| capability: `provider-operators` | MAY † | ✗ | – | – | no provider operator API |
+| capability: `provider-operators` | MAY † | ✓ | 3.5.0 | 1.1.0 | OperatorTask.useOperator adds a Python provider's operator by class path |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |

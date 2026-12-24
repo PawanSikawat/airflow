@@ -1909,6 +1909,77 @@ def test_recorded_java_operator_task_keeps_its_operator_kwargs_and_builds_its_pr
     assert get_provider_operator(dag.task_dict["plain"])["kwargs"] == []
 
 
+def test_recorded_java_provider_operator_tasks_load_as_stubs_with_no_arg_bindings_and_no_queue():
+    from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import get_arg_bindings_adapter
+    from airflow.api_fastapi.execution_api.services.task_instances import get_provider_operator
+
+    (data,) = _read_payloads(LANG_SDK_FIXTURES / "java_provider_operator.json")
+    raw_tasks = {task["__var"]["task_id"]: task["__var"] for task in data["dag"]["tasks"]}
+
+    dag = DagSerialization.from_dict(data)
+
+    # The Dag's queue routes to the Java coordinator, so a task that Python runs takes none of it.
+    assert raw_tasks["produce"]["queue"] == "java"
+    for task_id, names in {
+        "bound": ["bash_command", "env", "append_env"],
+        "shell": ["append_env", "bash_command", "cwd"],
+    }.items():
+        task = dag.task_dict[task_id]
+        assert task.is_stub
+        assert "queue" not in raw_tasks[task_id]
+        assert "_arg_bindings" not in raw_tasks[task_id]
+        assert "provider_operator" not in raw_tasks[task_id]
+        assert (task.task_type, task._task_module) == (
+            "BashOperator",
+            "airflow.providers.standard.operators.bash",
+        )
+        assert [binding["name"] for binding in task.operator_kwargs] == names
+        get_arg_bindings_adapter().validate_python(task.operator_kwargs)
+        assert (
+            get_provider_operator(task)["classpath"]
+            == "airflow.providers.standard.operators.bash.BashOperator"
+        )
+    assert dag.task_dict["bound"].template_fields == ["bash_command", "env"]
+    assert dag.task_dict["shell"].template_fields == []
+    assert dag.task_dict["bound"].retries == 1
+    assert dag.task_dict["bound"].execution_timeout.total_seconds() == 90
+
+
+def test_a_python_worker_builds_the_operators_that_the_recorded_java_provider_dag_names():
+    """A Dag that loads is not a Dag that runs: the worker builds each operator from the arguments sent."""
+    from airflow.api_fastapi.execution_api.services.task_instances import get_provider_operator
+    from airflow.sdk.api.datamodels._generated import TIProviderOperator
+    from airflow.sdk.bases.operator import BaseOperator as SdkBaseOperator
+    from airflow.sdk.definitions.xcom_arg import PlainXComArg
+    from airflow.sdk.execution_time.provider_operator import build_provider_operator
+
+    bash = pytest.importorskip("airflow.providers.standard.operators.bash")
+    (data,) = _read_payloads(LANG_SDK_FIXTURES / "java_provider_operator.json")
+    dag = DagSerialization.from_dict(data)
+
+    built = {}
+    for task_id in ("bound", "shell"):
+        task = dag.task_dict[task_id]
+        built[task_id] = build_provider_operator(
+            TIProviderOperator.model_validate(get_provider_operator(task)),
+            dag_id=dag.dag_id,
+            task_id=task_id,
+            fileloc=data["dag"]["fileloc"],
+            execution_timeout=task.execution_timeout.total_seconds() if task.execution_timeout else None,
+        )
+
+    assert all(isinstance(task, bash.BashOperator) for task in built.values())
+    assert isinstance(built["bound"].bash_command, PlainXComArg)
+    assert built["bound"].bash_command.operator.task_id == "produce"
+    assert built["bound"].env == {"STAGE": "{{ ds }}"}
+    assert built["bound"].append_env is True
+    assert built["bound"].execution_timeout.total_seconds() == 90
+    assert built["shell"].bash_command == "echo {{ ds }}"
+    assert built["shell"].cwd == "/tmp"
+    assert built["shell"].append_env is True
+    assert isinstance(built["shell"], SdkBaseOperator)
+
+
 def _serialize_native_dag(dag_id: str, fileloc: str, relative_fileloc: str) -> dict:
     with DAG(dag_id, schedule=None) as dag:
         BaseOperator(task_id="extract")

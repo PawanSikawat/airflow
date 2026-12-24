@@ -73,6 +73,7 @@ These Dags are declared entirely in Java, in `src/java/org/apache/airflow/exampl
 | `java_native_mapped_example`     | `MappedExample.java`     | A mapped task with `map`, a label, a skipped instance, and a reduce into an `XComSequence`             |
 | `java_native_task_context_example` | `TaskContextExample.java` | `context.ti` and `context.dagRun`, `getPreviousSuccessfulDagRun`, and `updateDagRunNote`          |
 | `java_native_operator_example`   | `OperatorExample.java`   | An `Operator` with a templated argument, `preExecute`, `postExecute` and `onKill`, added to a Dag      |
+| `java_native_providers_example`  | `ProvidersExample.java`  | `OperatorTask.useOperator`: a `BashOperator` that a Python worker runs, with the result of a Java task |
 | `java_native_object_storage_example` | `ObjectStorageExample.java` | `ObjectStoragePath`: write a file, pass its path to the next task, copy it and list the directory |
 | `java_native_callbacks_example`  | `CallbacksExample.java`  | Callbacks of a task and of the Dag: `@Airflow.OnExecuteCallback`, `OnRetryCallback`, `OnSuccessCallback` and `OnFailureCallback` |
 | `java_native_sensors_example`    | `SensorsExample.java`    | `@Airflow.Task.Sensor`: poke and reschedule mode, a backoff, a timeout, and a value for the next task  |

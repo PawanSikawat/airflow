@@ -125,6 +125,12 @@ The [Java SDK guide][guide] covers:
 | Task inputs, options, order-only dependencies, task groups, branching, triggering another Dag | [Declaring a Dag in Java][declaring-a-dag-in-java]                                 |
 | `@Airflow.TaskHandler` for the `@task.stub` tasks of a Python Dag, and how arguments bind     | [Implementing stub tasks of a Python Dag][implementing-stub-tasks-of-a-python-dag] |
 | `Client`, `Context`, and what a task returns                                                  | [Writing tasks][writing-tasks]                                                     |
+| Mapping a task over a list or over the results of another task                                | [Mapping a task][mapping-a-task]                                                   |
+| Assets, timetables, and the events of an asset                                                | [Assets and schedules][assets-and-schedules]                                       |
+| Sensors, which wait for a condition                                                           | [Waiting for a condition][waiting-for-a-condition]                                 |
+| Callbacks of a Dag and of a task, and deadline alerts                                         | [Callbacks and deadline alerts][callbacks-and-deadline-alerts]                     |
+| `Operator`, Python provider operators with `useOperator`, and `Hook`                          | [Writing operators][writing-operators]                                             |
+| `ObjectStoragePath`, which reads and writes files                                             | [Object storage][object-storage]                                                   |
 | `ResumableJobs.execute`, which makes a retry find its external job again                      | [Resumable jobs][resumable-jobs]                                                   |
 | Building a bundle with Gradle or Maven                                                        | [Building a bundle][building-a-bundle]                                             |
 | Where to deploy a bundle, and the `JavaCoordinator` options                                   | [Deploying][deploying]                                                             |
@@ -137,6 +143,12 @@ See [`example/`](example/) for a working project.
 [implementing-stub-tasks-of-a-python-dag]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#implementing-stub-tasks-of-a-python-dag
 [writing-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#writing-tasks
 [resumable-jobs]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#resumable-jobs
+[mapping-a-task]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#mapping-a-task
+[assets-and-schedules]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#assets-and-schedules
+[waiting-for-a-condition]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#waiting-for-a-condition
+[callbacks-and-deadline-alerts]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#callbacks-and-deadline-alerts
+[writing-operators]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#writing-operators
+[object-storage]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#object-storage
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#deploying
 [limitations]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/java.html#limitations
@@ -193,7 +205,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `task-callbacks` | MAY † | ✓ | 3.5.0 | 1.1.0 | the five callbacks on every task handle, or the annotations, as functions or Python.callbackRef |
 | capability: `dag-result` | MAY † | ✗ | – | – | no @Airflow.Result annotation or result() method yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | a BaseSensor class with DagDef.task, or @Airflow.Task.Sensor |
-| capability: `provider-operators` | MAY † | ✗ | – | – | no provider operator API |
+| capability: `provider-operators` | MAY † | ✓ | 3.5.0 | 1.1.0 | OperatorTask.useOperator adds a Python provider's operator by class path |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |

@@ -50,6 +50,7 @@ import org.apache.airflow.sdk.Deps
 import org.apache.airflow.sdk.Label
 import org.apache.airflow.sdk.LoopDecision
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.OperatorTask
 import org.apache.airflow.sdk.PartitionMapper
 import org.apache.airflow.sdk.PokeResult
 import org.apache.airflow.sdk.SensorMode
@@ -65,6 +66,8 @@ import org.apache.airflow.sdk.deadline.Deadlines
 import org.apache.airflow.sdk.execution.serializeDag
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
+import org.apache.airflow.sdk.internal.OperatorBuilder
+import org.apache.airflow.sdk.internal.PythonParam
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.provider.BaseSensor
 import org.apache.airflow.sdk.python.Python
@@ -74,6 +77,13 @@ import org.apache.airflow.sdk.schedule.Schedules
 import org.apache.airflow.sdk.schedule.TemporalOptions
 import org.apache.airflow.sdk.schedule.WaitPolicy
 import org.apache.airflow.sdk.schedule.Window
+import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.AbstractConstruct
+import org.yaml.snakeyaml.constructor.SafeConstructor
+import org.yaml.snakeyaml.nodes.Node
+import org.yaml.snakeyaml.nodes.ScalarNode
+import org.yaml.snakeyaml.nodes.Tag
 import java.io.File
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -214,6 +224,7 @@ class ConformanceSwitch : SwitchTask {
 fun main(args: Array<String>) {
   require(args.size == 2) { "usage: SerializeJava <test_dags.yaml> <output.json>" }
   val cases = YAMLMapper().readTree(File(args[0])).path("dags")
+  typedProviderArguments = readTypedProviderArguments(File(args[0]))
   val bundle = Bundle()
   cases.forEach { bundle.register(buildDag(it)) }
   val serialized =
@@ -309,6 +320,9 @@ private fun buildDag(case: JsonNode): DagDef {
     val branch = task.path("branch")
     val trigger = task.path("trigger_dag_run")
     val sensor = task.path("sensor")
+    val providerOperator = task.path("provider_operator")
+    val useOperator = task.path("use_operator")
+    val isProviderTask = !providerOperator.isMissingNode || !useOperator.isMissingNode
     val flag = { key: String -> task.path(key).let { !it.isMissingNode && strictBoolean(key, it) } }
     val isSetup = flag("is_setup")
     val isTeardown = flag("is_teardown")
@@ -319,7 +333,7 @@ private fun buildDag(case: JsonNode): DagDef {
     }
     val definition =
       when {
-        !sensor.isMissingNode -> ConformanceTask1::class.java
+        !sensor.isMissingNode || isProviderTask -> ConformanceTask1::class.java
         branch.isMissingNode -> {
           require(unusedTaskClasses.hasNext()) {
             "Dag '${dag.id}' has more tasks than the ${taskPool.size} classes in taskPool; add a ConformanceTask class"
@@ -331,6 +345,18 @@ private fun buildDag(case: JsonNode): DagDef {
       }
     val ref =
       when {
+        isProviderTask -> {
+          require(branch.isMissingNode && trigger.isMissingNode && sensor.isMissingNode) {
+            "task '$localId': a provider operator cannot be combined with branch, sensor or trigger_dag_run"
+          }
+          val operator = providerTask(dag.id, localId, providerOperator, useOperator, tasks)
+          val group = if (groupId.isEmpty()) null else groups.getValue(groupId)
+          when {
+            isSetup -> group?.setup(localId, operator) ?: dag.setup(localId, operator)
+            isTeardown -> group?.teardown(localId, operator) ?: dag.teardown(localId, operator)
+            else -> group?.task(localId, operator) ?: dag.task(localId, operator)
+          }
+        }
         !sensor.isMissingNode -> {
           require(branch.isMissingNode && trigger.isMissingNode && !isSetup && !isTeardown) {
             "task '$localId': a sensor is a plain task, and takes no branch, trigger_dag_run, is_setup or is_teardown"
@@ -705,3 +731,72 @@ private fun toJsonValue(node: JsonNode): Any? =
     node.isArray -> node.map { toJsonValue(it) }
     else -> node.fields().asSequence().associate { (key, value) -> key to toJsonValue(value) }
   }
+
+// ---- provider operators ----
+
+/** The arguments of each provider operator task, by Dag and task ID, as typed values: `!timedelta` is a Duration. */
+private var typedProviderArguments: Map<Pair<String, String>, Map<String, Any?>> = emptyMap()
+
+/**
+ * Reads the YAML again with its `!timedelta` and `!datetime` tags kept as types, which the tree of [YAMLMapper] loses:
+ * an argument that is a duration says so only by its tag, and the binding it becomes declares its type.
+ */
+private fun readTypedProviderArguments(file: File): Map<Pair<String, String>, Map<String, Any?>> {
+  val constructor =
+    object : SafeConstructor(LoaderOptions()) {
+      init {
+        yamlConstructors[Tag("!timedelta")] =
+          object : AbstractConstruct() {
+            override fun construct(node: Node): Any = Duration.ofNanos(((node as ScalarNode).value.toDouble() * 1e9).toLong())
+          }
+        yamlConstructors[Tag("!datetime")] =
+          object : AbstractConstruct() {
+            override fun construct(node: Node): Any = OffsetDateTime.parse((node as ScalarNode).value.replaceFirst(" ", "T"))
+          }
+      }
+    }
+  val result = linkedMapOf<Pair<String, String>, Map<String, Any?>>()
+
+  @Suppress("UNCHECKED_CAST")
+  val document = Yaml(constructor).load<Map<String, Any?>>(file.readText())
+  (document["dags"] as List<Map<String, Any?>>).forEach { dag ->
+    (dag["tasks"] as List<Map<String, Any?>>? ?: emptyList()).forEach { task ->
+      val entry = (task["provider_operator"] ?: task["use_operator"]) as Map<String, Any?>? ?: return@forEach
+      result[dag["dag_id"] as String to task["task_id"] as String] = entry["arguments"] as Map<String, Any?>
+    }
+  }
+  return result
+}
+
+/**
+ * A task of `provider_operator`, a binding of a Python operator that declares the type of each argument from the value
+ * the case gives it, or of `use_operator`, an operator added by its class path. An argument of `{result_of: <task>}`
+ * is the whole result of that task.
+ */
+private fun providerTask(
+  dagId: String,
+  taskId: String,
+  binding: JsonNode,
+  use: JsonNode,
+  tasks: Map<String, TaskRef<*>>,
+): OperatorTask<Any?> {
+  val typed = typedProviderArguments.getValue(dagId to taskId)
+  val entry = if (binding.isMissingNode) use else binding
+  val classpath = entry.path("class").asText()
+  val resultOf = { value: Any? ->
+    ((value as? Map<*, *>)?.takeIf { it.size == 1 }?.get("result_of") as String?)?.let { tasks.getValue(it) }
+  }
+  if (!use.isMissingNode) {
+    return OperatorTask.useOperator(classpath, typed.mapValues { (_, value) -> resultOf(value) ?: value })
+  }
+  val templated = binding.path("template_fields").map { it.asText() }.toSet()
+  val optional = binding.path("optional").map { it.asText() }.toSet()
+  val params =
+    binding.path("params").map { it.asText() }.map { name ->
+      val type = typed[name]?.takeIf { resultOf(it) == null }?.javaClass ?: Any::class.java
+      PythonParam(name, name, type, name !in optional, name in templated)
+    }
+  val builder = OperatorBuilder.python<Any?>(classpath.substringBeforeLast('.'), classpath.substringAfterLast('.'), classpath, params)
+  typed.forEach { (name, value) -> resultOf(value)?.let { builder.resultOf(name, it) } ?: builder.literal(name, value) }
+  return builder.build()
+}

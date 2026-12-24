@@ -759,8 +759,8 @@ its iteration and the previous iteration's result:
 
 The body of a loop ends in exactly one task, its terminal task, and the gate runs after it. A gate returns a
 ``LoopDecision``, or a ``boolean`` for a decision with no reason. A decision to continue at the last iteration fails
-the gate without a retry, and an exception from the gate fails it like any other task. A loop with no ``@Airflow.Until``
-method runs ``maxIterations`` times, with a gate called ``__loop_gate``.
+the gate without a retry, and an exception from the gate fails it like any other task. A loop with no
+``@Airflow.Until`` method runs ``maxIterations`` times, with a gate called ``__loop_gate``.
 
 A body task's handle reads as one iteration's result inside the loop, and as every iteration's result, an
 ``XComSequence``, in a task outside it, which runs once the loop has stopped. The Dag fails to register when a task
@@ -1851,8 +1851,8 @@ After starting such a task, the SDK catches the first ``SIGTERM`` or ``SIGINT``,
 loop can leave ``onKill``, or its ``@Airflow.OnKill`` method, empty. In that loop, it can call
 ``Context.awaitCancellation(timeout)`` instead of ``Thread.sleep``. In a task that is not a ``StoppableTask``,
 ``isCancelled`` and ``awaitCancellation`` throw. ``StoppableTask`` in the
-`Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__ explains when the SDK calls ``onKill`` and
-what ``onKill`` must handle.
+`Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__ explains when the SDK calls ``onKill``
+and what ``onKill`` must handle.
 
 An ``Operator`` that overrides ``onKill`` is stopped in the same way. Its stop signal is caught from before the
 construct step until the run ends, so a stop during ``render``, ``preExecute``, ``postExecute`` or the push calls
@@ -2320,7 +2320,9 @@ XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matchi
      - object
      - ``Map<String, Object>``
 
-``setXCom`` and the task-state store encode other objects with Jackson and any Jackson module in the bundle. An object with no properties to encode fails with ``IllegalArgumentException``. For details, see ``Client.setXCom`` in the `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__.
+``setXCom`` and the task-state store encode other objects with Jackson and any Jackson module in the bundle. An object
+with no properties to encode fails with ``IllegalArgumentException``. For details, see ``Client.setXCom`` in the
+`Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__.
 
 A typed parameter receives the type it declares, so a ``double`` parameter accepts an integer and
 ``List<Double>`` holds ``Double`` elements. Use ``String`` rather than ``char``: a ``char`` parameter fails on a string
@@ -2556,8 +2558,8 @@ Where the configuration is needed
 
 The coordinator runs where tasks run, so the ``[sdk]`` configuration and a JRE are needed on the workers. With
 ``CeleryExecutor``, set them on the Celery workers. With ``LocalExecutor``, they run in subprocesses on the
-scheduler's host, so set them there. The Dag processor needs them too: it parses the JARs, and checks the stub tasks of each
-Python Dag against the handlers the JARs register. The API server never needs them.
+scheduler's host, so set them there. The Dag processor needs them too: it parses the JARs, and checks the stub tasks of
+each Python Dag against the handlers the JARs register. The API server never needs them.
 Register every Dag bundle a coordinator names in ``[dag_processor] dag_bundle_config_list`` on every component.
 
 The ``[sdk]`` configuration is read at startup, so restart these components after changing it. A rebuilt JAR is
@@ -2645,6 +2647,8 @@ Limitations
 * **A Dag declared in Java cannot express everything.** Dag params have no Java form. Declare such a Dag
   in Python, and implement its tasks in Java with :func:`@task.stub <airflow.sdk.task.stub>`.
 * **A trigger cannot be written in Java.** Name a Python trigger with ``Python.triggerRef``.
+* **Some asset features have no Java form.** A Dag has no Java form of Python's ``@asset`` decorator, which defines an
+  asset together with the task that produces it.
 * **Not every task can be mapped.** Mapped task groups, mapped ``TriggerDagRun`` tasks, mapped conditions, switches
   and loop gates, and a mapped task on the interface surface (``DagDef.task``) have no Java form, and neither does
   ``expand_kwargs``: declare a record or class parameter and expand over objects instead.
@@ -2674,5 +2678,3 @@ Limitations
 * **Resumable jobs have no metrics or traces, and a task written in Java cannot defer.** ``ResumableJobs.execute``
   does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for a job inside the task,
   never by deferring.
-* **Some asset features have no Java form.** A Dag has no Java form of Python's ``@asset`` decorator, which defines an
-  asset together with the task that produces it.

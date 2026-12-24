@@ -277,6 +277,55 @@ class OperatorProcessorTest {
   }
 
   @Test
+  @DisplayName("declare a task whose method returns OperatorTask.useOperator, and refuse a setting a Python worker ignores")
+  fun generateAPythonOperatorTaskMethod() {
+    fun build(
+      attributes: String,
+      member: String = "",
+    ): DagDef {
+      val compilation =
+        compileOperator(
+          """
+          $IMPORTS
+          @Airflow.Dag
+          public class Op {
+            $member
+            @Airflow.Task(id = "shell"$attributes) public OperatorTask<Object> shell() {
+              return OperatorTask.useOperator("airflow.providers.standard.operators.bash.BashOperator", java.util.Map.of("bash_command", "true"));
+            }
+            @Airflow.Task public void after(Object value) {}
+            @Airflow.Deps static class Wiring implements OpDeps {
+              void depends() { after(shell()); }
+            }
+          }
+          """,
+        )
+      assertThat(compilation).succeeded()
+      return try {
+        loaded(compilation).loadClass("org.apache.airflow.example.OpBuilder").getMethod("build").invoke(null) as DagDef
+      } catch (e: java.lang.reflect.InvocationTargetException) {
+        throw e.cause!!
+      }
+    }
+
+    Assertions.assertEquals("Op", build(", retries = 2").id)
+    val refused = Assertions.assertThrows(IllegalArgumentException::class.java) { build(", doXcomPush = false") }
+    Assertions.assertEquals(
+      "Task \"shell\" is an operator that Python implements, which does not apply @Airflow.Task(doXcomPush): " +
+        "the Python worker builds the operator from its arguments and applies no other task setting",
+      refused.message,
+    )
+    Assertions.assertEquals(
+      "Task \"shell\" is an operator that Python implements, which does not apply @Airflow.OnFailureCallback: " +
+        "the Python worker builds the operator from its arguments and applies no other task setting",
+      Assertions
+        .assertThrows(IllegalArgumentException::class.java) {
+          build("", "@Airflow.OnFailureCallback(task = \"shell\") public void failed(CallbackContext c, Client k) {}")
+        }.message,
+    )
+  }
+
+  @Test
   @DisplayName("refuse a task method that returns an OperatorTask with a parameter, a checked exception, @Mapped or an @OnKill method")
   fun refuseBadOperatorTaskMethods() {
     fun dag(method: String) =

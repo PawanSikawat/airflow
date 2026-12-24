@@ -56,8 +56,7 @@ Three facts about the Java SDK shape it.
   mechanism.
 - **ADR-0003 already gives a reduce a type.** It defines `XComSequence<E>`, ADR-0016's lazy sequence,
   and generates an `Arg<XComSequence<E>>` wiring parameter for it. A mapped task's whole output is
-  the same sequence. Neither is in the SDK yet, so this ADR builds on ADR-0003's design, not on
-  shipped code.
+  the same sequence. ADR-0003 defines both, and this ADR builds on that design.
 
 Every name below is Airflow core's name for the same thing, in Java's casing, which ADR-0016's
 *Authoring interface* asks of every SDK: `expand` for an argument that
@@ -232,9 +231,10 @@ it varies, as passing it to Python's `.expand(...)` does.
 13. **`triggerRule = "always"` is rejected on a task that expands over another task's output**, when
     the Dag is read, as Python rejects it: `always` runs the task even when that upstream failed and
     left nothing to expand over.
-14. **Four things are not mapped, each behind its own capability flag** (ADR-0016, decision 4),
-    declared unsupported in `capabilities.yaml` from the start. The Go SDK uses the same names for the
-    kinds it shares.
+14. **Four things are not mapped.** Three are each behind their own capability flag (ADR-0016,
+    decision 4), declared unsupported in `capabilities.yaml` from the start, and the interface surface is
+    a limit that the note of `mapped-tasks` states. The Go SDK uses the same names for the kinds it
+    shares.
     - **Task groups (`mapped-task-groups`).** `@Airflow.TaskGroup` takes no inputs, so there is
       nothing to expand. A later ADR designs groups that take inputs, together with ADR-0016's rules
       for them: no mapped task inside a mapped group, no loop inside one, and the deeper-nesting rule.
@@ -243,7 +243,7 @@ it varies, as passing it to Python's `.expand(...)` does.
     - **Deciders (`mapped-deciders`).** The processor rejects `@Airflow.Mapped` on a method that is
       not an `@Airflow.Task`, so `@Airflow.Mapped` beside `@Airflow.If`, `@Airflow.Switch` or
       `@Airflow.Until` does not compile.
-    - **The interface surface (`mapped-interface-tasks`).** `DagDef.task(id, Class)` wires no data, so
+    - **The interface surface (a note on `mapped-tasks`).** `DagDef.task(id, Class)` wires no data, so
       it has nothing to expand. A task written against `Task` can still read a mapped task's output
       with `client.getXComSequence(E.class, taskId)` (ADR-0003) and label itself with
       `client.setRenderedMapIndex`. When that surface gains data inputs, `DagDef` can take

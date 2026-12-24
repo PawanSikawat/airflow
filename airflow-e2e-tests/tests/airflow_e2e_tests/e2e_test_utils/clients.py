@@ -221,6 +221,17 @@ class AirflowClient:
                 raise
             return self._make_request(method="PATCH", endpoint=f"variables/{key}", json=body)
 
+    def set_connection(self, conn_id: str, **fields):
+        """Create or replace an Airflow Connection via API."""
+        body = {"connection_id": conn_id, **fields}
+        try:
+            return self._make_request(method="POST", endpoint="connections", json=body)
+        except requests.HTTPError as exc:
+            # 409 == it already exists, from an earlier run of the same suite.
+            if exc.response is None or exc.response.status_code != HTTPStatus.CONFLICT:
+                raise
+            return self._make_request(method="PATCH", endpoint=f"connections/{conn_id}", json=body)
+
     def get_tasks(self, dag_id: str):
         """List a Dag's tasks, with the edges each one carries."""
         return self._make_request(method="GET", endpoint=f"dags/{dag_id}/tasks")
