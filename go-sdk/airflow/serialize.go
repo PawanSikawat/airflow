@@ -223,6 +223,9 @@ var dagSpecRules = specRules{
 var taskSpecRules = specRules{
 	fields: taskSpecFields,
 	skip: map[string]bool{
+		// writeTaskAssets writes the inlets and outlets of the task from the forms that Task froze.
+		"Inlets":  true,
+		"Outlets": true,
 		// Python writes email_on_failure and email_on_retry only for an operator that has an email
 		// recipient, and a TaskSpec has no field for a recipient.
 		"EmailOnFailure": true,
@@ -483,6 +486,7 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 		writeMappedTask(data, task, spec)
 	} else {
 		writeSpecFields(data, spec, taskSpecRules)
+		task.assets.write(data)
 	}
 	if len(task.downstreams) > 0 {
 		downstreams := taskIDs(task.downstreams)
@@ -593,6 +597,7 @@ func writeMappedTask(data map[string]any, task *TaskRef, spec TaskSpec) {
 		settings["task_display_name"] = value
 		delete(settings, displayKey)
 	}
+	task.assets.write(settings)
 	settings["op_kwargs"] = map[string]any{"__type": "dict", "__var": partial}
 	settings["op_args"] = []any{}
 	data["partial_kwargs"] = settings

@@ -402,3 +402,22 @@ func (a AssetAlias) AssetExpressionJSON() map[string]any {
 	}
 	return form
 }
+
+// assetFormTypes are the values of "__type" that a form of an asset expression has.
+var assetFormTypes = map[string]bool{
+	"asset": true, "asset_alias": true, "asset_ref": true, "asset_all": true, "asset_any": true,
+}
+
+// expressionForm returns a copy of the form of expression, or the reason it is not a form Airflow
+// reads. It does not look for a carried error, which [timetabledef.FirstError] finds.
+func expressionForm(expression AssetExpression) (map[string]any, error) {
+	copied, err := timetabledef.CopyJSON("form", expression.AssetExpressionJSON())
+	if err != nil {
+		return nil, fmt.Errorf("%T: %w", expression, err)
+	}
+	form, _ := copied.(map[string]any)
+	if kind, _ := form["__type"].(string); !assetFormTypes[kind] {
+		return nil, fmt.Errorf("%T returned %s", expression, timetabledef.BadAssetType(form))
+	}
+	return form, nil
+}

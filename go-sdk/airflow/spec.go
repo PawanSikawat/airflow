@@ -81,6 +81,15 @@ func copyValue(v reflect.Value) reflect.Value {
 			out.SetMapIndex(copyValue(iter.Key()), copyValue(iter.Value()))
 		}
 		return out
+	case reflect.Interface:
+		// An interface field holds a value that the author made, such as an Asset with an Extra map, so
+		// the copy is of what it holds.
+		if v.IsNil() {
+			return v
+		}
+		out := reflect.New(v.Type()).Elem()
+		out.Set(copyValue(v.Elem()))
+		return out
 	case reflect.Struct:
 		out := reflect.New(v.Type()).Elem()
 		// Assigning first leaves an unexported field the shallow copy Go itself would

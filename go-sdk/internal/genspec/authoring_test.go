@@ -162,6 +162,41 @@ func TestShapeForAuthoringLetsAnOverrideForceAPointer(t *testing.T) {
 	assert.Equal(t, false, ruled["goJSONSchema"].(map[string]any)["pointer"])
 }
 
+func TestShapeForAuthoringLetsAnOverrideDropANonScalarDefault(t *testing.T) {
+	doc := schemaFrom(t, `{
+		"definitions": {
+			"operator": {
+				"type": "object",
+				"properties": {
+					"inlets": {"type": "array", "default": []},
+					"outlets": {"type": "array", "default": []}
+				}
+			}
+		}
+	}`)
+
+	require.NoError(t, shapeForAuthoring(doc, map[string]authoringShape{"operator": {
+		override: map[string]propertyOverride{
+			"inlets":  {goType: "[]AssetLike", dropDefault: true},
+			"outlets": {goType: "[]AssetLike"},
+		},
+	}}))
+
+	properties := doc["definitions"].(map[string]any)["operator"].(map[string]any)["properties"].(map[string]any)
+	assert.NotContains(
+		t,
+		properties["inlets"],
+		"default",
+		"the table of defaults holds scalars only",
+	)
+	assert.Contains(
+		t,
+		properties["outlets"],
+		"default",
+		"a default stays unless the override drops it",
+	)
+}
+
 func TestShapeForAuthoringReportsAnOverrideTheSchemaNoLongerHas(t *testing.T) {
 	doc := schemaFrom(t, `{"definitions": {"dag": {"type": "object", "properties": {}}}}`)
 
@@ -350,6 +385,14 @@ func TestShapeForAuthoringShapesTheCoreSchema(t *testing.T) {
 		"WeightRule",
 		task["weight_rule"].(map[string]any)["goJSONSchema"].(map[string]any)["type"],
 	)
+	for _, name := range []string{"inlets", "outlets"} {
+		assert.Equal(
+			t,
+			"[]AssetLike",
+			task[name].(map[string]any)["goJSONSchema"].(map[string]any)["type"],
+			name,
+		)
+	}
 	assert.Contains(
 		t,
 		task["task_id"].(map[string]any)["description"],

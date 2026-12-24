@@ -32,6 +32,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/apache/airflow/go-sdk/airflow"
+	"github.com/apache/airflow/go-sdk/python"
 )
 
 // TestSerializeConformanceDags builds the Dags of scripts/ci/lang_sdk_serialization/test_dags.yaml
@@ -92,6 +93,68 @@ type conformanceDag struct {
 	Loops      []conformanceLoop  `yaml:"loops"`
 	Tasks      []conformanceTask  `yaml:"tasks"`
 	OrderEdges [][]string         `yaml:"order_edges"`
+	// Assets maps a key to an asset, written with the keywords of Python's Asset, or to an alias as
+	// {alias: <name>, group: <group>}. A task's inlets and outlets list them by key.
+	Assets yaml.Node `yaml:"assets"`
+}
+
+// conformanceAssets builds the assets of a Dag of test_dags.yaml by key.
+func conformanceAssets(t *testing.T, node yaml.Node, label string) map[string]airflow.AssetLike {
+	t.Helper()
+	assets := map[string]airflow.AssetLike{}
+	if node.Kind == 0 {
+		return assets
+	}
+	require.Equal(t, yaml.MappingNode, node.Kind, "%s: assets is not a mapping", label)
+	for i := 0; i < len(node.Content); i += 2 {
+		key := node.Content[i].Value
+		var def struct {
+			Alias    string             `yaml:"alias"`
+			Name     string             `yaml:"name"`
+			URI      string             `yaml:"uri"`
+			Group    string             `yaml:"group"`
+			Extra    map[string]any     `yaml:"extra"`
+			Watchers []conformanceWatch `yaml:"watchers"`
+		}
+		require.NoError(t, node.Content[i+1].Decode(&def), "%s: asset %q", label, key)
+		if def.Alias != "" {
+			assets[key] = airflow.AssetAlias{Name: def.Alias, Group: def.Group}
+			continue
+		}
+		asset := airflow.Asset{Name: def.Name, URI: def.URI, Group: def.Group, Extra: def.Extra}
+		for _, watch := range def.Watchers {
+			asset.Watchers = append(asset.Watchers, airflow.AssetWatcher{
+				Name: watch.Name, Trigger: python.TriggerRef(watch.Trigger.Classpath, watch.Trigger.Kwargs),
+			})
+		}
+		assets[key] = asset
+	}
+	return assets
+}
+
+// conformanceWatch is the watcher of an asset: the Python class of a trigger and its arguments.
+type conformanceWatch struct {
+	Name    string `yaml:"name"`
+	Trigger struct {
+		Classpath string         `yaml:"classpath"`
+		Kwargs    map[string]any `yaml:"kwargs"`
+	} `yaml:"trigger"`
+}
+
+// conformanceAssetList reads the keys of a task's inlets or outlets.
+func conformanceAssetList(
+	t *testing.T, node *yaml.Node, assets map[string]airflow.AssetLike, label string,
+) []airflow.AssetLike {
+	t.Helper()
+	var keys []string
+	require.NoError(t, node.Decode(&keys), label)
+	items := make([]airflow.AssetLike, len(keys))
+	for i, key := range keys {
+		item, ok := assets[key]
+		require.True(t, ok, "%s: no asset %q in the Dag's assets", label, key)
+		items[i] = item
+	}
+	return items
 }
 
 // conformanceLoop makes a group a task loop. Until names the gate's function, which takes no input.
@@ -151,8 +214,9 @@ type conformanceDecider struct {
 
 func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 	t.Helper()
+	assets := conformanceAssets(t, dagCase.Assets, dagCase.DagID)
 	var spec airflow.DagSpec
-	setConformanceSpec(t, &spec, dagCase.Spec, dagCase.DagID)
+	setConformanceSpec(t, &spec, dagCase.Spec, dagCase.DagID, assets)
 	dag := airflow.Dag(dagCase.DagID, spec)
 
 	// test_dags.yaml gives the full group_id, so the parent of a group is what comes before the last
@@ -160,7 +224,7 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 	groups := make(map[string]*airflow.TaskGroupRef)
 	for _, group := range dagCase.Groups {
 		var groupSpec airflow.TaskGroupSpec
-		setConformanceSpec(t, &groupSpec, group.Spec, dagCase.DagID+"."+group.ID)
+		setConformanceSpec(t, &groupSpec, group.Spec, dagCase.DagID+"."+group.ID, assets)
 		cut := strings.LastIndex(group.ID, ".")
 		if cut < 0 {
 			groups[group.ID] = dag.TaskGroup(group.ID, groupSpec)
@@ -189,7 +253,7 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 	for _, task := range dagCase.Tasks {
 		var taskSpec airflow.TaskSpec
 		label := dagCase.DagID + "." + task.TaskID
-		setConformanceSpec(t, &taskSpec, task.Spec, label)
+		setConformanceSpec(t, &taskSpec, task.Spec, label, assets)
 		taskSpec.TaskID = task.TaskID
 		// Each upstream task passes its result to a parameter of the task, which gives the task the edge
 		// that test_dags.yaml asks for. A literal fills a parameter after those.
@@ -442,7 +506,9 @@ func conformanceSensorSpec(t *testing.T, node yaml.Node, label string) airflow.S
 
 // setConformanceSpec sets fields of the struct that target points to, from a spec in
 // test_dags.yaml. It finds the field for each key of the spec in the generated field table.
-func setConformanceSpec(t *testing.T, target any, spec yaml.Node, label string) {
+func setConformanceSpec(
+	t *testing.T, target any, spec yaml.Node, label string, assets map[string]airflow.AssetLike,
+) {
 	t.Helper()
 	if spec.Kind == 0 {
 		return
@@ -454,7 +520,13 @@ func setConformanceSpec(t *testing.T, target any, spec yaml.Node, label string) 
 		key, node := spec.Content[i].Value, spec.Content[i+1]
 		name, ok := byKey[key]
 		require.True(t, ok, "%s: %q is not a key the Go SDK sets", label, key)
-		setConformanceField(t, value.FieldByName(name), node, fmt.Sprintf("%s: %s", label, key))
+		field := fmt.Sprintf("%s: %s", label, key)
+		if key == "inlets" || key == "outlets" {
+			value.FieldByName(name).
+				Set(reflect.ValueOf(conformanceAssetList(t, node, assets, field)))
+			continue
+		}
+		setConformanceField(t, value.FieldByName(name), node, field)
 	}
 }
 

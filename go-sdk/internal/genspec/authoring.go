@@ -61,6 +61,9 @@ type propertyOverride struct {
 	// a setting an author could mean. Whether 0 is a legal value for a count is not
 	// something the schema says, so it is stated here for the counts where it is.
 	pointer bool
+	// dropDefault removes the schema's default, for a property whose default is not a scalar that
+	// the table of field defaults can hold. The serializer writes such a field itself.
+	dropDefault bool
 }
 
 var authoringShapes = map[string]authoringShape{
@@ -166,8 +169,6 @@ var taskShape = authoringShape{
 		"multiple_outputs":              "derived from the Go function's return type",
 		"params":                        "no Go authoring type yet: a param carries a schema of its own",
 		"executor_config":               "no Go authoring type yet: the keys are executor-specific",
-		"inlets":                        "no Go authoring type yet: an asset needs its own spec",
-		"outlets":                       "no Go authoring type yet: an asset needs its own spec",
 		"render_template_as_native_obj": "set on the Dag, where the schema types it without a null",
 		// 4 and 5: an attribute an author can set but the SDK cannot yet honour, and one
 		// that only Python has, are worse than a missing field: a field is easy to add
@@ -182,11 +183,23 @@ var taskShape = authoringShape{
 		"doc_yaml":               "a legacy rendering of the task's docs; only doc_md is exposed",
 	},
 	override: map[string]propertyOverride{
-		"start_date":                {goType: "time.Time", imports: []string{"time"}},
-		"end_date":                  {goType: "time.Time", imports: []string{"time"}},
-		"execution_timeout":         {goType: "time.Duration", imports: []string{"time"}},
-		"retry_delay":               {goType: "time.Duration", imports: []string{"time"}},
-		"max_retry_delay":           {goType: "time.Duration", imports: []string{"time"}},
+		"start_date":        {goType: "time.Time", imports: []string{"time"}},
+		"end_date":          {goType: "time.Time", imports: []string{"time"}},
+		"execution_timeout": {goType: "time.Duration", imports: []string{"time"}},
+		"retry_delay":       {goType: "time.Duration", imports: []string{"time"}},
+		"max_retry_delay":   {goType: "time.Duration", imports: []string{"time"}},
+		// The schema types an asset as an object that a Python serializer wrote, which is not what an
+		// author writes. The airflow package defines AssetLike, and the serializer writes the form.
+		"inlets": {
+			goType:      "[]AssetLike",
+			dropDefault: true,
+			doc:         "Inlets are the assets, asset references and asset aliases that the task declares it reads. Airflow registers each Asset among them as an inlet of the task when it parses the Dag. An inlet is no dependency of the Dag.",
+		},
+		"outlets": {
+			goType:      "[]AssetLike",
+			dropDefault: true,
+			doc:         "Outlets are the assets, asset references and asset aliases that the task declares it writes. Airflow registers each Asset among them as an outlet of the task, and adds an Asset or an AssetAlias to the dependencies of the Dag, when it parses the Dag. An AssetRef adds no dependency. The task's success creates no event for them.",
+		},
 		"retries":                   {goType: "int"},
 		"pool_slots":                {goType: "int"},
 		"priority_weight":           {goType: "int"},
@@ -347,6 +360,9 @@ func overrideProperties(
 		}
 		if override[property].pointer {
 			extension["pointer"] = true
+		}
+		if override[property].dropDefault {
+			delete(node, "default")
 		}
 		node["goJSONSchema"] = extension
 	}

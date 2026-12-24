@@ -147,6 +147,11 @@ type TaskSpec struct {
 	// "ignore_first_depends_on_past".
 	IgnoreFirstDependsOnPast bool
 
+	// Inlets are the assets, asset references and asset aliases that the task
+	// declares it reads. Airflow registers each Asset among them as an inlet of the
+	// task when it parses the Dag. An inlet is no dependency of the Dag.
+	Inlets []AssetLike
+
 	// MapIndexTemplate has no effect, because nothing renders its Jinja template for
 	// a task that Go runs. The task that sets it gets a warning, and the value is
 	// dropped.
@@ -168,6 +173,13 @@ type TaskSpec struct {
 	// OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task
 	// from DagRef.Teardown or TaskGroupRef.Teardown may set it.
 	OnFailureFailDagrun bool
+
+	// Outlets are the assets, asset references and asset aliases that the task
+	// declares it writes. Airflow registers each Asset among them as an outlet of the
+	// task, and adds an Asset or an AssetAlias to the dependencies of the Dag, when
+	// it parses the Dag. An AssetRef adds no dependency. The task's success creates
+	// no event for them.
+	Outlets []AssetLike
 
 	// Owner corresponds to the JSON schema field "owner".
 	Owner string

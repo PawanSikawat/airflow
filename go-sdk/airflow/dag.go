@@ -163,6 +163,9 @@ type TaskRef struct {
 	group  *TaskGroupRef
 	taskID string
 	spec   TaskSpec
+	// assets holds the inlets and outlets of the task as the forms that Task froze, so that
+	// serializing the Dag runs none of the author's code.
+	assets taskAssets
 	// resultType is the type of the result that the task function returns with its error. It is
 	// nil when the function returns only an error.
 	resultType reflect.Type
@@ -360,6 +363,11 @@ func (d *DagRef) addTask(
 		decoded = prepassDecode(fn, opts)
 	}
 
+	// Freezing the inlets and outlets calls the methods of the author's AssetLike and Trigger
+	// values, which may call the Dag, so it happens here and not under the lock. The first TaskSpec
+	// is the one the loop below applies; a second one is refused there.
+	assets, assetsErr := freezeTaskAssets(firstTaskSpec(opts))
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -473,6 +481,9 @@ func (d *DagRef) addTask(
 	}
 	if err := checkTeardownSpec(isTeardown, cfg.spec); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
+	}
+	if assetsErr != nil {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, assetsErr))
 	}
 	if cfg.hasSensor && !sensor {
 		panic(fmt.Sprintf(
@@ -606,6 +617,7 @@ func (d *DagRef) addTask(
 		group:         group,
 		taskID:        taskID,
 		spec:          spec,
+		assets:        assets,
 		resultType:    resultType,
 		inputs:        taskInputs,
 		task:          wrapped,

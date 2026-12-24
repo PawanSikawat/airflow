@@ -495,7 +495,12 @@ func withStorage(t reflect.Type) reflect.Value {
 		m.SetMapIndex(reflect.Zero(t.Key()), reflect.Zero(t.Elem()))
 		return m
 	default:
-		return reflect.MakeSlice(t, 1, 1)
+		slice := reflect.MakeSlice(t, 1, 1)
+		if t == reflect.TypeFor[[]AssetLike]() {
+			// A nil asset is an error, and the copy is of what an asset holds.
+			slice.Index(0).Set(reflect.ValueOf(Asset{Name: "orders"}))
+		}
+		return slice
 	}
 }
 
