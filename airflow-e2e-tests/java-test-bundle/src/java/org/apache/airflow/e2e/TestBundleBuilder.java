@@ -179,6 +179,118 @@ public class TestBundleBuilder implements BundleBuilder {
     }
   }
 
+  /**
+   * The body of the stub task of {@code java_resumable_stub}: a job on the mock job server whose process is killed in its first
+   * poll, so the retry has to find it again. It is the same job as {@code MockJobs.Job} of the native bundle, which this
+   * bundle cannot depend on.
+   */
+  public static class ResumableHandlers {
+    private static final System.Logger log = System.getLogger(ResumableHandlers.class.getName());
+
+    @Airflow.TaskHandler(dag = "java_resumable_stub", task = "job_reconnect_stub")
+    public Map<String, Object> reconnect(Context context, Client client) throws Exception {
+      return ResumableJobs.execute(
+          context,
+          client,
+          new StubJob(context, client),
+          String.class,
+          ResumableOptions.builder().externalIdKey("job_id").build());
+    }
+
+    static class StubJob implements ResumableJob<String, Map<String, Object>> {
+      private static final java.net.http.HttpClient HTTP = java.net.http.HttpClient.newHttpClient();
+      private final Context context;
+      private final Client client;
+      private final String input;
+
+      StubJob(Context context, Client client) {
+        this.context = context;
+        this.client = client;
+        this.input = "stub reconnect " + context.dagRun.runId;
+      }
+
+      private String call(String method, String path, String body) throws Exception {
+        String url = System.getenv("MOCK_JOB_SERVER_URL");
+        var publisher =
+            body == null
+                ? java.net.http.HttpRequest.BodyPublishers.noBody()
+                : java.net.http.HttpRequest.BodyPublishers.ofString(body);
+        var request =
+            java.net.http.HttpRequest.newBuilder(
+                    java.net.URI.create((url == null || url.isEmpty() ? "http://mock-job-server:8787" : url) + path))
+                .timeout(java.time.Duration.ofSeconds(30))
+                .header("Content-Type", "application/json")
+                .method(method, publisher)
+                .build();
+        var response = HTTP.send(request, java.net.http.HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+          throw new IllegalStateException(method + " " + path + " answered " + response.statusCode());
+        }
+        return response.body();
+      }
+
+      private static String field(String json, String key) {
+        var matcher = java.util.regex.Pattern.compile("\"" + key + "\":\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(json);
+        return matcher.find() ? matcher.group(1) : null;
+      }
+
+      @Override
+      public String submitJob() throws Exception {
+        return field(call("POST", "/v1/responses", "{\"input\":\"" + input + "\"}"), "id");
+      }
+
+      @Override
+      public String getJobStatus(String id) throws Exception {
+        return field(call("GET", "/v1/responses/" + id, null), "status");
+      }
+
+      @Override
+      public boolean isJobActive(String status) {
+        return status.equals("queued") || status.equals("in_progress");
+      }
+
+      @Override
+      public boolean isJobSucceeded(String status) {
+        return status.equals("completed");
+      }
+
+      @Override
+      public void pollUntilComplete(String id) throws Exception {
+        if (context.ti.tryNumber == 1) {
+          String note = "try 1 killed in poll";
+          log.log(INFO, "Killing this process in poll");
+          client.setVariable("java_resumable_death_" + context.dagRun.runId + "_" + context.ti.taskId, note, "");
+          try {
+            new ProcessBuilder("kill", "-9", String.valueOf(ProcessHandle.current().pid())).start();
+          } catch (java.io.IOException e) {
+            Runtime.getRuntime().halt(137);
+          }
+          Thread.sleep(60_000);
+          throw new IllegalStateException("the process was not killed");
+        }
+        while (true) {
+          String status = getJobStatus(id);
+          if ("completed".equals(status)) {
+            return;
+          }
+          if ("failed".equals(status)) {
+            throw new IllegalStateException("LLM job " + id + " failed");
+          }
+          Thread.sleep(300);
+        }
+      }
+
+      @Override
+      public Map<String, Object> getJobResult(String id) throws Exception {
+        var job = call("GET", "/v1/responses/" + id, null);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", id);
+        result.put("text", field(job, "output_text"));
+        return result;
+      }
+    }
+  }
+
   /** A handler of a Python Dag's stub, which the runner runs with no hook and no template field. */
   public static class OperatorHandlers {
     @Airflow.TaskHandler(dag = "java_operator_stub", task = "plain_stub")
@@ -276,6 +388,7 @@ public class TestBundleBuilder implements BundleBuilder {
             .register(MappedHandlers.class)
             .register(TaskContextHandlers.class)
             .register(OperatorHandlers.class)
+            .register(ResumableHandlers.class)
             .register(SensorHandlers.class);
     Server.create(args).serve(bundle);
   }

@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from airflow.sdk import dag, task, task_group
 
 
@@ -165,3 +167,15 @@ def java_sensors_stub():
 
 
 java_sensors_stub()
+
+
+@task.stub(queue="java-test", retries=1, retry_delay=timedelta(seconds=1))
+def job_reconnect_stub(): ...
+
+
+@dag(dag_id="java_resumable_stub")
+def java_resumable_stub():
+    job_reconnect_stub()
+
+
+java_resumable_stub()
