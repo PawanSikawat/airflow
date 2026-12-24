@@ -521,6 +521,14 @@ func setConformanceSpec(
 		name, ok := byKey[key]
 		require.True(t, ok, "%s: %q is not a key the Go SDK sets", label, key)
 		field := fmt.Sprintf("%s: %s", label, key)
+		if key == "schedule" && node.Kind == yaml.MappingNode {
+			value.FieldByName("Timetable").Set(
+				reflect.ValueOf(conformanceTimetable(t, node, assets, label)))
+			continue
+		}
+		if key == "schedule" && node.Tag == "!!null" {
+			continue
+		}
 		if key == "inlets" || key == "outlets" {
 			value.FieldByName(name).
 				Set(reflect.ValueOf(conformanceAssetList(t, node, assets, field)))

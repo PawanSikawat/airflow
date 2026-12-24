@@ -215,10 +215,7 @@ func TestSerializeWritesTheFieldsOfDagSpec(t *testing.T) {
 		"render_template_as_native_obj": true,
 		"start_date": 1767225600,
 		"tags": ["alpha", "gamma"],
-		"timetable": {
-			"__type": "airflow.timetables.trigger.CronTriggerTimetable",
-			"__var": {"expression": "0 3 * * *", "timezone": "UTC", "interval": 0, "run_immediately": false}
-		}
+		"timetable": "0 3 * * *"
 	}`, withoutKeys(got,
 		"dag_id", "fileloc", "relative_fileloc", "timezone", "tasks", "dag_dependencies",
 		"task_group", "edge_info", "params", "deadline", "allowed_run_types",
@@ -410,39 +407,36 @@ func TestSerializeGivesEachTaskTheQueueOfTheDag(t *testing.T) {
 	assert.NotContains(t, serializedTask(t, serializedDag(t, noQueue), "trigger"), "queue")
 }
 
-func TestSerializeWritesTheTimetableOfTheSchedule(t *testing.T) {
-	cron := func(expression string) string {
-		return fmt.Sprintf(`{
-			"__type": "airflow.timetables.trigger.CronTriggerTimetable",
-			"__var": {"expression": %q, "timezone": "UTC", "interval": 0, "run_immediately": false}
-		}`, expression)
-	}
-	tests := []struct {
-		schedule string
-		want     string
-	}{
-		{"", `{"__type": "airflow.timetables.simple.NullTimetable", "__var": {}}`},
-		{"@once", `{"__type": "airflow.timetables.simple.OnceTimetable", "__var": {}}`},
-		{"@continuous", `{"__type": "airflow.timetables.simple.ContinuousTimetable", "__var": {}}`},
-		{"@hourly", cron("0 * * * *")},
-		{"@daily", cron("0 0 * * *")},
-		{"@weekly", cron("0 0 * * 0")},
-		{"@monthly", cron("0 0 1 * *")},
-		{"@quarterly", cron("0 0 1 */3 *")},
-		{"@yearly", cron("0 0 1 1 *")},
-		// Python expands a preset only when it matches a key of its own table exactly, with the same
-		// letter case. croniter reads any other preset when Airflow schedules the Dag.
-		{"@Daily", cron("@Daily")},
-		{"@annually", cron("@annually")},
-		{"*/15 9-17 * * MON-FRI", cron("*/15 9-17 * * MON-FRI")},
-	}
-	for _, tt := range tests {
-		t.Run(tt.schedule, func(t *testing.T) {
-			// "@continuous" needs MaxActiveRuns to be 1.
-			dag := Dag("etl", DagSpec{Schedule: tt.schedule, MaxActiveRuns: 1})
+// A schedule string is sent as typed, and Airflow's Dag processor builds the timetable from it as
+// Python's Dag does. A Dag with no schedule sends the stored form of NullTimetable.
+func TestSerializeWritesTheScheduleAsTyped(t *testing.T) {
+	for _, schedule := range []string{
+		"@once", "@continuous", "@hourly", "@daily", "@weekly", "@monthly", "@quarterly", "@yearly",
+		// Core expands a preset only when it matches a key of its own table exactly, and croniter reads
+		// any other, so these go to Airflow as they are.
+		"@Daily", "@annually", "@midnight", "*/15 9-17 * * MON-FRI", "0 0 * * * *",
+	} {
+		t.Run(schedule, func(t *testing.T) {
+			// "@continuous" needs MaxActiveRuns to be at most 1.
+			dag := Dag("etl", DagSpec{Schedule: schedule, MaxActiveRuns: 1})
 			dag.Task(ping)
 
-			assertJSON(t, tt.want, serializedDag(t, dag)["timetable"])
+			assert.Equal(t, schedule, serializedDag(t, dag)["timetable"])
+		})
+	}
+}
+
+func TestSerializeWritesTheStoredNullTimetableForADagWithNoSchedule(t *testing.T) {
+	for name, dag := range map[string]*DagRef{
+		"no spec":        Dag("a"),
+		"an empty spec":  Dag("b", DagSpec{}),
+		"a spec of Tags": Dag("c", DagSpec{Tags: []string{"x"}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dag.Task(ping)
+
+			assertJSON(t, `{"__type": "airflow.timetables.simple.NullTimetable", "__var": {}}`,
+				serializedDag(t, dag)["timetable"])
 		})
 	}
 }
@@ -507,6 +501,16 @@ func TestDagTakesTheCronExpressionsThatAirflowTakes(t *testing.T) {
 	}
 }
 
+// Python refuses a max_active_runs above the limit of a timetable, and core refuses it again when it
+// loads the Dag. An unset one takes [core] max_active_runs_per_dag, which only core knows.
+func TestDagLeavesAnUnsetMaxActiveRunsOfAContinuousScheduleToAirflow(t *testing.T) {
+	for _, maxActiveRuns := range []int{0, 1, -5} {
+		assert.NotPanics(t, func() {
+			Dag("etl", DagSpec{Schedule: "@continuous", MaxActiveRuns: maxActiveRuns})
+		}, maxActiveRuns)
+	}
+}
+
 func TestDagRejectsWhatPythonsDagRejects(t *testing.T) {
 	tests := []struct {
 		name string
@@ -514,20 +518,8 @@ func TestDagRejectsWhatPythonsDagRejects(t *testing.T) {
 		want string
 	}{
 		{
-			name: "@continuous without MaxActiveRuns",
-			spec: DagSpec{Schedule: "@continuous"},
-			want: `airflow.DagSpec.Schedule is "@continuous", which allows one active Dag run at ` +
-				`a time; set MaxActiveRuns to 1`,
-		},
-		{
 			name: "@continuous with MaxActiveRuns of 2",
 			spec: DagSpec{Schedule: "@continuous", MaxActiveRuns: 2},
-			want: `airflow.DagSpec.Schedule is "@continuous", which allows one active Dag run at ` +
-				`a time; set MaxActiveRuns to 1`,
-		},
-		{
-			name: "@continuous with a negative MaxActiveRuns",
-			spec: DagSpec{Schedule: "@continuous", MaxActiveRuns: -5},
 			want: `airflow.DagSpec.Schedule is "@continuous", which allows one active Dag run at ` +
 				`a time; set MaxActiveRuns to 1`,
 		},

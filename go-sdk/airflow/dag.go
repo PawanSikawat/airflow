@@ -62,6 +62,8 @@ type DagRef struct {
 	// adds the edges between tasks that they stand for to edgeLabels.
 	groupEdges      []groupEdge
 	groupEdgeLabels map[edgeKey]string
+	// timetable is the schedule that Dag froze from the DagSpec.
+	timetable resolvedTimetable
 }
 
 // Dag returns an empty Dag with the given dag_id. An optional [DagSpec] holds the rest of the
@@ -85,10 +87,15 @@ type DagRef struct {
 //
 // Dag panics if it gets more than one DagSpec, or if the DagSpec has a value that Python rejects
 // when it builds or validates a Dag:
-//   - Schedule is something other than an empty string, a preset or a cron expression of five to
-//     seven fields
-//   - Schedule is "@continuous" and MaxActiveRuns is not 1
-//   - Catchup is true and StartDate is the zero Time, for a Dag that has a Schedule
+//   - Schedule is something other than an empty string, "@once", "@continuous", a preset or a cron
+//     expression of five to seven fields
+//   - Schedule and Timetable are both set, or Timetable is a nil pointer or another typed nil
+//   - the Timetable came from a builder that failed one of its checks, such as schedule.Literal with a
+//     blank expression or a python reference with a value Python cannot take
+//   - the Schedule or Timetable is "@continuous" or schedule.Continuous() and MaxActiveRuns is more
+//     than 1. An unset MaxActiveRuns is left to Airflow, which refuses the default of 16 for these
+//     when it loads the Dag.
+//   - Catchup is true and StartDate is the zero Time, for a Dag whose timetable creates runs
 //   - a tag in Tags is longer than 100 characters
 //   - the year of StartDate or EndDate in UTC is not from 1 to 9999
 func Dag(dagID string, spec ...DagSpec) *DagRef {
@@ -102,9 +109,11 @@ func Dag(dagID string, spec ...DagSpec) *DagRef {
 	d := &DagRef{dagID: dagID}
 	_, d.file, _, _ = runtime.Caller(1)
 	if len(spec) == 1 {
-		if err := checkDagSpec(spec[0]); err != nil {
+		timetable, err := checkDagSpec(spec[0])
+		if err != nil {
 			panic(fmt.Sprintf("airflow.Dag: Dag %q: %v", dagID, err))
 		}
+		d.timetable = timetable
 		d.spec = copySpec(spec[0])
 	}
 	return d
@@ -119,35 +128,36 @@ const tagMaxLength = 100
 // checkDagSpec rejects a DagSpec with a value that Python rejects when it builds or validates a
 // Dag. Depending on the value, Airflow would otherwise fail to load the serialized Dag, fail to
 // store the Dag, or never schedule the Dag.
-func checkDagSpec(spec DagSpec) error {
-	if err := checkSchedule(spec.Schedule); err != nil {
-		return err
+func checkDagSpec(spec DagSpec) (resolvedTimetable, error) {
+	timetable, err := resolveTimetable(spec)
+	if err != nil {
+		return resolvedTimetable{}, err
 	}
-	// An unset MaxActiveRuns takes [core] max_active_runs_per_dag, which is 16 by default.
-	if spec.Schedule == "@continuous" && spec.MaxActiveRuns != 1 {
-		return errors.New(
-			`airflow.DagSpec.Schedule is "@continuous", which allows one active Dag run at a ` +
-				"time; set MaxActiveRuns to 1",
-		)
+	// An unset MaxActiveRuns takes [core] max_active_runs_per_dag, which is 16 by default, and Airflow
+	// checks that against the timetable when it loads the Dag.
+	if timetable.activeRunsLimit > 0 && spec.MaxActiveRuns > timetable.activeRunsLimit {
+		return resolvedTimetable{}, fmt.Errorf(
+			"airflow.DagSpec.%s is %s, which allows one active Dag run at a time; "+
+				"set MaxActiveRuns to 1", timetable.field, timetable.description)
 	}
-	if spec.Catchup != nil && *spec.Catchup && spec.Schedule != "" && spec.StartDate.IsZero() {
-		return errors.New(
+	if spec.Catchup != nil && *spec.Catchup && timetable.canBeScheduled && spec.StartDate.IsZero() {
+		return resolvedTimetable{}, errors.New(
 			"airflow.DagSpec.Catchup is true, which needs a StartDate to catch up from; " +
 				"set StartDate",
 		)
 	}
 	for _, tag := range spec.Tags {
 		if n := utf8.RuneCountInString(tag); n > tagMaxLength {
-			return fmt.Errorf(
+			return resolvedTimetable{}, fmt.Errorf(
 				"airflow.DagSpec.Tags has %q, which has %d characters; a tag has at most %d",
 				tag, n, tagMaxLength,
 			)
 		}
 	}
 	if err := checkTime("airflow.DagSpec.StartDate", spec.StartDate); err != nil {
-		return err
+		return resolvedTimetable{}, err
 	}
-	return checkTime("airflow.DagSpec.EndDate", spec.EndDate)
+	return timetable, checkTime("airflow.DagSpec.EndDate", spec.EndDate)
 }
 
 func (*DagRef) registerable() {}

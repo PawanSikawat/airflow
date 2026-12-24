@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,109 +80,24 @@ const (
 	defaultGroupUIFgColor = "#000"
 )
 
-// A Schedule maps to one of these timetables. Python's DAG picks the same ones for a schedule
-// string while [scheduler] create_cron_data_intervals is false, which is its default. When the
-// option is true, Python picks CronDataIntervalTimetable for a cron expression instead. A bundle
-// cannot read the option, so a Go Dag always gets CronTriggerTimetable
-// (https://github.com/apache/airflow/issues/67938).
-const (
-	nullTimetable        = "airflow.timetables.simple.NullTimetable"
-	onceTimetable        = "airflow.timetables.simple.OnceTimetable"
-	continuousTimetable  = "airflow.timetables.simple.ContinuousTimetable"
-	cronTriggerTimetable = "airflow.timetables.trigger.CronTriggerTimetable"
-)
-
-// cronPresets maps each cron preset to the expression that Python records for it. It holds the same
-// entries as cron_presets in airflow-core/src/airflow/utils/dates.py.
-var cronPresets = map[string]string{
-	"@hourly":    "0 * * * *",
-	"@daily":     "0 0 * * *",
-	"@weekly":    "0 0 * * 0",
-	"@monthly":   "0 0 1 * *",
-	"@quarterly": "0 0 1 */3 *",
-	"@yearly":    "0 0 1 1 *",
+// noTimetable is the form in which Python stores a Dag with no schedule. The Dag processor would also
+// take null, but Airflow validates the payloads that the runtimes record against a schema that types
+// the timetable as an object, so a Dag with no schedule sends this.
+var noTimetable = map[string]any{
+	"__type": "airflow.timetables.simple.NullTimetable", "__var": map[string]any{},
 }
 
-// croniterAliases are the presets that croniter, which reads a cron expression for Airflow, accepts
-// in upper or lower case, such as "@Daily". Python passes such a preset to croniter unchanged
-// unless the preset is a key of cronPresets, and a Go Dag does the same.
-var croniterAliases = map[string]bool{
-	"@midnight": true,
-	"@hourly":   true,
-	"@daily":    true,
-	"@weekly":   true,
-	"@monthly":  true,
-	"@yearly":   true,
-	"@annually": true,
-}
-
-// cronItem matches one comma-separated item of a field of a cron expression. An item is one value,
-// or values joined by -, / or #. A value is one of these:
-//   - a number, with or without an L or a W before or after it, such as 15W or L5
-//   - one of *, ?, L, W and R
-//   - R with a range, such as R(0-30)
-//   - three letters, as in a month or weekday name such as JAN or MON
-//
-// cronItem checks only the shape of an item. It takes some items that croniter rejects, such as a
-// minute of 61 or a weekday of 5L. croniter rejects those only when Airflow tries to schedule the
-// Dag.
-var cronItem = regexp.MustCompile(`^(?i:` + cronValue + `(?:[-/#]` + cronValue + `)*)$`)
-
-const cronValue = `(?:[0-9]+[LW]?|[LW][0-9]+|[*?LWR]|R\([0-9]+-[0-9]+\)|[A-Z]{3})`
-
-// checkSchedule returns an error unless the Schedule is empty, a preset, or shaped like a cron
-// expression of five to seven fields. Airflow does not check a cron expression when it loads a
-// serialized Dag. Without this check, a Schedule such as "every day" would reach Airflow, and
-// Airflow would never schedule the Dag, with only a line in its log to say why.
-func checkSchedule(schedule string) error {
-	switch schedule {
-	case "", "@once", "@continuous":
-		return nil
-	}
-	if _, ok := cronPresets[schedule]; ok || croniterAliases[strings.ToLower(schedule)] {
-		return nil
-	}
-	fields := strings.Fields(schedule)
-	shaped := len(fields) >= 5 && len(fields) <= 7
-	for _, field := range fields {
-		for item := range strings.SplitSeq(field, ",") {
-			shaped = shaped && cronItem.MatchString(item)
-		}
-	}
-	if !shaped {
-		return fmt.Errorf(
-			"airflow.DagSpec.Schedule is %q, which is not a cron expression or a preset; set a "+
-				"cron expression such as \"0 3 * * *\", a preset such as \"@daily\", \"@once\" or "+
-				"\"@continuous\", or no Schedule for a Dag that runs only when something triggers it",
-			schedule,
-		)
-	}
-	return nil
-}
-
-// serializeTimetable returns the timetable that Python's DAG builds from the same schedule string.
-// Dag has already checked the Schedule with checkSchedule.
-func serializeTimetable(schedule string) map[string]any {
-	switch schedule {
-	case "":
-		return map[string]any{"__type": nullTimetable, "__var": map[string]any{}}
-	case "@once":
-		return map[string]any{"__type": onceTimetable, "__var": map[string]any{}}
-	case "@continuous":
-		return map[string]any{"__type": continuousTimetable, "__var": map[string]any{}}
-	}
-	expression := schedule
-	if preset, ok := cronPresets[schedule]; ok {
-		expression = preset
-	}
-	return map[string]any{
-		"__type": cronTriggerTimetable,
-		"__var": map[string]any{
-			"expression":      expression,
-			"timezone":        "UTC",
-			"interval":        0.0,
-			"run_immediately": false,
-		},
+// serializeTimetable returns what a Dag sends as its timetable: the schedule string as the author
+// typed it, which Airflow's Dag processor turns into a timetable as Python's Dag does, the form of the
+// timetable that the author built, or the stored form of NullTimetable for a Dag with no schedule.
+func serializeTimetable(timetable resolvedTimetable) any {
+	switch wire := timetable.wire.(type) {
+	case nil:
+		return copyJSON(noTimetable)
+	case string:
+		return wire
+	default:
+		return copyJSON(wire)
 	}
 }
 
@@ -215,8 +129,9 @@ var dagSpecRules = specRules{
 	skip: map[string]bool{
 		// serializeTaskLocked writes Queue as the queue of each task whose TaskSpec sets no Queue.
 		"Queue": true,
-		// serializeTimetable writes Schedule as the timetable.
-		"Schedule": true,
+		// serializeTimetable writes Schedule or Timetable as the timetable.
+		"Schedule":  true,
+		"Timetable": true,
 	},
 }
 
@@ -402,7 +317,7 @@ func (d *DagRef) serialize(fileloc, relativeFileloc string) map[string]any {
 		// A Go Dag has no timezone of its own. Airflow reads its cron expression in UTC, the timezone
 		// that serializeTimetable writes.
 		"timezone":         "UTC",
-		"timetable":        serializeTimetable(d.spec.Schedule),
+		"timetable":        serializeTimetable(d.timetable),
 		"tasks":            d.serializeTasksLocked(),
 		"dag_dependencies": d.serializeDagDependenciesLocked(),
 		"task_group":       d.serializeTaskGroupsLocked(),

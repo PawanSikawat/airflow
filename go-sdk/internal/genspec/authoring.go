@@ -85,7 +85,7 @@ var dagShape = authoringShape{
 		"edge_info":                 "the edge labels airflow.Label makes",
 		"dag_dependencies":          "derived from the edges and the assets a Dag declares",
 		"timezone":                  "always UTC for a Go Dag, even when StartDate has another location",
-		"timetable":                 "the serialized form of Schedule, which is injected instead",
+		"timetable":                 "the serialized form that core stores, which an injected Timetable replaces",
 		"allowed_run_types":         "no Go authoring type yet: a list of DagRunType values",
 		"_concurrency":              "the pre-2.2 spelling of MaxActiveTasks",
 		"has_on_success_callback":   "derived from whether a callback is registered",
@@ -109,7 +109,10 @@ var dagShape = authoringShape{
 		"end_date":         {goType: "time.Time", imports: []string{"time"}},
 		"dagrun_timeout":   {goType: "time.Duration", imports: []string{"time"}},
 		"max_active_tasks": {goType: "int"},
-		"max_active_runs":  {goType: "int"},
+		"max_active_runs": {
+			goType: "int",
+			doc:    "MaxActiveRuns is the number of runs of the Dag that can be active at once. Unset, it takes [core] max_active_runs_per_dag, which is 16 by default, and Airflow refuses that for a timetable that allows one active run, such as schedule.Continuous(): set it to 1 there.",
+		},
 		// 0 means "never pause this Dag", and the default comes from
 		// [core] max_consecutive_failed_dag_runs_per_dag, which a deployment can set
 		// above 0, so an author has to be able to say 0 and be heard.
@@ -121,12 +124,19 @@ var dagShape = authoringShape{
 		// expression an author writes.
 		"schedule": {
 			"type":        "string",
-			"description": "Schedule is when the Dag runs: a cron expression such as \"0 3 * * *\", or one of the presets \"@hourly\", \"@daily\", \"@weekly\", \"@monthly\", \"@quarterly\", \"@yearly\", \"@once\" and \"@continuous\". A cron expression has five fields. A sixth field adds the seconds, and a seventh field after it adds the year. Airflow reads a cron expression in UTC. A Dag with an empty Schedule runs only when something triggers it.",
+			"description": "Schedule is when the Dag runs: a cron expression such as \"0 3 * * *\", or one of the presets \"@hourly\", \"@daily\", \"@weekly\", \"@monthly\", \"@quarterly\", \"@yearly\", \"@once\" and \"@continuous\". A cron expression has five fields. A sixth field adds the seconds, and a seventh field after it adds the year. Airflow reads a cron expression in UTC, whatever its [core] default_timezone is, and turns the string into a timetable as it does for a Python Dag, so [scheduler] create_cron_data_intervals applies. A Dag with an empty Schedule runs only when something triggers it. Timetable sets timetables that a string cannot say.",
 		},
 		// The schema has no Dag-level queue. A Python Dag gives all of its tasks a
 		// queue through default_args, which the Go SDK does not have. The Go tasks of a
 		// Dag all run on a coordinator for Go, so one queue on the Dag can route all of
 		// them there.
+		// The schema's timetable is the serialized object that core stores, which is never what an
+		// author writes. The airflow package defines Timetable, and the schedule and python
+		// packages build one.
+		"timetable": {
+			"description":  "Timetable is when the Dag runs, built with a function of the schedule package, or python.TimetableRef for a timetable from a plugin. It sets what Schedule sets, so a DagSpec sets one of the two. A Dag with neither runs only when something triggers it. Leave Timetable nil to set none: a typed nil, such as a nil pointer of a timetable type or a nil map, slice or function of a foreign one, makes Dag panic.",
+			"goJSONSchema": map[string]any{"type": "Timetable"},
+		},
 		"queue": {
 			"type":        "string",
 			"description": "Queue is the queue that each task of the Dag runs on, unless the TaskSpec of the task sets a Queue. The queue_to_coordinator option in the [sdk] section of the Airflow configuration maps the queue to the coordinator that runs Go code. A task from TriggerDagRun takes the queue too, because the Go runtime runs it.",

@@ -51,7 +51,10 @@ type DagSpec struct {
 	// "is_paused_upon_creation".
 	IsPausedUponCreation *bool
 
-	// MaxActiveRuns corresponds to the JSON schema field "max_active_runs".
+	// MaxActiveRuns is the number of runs of the Dag that can be active at once.
+	// Unset, it takes [core] max_active_runs_per_dag, which is 16 by default, and
+	// Airflow refuses that for a timetable that allows one active run, such as
+	// schedule.Continuous(): set it to 1 there.
 	MaxActiveRuns int
 
 	// MaxActiveTasks corresponds to the JSON schema field "max_active_tasks".
@@ -75,8 +78,11 @@ type DagSpec struct {
 	// the presets "@hourly", "@daily", "@weekly", "@monthly", "@quarterly",
 	// "@yearly", "@once" and "@continuous". A cron expression has five fields. A
 	// sixth field adds the seconds, and a seventh field after it adds the year.
-	// Airflow reads a cron expression in UTC. A Dag with an empty Schedule runs only
-	// when something triggers it.
+	// Airflow reads a cron expression in UTC, whatever its [core] default_timezone
+	// is, and turns the string into a timetable as it does for a Python Dag, so
+	// [scheduler] create_cron_data_intervals applies. A Dag with an empty Schedule
+	// runs only when something triggers it. Timetable sets timetables that a string
+	// cannot say.
 	Schedule string
 
 	// StartDate is the start_date of the Dag. The timezone of the Dag is UTC even
@@ -85,6 +91,14 @@ type DagSpec struct {
 
 	// Tags corresponds to the JSON schema field "tags".
 	Tags []string
+
+	// Timetable is when the Dag runs, built with a function of the schedule package,
+	// or python.TimetableRef for a timetable from a plugin. It sets what Schedule
+	// sets, so a DagSpec sets one of the two. A Dag with neither runs only when
+	// something triggers it. Leave Timetable nil to set none: a typed nil, such as a
+	// nil pointer of a timetable type or a nil map, slice or function of a foreign
+	// one, makes Dag panic.
+	Timetable Timetable
 }
 
 // TaskGroupSpec holds the attributes of a task group other than its group_id.

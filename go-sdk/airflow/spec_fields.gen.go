@@ -37,6 +37,7 @@ var dagSpecFields = map[string]schemaField{
 	"Schedule":                    {key: "schedule"},
 	"StartDate":                   {key: "start_date"},
 	"Tags":                        {key: "tags"},
+	"Timetable":                   {key: "timetable"},
 }
 
 // taskSpecFields holds the key and the schema default of each field of TaskSpec.
