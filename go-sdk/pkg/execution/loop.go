@@ -161,6 +161,7 @@ func runLoopGate(
 		return genmodels.TaskState{
 			State:        genmodels.TaskStateStateFailed,
 			EndDate:      genmodels.TimePtr(time.Now().UTC()),
+			Error:        failureText(err),
 			LoopDecision: loopDecisionPayload(failure.Decision),
 		}
 	case errors.Is(err, sdk.SkipTask):

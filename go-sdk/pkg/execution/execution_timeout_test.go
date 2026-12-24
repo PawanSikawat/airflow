@@ -115,7 +115,7 @@ func TestServeFailsWithoutRunningOnExecutionTimeoutEndToEnd(t *testing.T) {
 				assert.Empty(t, requests)
 				if shouldRetry {
 					assert.Equal(t, "RetryTask", terminal["type"])
-					assert.Contains(t, terminal["retry_reason"], tt.wantReason)
+					assert.Contains(t, terminal["error"], tt.wantReason)
 				} else {
 					assert.Equal(t, "TaskState", terminal["type"])
 					assert.Equal(t, "failed", terminal["state"])
@@ -154,7 +154,7 @@ func TestServeFailsWhenTheSupervisorRejectsExecutionTimeoutEndToEnd(t *testing.T
 			}, requests)
 			if shouldRetry {
 				assert.Equal(t, "RetryTask", terminal["type"])
-				assert.Contains(t, terminal["retry_reason"], "GENERIC_ERROR")
+				assert.Contains(t, terminal["error"], "GENERIC_ERROR")
 			} else {
 				assert.Equal(t, "TaskState", terminal["type"])
 				assert.Equal(t, "failed", terminal["state"])
@@ -204,7 +204,7 @@ func TestServeFailsATaskAtItsExecutionTimeoutEndToEnd(t *testing.T) {
 				}, requests)
 				if shouldRetry {
 					assert.Equal(t, "RetryTask", terminal["type"])
-					assert.Equal(t, "task timed out after 0.05 seconds", terminal["retry_reason"])
+					assert.Equal(t, "task timed out after 0.05 seconds", terminal["error"])
 				} else {
 					assert.Equal(t, "TaskState", terminal["type"])
 					assert.Equal(t, "failed", terminal["state"])
@@ -256,7 +256,7 @@ func TestServeRecoversAPanicUnderAnExecutionTimeoutEndToEnd(t *testing.T) {
 
 			if shouldRetry {
 				assert.Equal(t, "RetryTask", terminal["type"])
-				assert.Equal(t, "panic: boom", terminal["retry_reason"])
+				assert.Equal(t, "panic: boom", terminal["error"])
 			} else {
 				assert.Equal(t, "TaskState", terminal["type"])
 				assert.Equal(t, "failed", terminal["state"])

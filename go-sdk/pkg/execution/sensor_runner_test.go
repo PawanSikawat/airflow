@@ -119,7 +119,7 @@ func TestAnOrdinaryErrorStillRetriesWhenTheRunMay(t *testing.T) {
 	}, map[string]any{"should_retry": true})
 
 	assert.Equal(t, "RetryTask", terminal["type"])
-	assert.Equal(t, "the poke broke", terminal["retry_reason"])
+	assert.Equal(t, "the poke broke", terminal["error"])
 }
 
 func TestASkipFromASensorIsNotARetry(t *testing.T) {
@@ -141,7 +141,7 @@ func TestTheExecutionTimeoutWinsOverARescheduleRequestedAtTheSameTime(t *testing
 	}, map[string]any{"should_retry": true, "execution_timeout": 0.05})
 
 	assert.Equal(t, "RetryTask", terminal["type"])
-	assert.Equal(t, "task timed out after 0.05 seconds", terminal["retry_reason"])
+	assert.Equal(t, "task timed out after 0.05 seconds", terminal["error"])
 }
 
 // sensorRunOf runs a task that hands the SensorRun of its context to read, with a supervisor

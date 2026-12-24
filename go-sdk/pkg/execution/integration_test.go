@@ -63,7 +63,7 @@ func assertRetryTask(t *testing.T, result any, reasonSubstr string) {
 	t.Helper()
 	rt, ok := result.(genmodels.RetryTask)
 	require.True(t, ok, "expected RetryTask, got %T", result)
-	assert.Contains(t, ifaceString(rt.RetryReason), reasonSubstr)
+	assert.Contains(t, ifaceString(rt.Error), reasonSubstr)
 }
 
 // --- Test task functions ---

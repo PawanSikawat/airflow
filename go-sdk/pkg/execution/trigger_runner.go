@@ -202,6 +202,7 @@ func runTriggerDagRun(
 		return genmodels.TaskState{
 			State:   genmodels.TaskStateStateFailed,
 			EndDate: genmodels.TimePtr(time.Now().UTC()),
+			Error:   "Dag Run already exists, marking task as failed.",
 		}
 	}
 	logger.InfoContext(ctx, "Dag Run triggered successfully.", "trigger_dag_id", spec.DagID)

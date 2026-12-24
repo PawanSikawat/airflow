@@ -26,6 +26,7 @@ import (
 	"os"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
@@ -369,16 +370,44 @@ func failTaskWithError(ctx context.Context, logger *slog.Logger, shouldRetry boo
 // failTask returns the terminal body of a task that fails with err: RetryTask when
 // ti_context.should_retry is set, otherwise a FAILED TaskState.
 func failTask(shouldRetry bool, err error) any {
+	return failedBody(shouldRetry, failureText(err))
+}
+
+// failedBody returns the terminal body of a task that failed with the given text: RetryTask when
+// shouldRetry is set, otherwise a FAILED TaskState. Both carry the text as error, which the
+// supervisor keeps for a failure callback or a listener and does not send on to Airflow. A
+// RetryTask sets no retry_reason: only a retry policy's decision or a reschedule bound does
+// (ADR-0021 of the Lang SDKs), and the text of an error goes to the task log.
+func failedBody(shouldRetry bool, text string) any {
 	if shouldRetry {
 		return genmodels.RetryTask{
-			EndDate:     genmodels.Time(time.Now().UTC()),
-			RetryReason: err.Error(),
+			EndDate: genmodels.Time(time.Now().UTC()),
+			Error:   text,
 		}
 	}
 	return genmodels.TaskState{
 		State:   genmodels.TaskStateStateFailed,
 		EndDate: genmodels.TimePtr(time.Now().UTC()),
+		Error:   text,
 	}
+}
+
+// failureText is the text a failure reports as its error: the message of err, or its type when it has
+// none, whole and without a limit. An invalid UTF-8 byte is replaced with U+FFFD, because the
+// supervisor decodes the frame without a guard and a byte like that would end its loop.
+func failureText(err error) string {
+	return validText(errorMessage(err))
+}
+
+func errorMessage(err error) string {
+	if message := err.Error(); message != "" {
+		return message
+	}
+	return fmt.Sprintf("%T", err)
+}
+
+func validText(text string) string {
+	return strings.ToValidUTF8(text, "\uFFFD")
 }
 
 // implementedBindingFields are the fields of an arg_bindings entry that this runtime reads or
@@ -605,16 +634,7 @@ func failPanickedTask(r any, shouldRetry bool, logger *slog.Logger) any {
 		"error", r,
 		"stack", string(stack),
 	)
-	if shouldRetry {
-		return genmodels.RetryTask{
-			EndDate:     genmodels.Time(time.Now().UTC()),
-			RetryReason: fmt.Sprintf("panic: %v", r),
-		}
-	}
-	return genmodels.TaskState{
-		State:   genmodels.TaskStateStateFailed,
-		EndDate: genmodels.TimePtr(time.Now().UTC()),
-	}
+	return failedBody(shouldRetry, validText(fmt.Sprintf("panic: %v", r)))
 }
 
 // succeedTask returns the terminal body of a task that succeeded. task_outlets / outlet_events must

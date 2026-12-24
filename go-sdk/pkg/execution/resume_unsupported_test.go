@@ -167,7 +167,7 @@ func TestATaskThatAirflowResumesWithANextMethodFailsBeforeItRuns(t *testing.T) {
 					if shouldRetry {
 						retry, ok := result.(genmodels.RetryTask)
 						require.True(t, ok, "RetryTask, got %T", result)
-						assert.Equal(t, tt.want, retry.RetryReason)
+						assert.Equal(t, tt.want, retry.Error)
 					} else {
 						assertTaskState(t, result, genmodels.TaskStateStateFailed)
 					}
@@ -284,7 +284,7 @@ func TestATriggerTaskKeepsItsOwnResume(t *testing.T) {
 			} else {
 				retry, ok := result.(genmodels.RetryTask)
 				require.True(t, ok, "RetryTask, got %T", result)
-				assert.Equal(t, tt.want, retry.RetryReason)
+				assert.Equal(t, tt.want, retry.Error)
 			}
 		})
 	}
