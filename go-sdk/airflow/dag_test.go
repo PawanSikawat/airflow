@@ -28,6 +28,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/apache/airflow/go-sdk/internal/pyref"
 )
 
 func extract(Context) error { return nil }
@@ -499,6 +501,20 @@ func withStorage(t reflect.Type) reflect.Value {
 		if t == reflect.TypeFor[[]AssetLike]() {
 			// A nil asset is an error, and the copy is of what an asset holds.
 			slice.Index(0).Set(reflect.ValueOf(Asset{Name: "orders"}))
+		}
+		if t == reflect.TypeFor[[]Callback]() {
+			// A nil callback is an error.
+			slice.Index(0).
+				Set(reflect.ValueOf(&pyref.Callback{Path: "my_plugin.notify", Kwargs: map[string]any{}}))
+		}
+		if t == reflect.TypeFor[[]DeadlineAlert]() {
+			// An alert needs a reference and a callback.
+			slice.Index(0).Set(reflect.ValueOf(DeadlineAlert{
+				Reference: &pyref.DeadlineReference{
+					Form: map[string]any{"kind": "dag_run_queued_at"},
+				},
+				Callback: &pyref.Callback{Path: "my_plugin.notify", Kwargs: map[string]any{}},
+			}))
 		}
 		return slice
 	}

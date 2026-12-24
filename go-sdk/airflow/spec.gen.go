@@ -31,6 +31,12 @@ type DagSpec struct {
 	// DagrunTimeout corresponds to the JSON schema field "dagrun_timeout".
 	DagrunTimeout time.Duration
 
+	// Deadline lists the deadline alerts of the Dag: each asks Airflow to call a
+	// callback when a run is still running after its interval from a reference, such
+	// as the time the run was queued. Airflow reads them when it parses the Dag. An
+	// empty list sets none.
+	Deadline []DeadlineAlert
+
 	// Description corresponds to the JSON schema field "description".
 	Description string
 
@@ -63,6 +69,16 @@ type DagSpec struct {
 	// MaxConsecutiveFailedDagRuns corresponds to the JSON schema field
 	// "max_consecutive_failed_dag_runs".
 	MaxConsecutiveFailedDagRuns *int
+
+	// OnFailureCallback lists what Airflow calls when a run of the Dag fails: a
+	// CallbackFunc, which this SDK runs, or a python.CallbackRef, which Airflow runs
+	// in Python. They run in the order listed. An empty list asks for none.
+	OnFailureCallback []Callback
+
+	// OnSuccessCallback lists what Airflow calls when a run of the Dag succeeds: a
+	// CallbackFunc, which this SDK runs, or a python.CallbackRef, which Airflow runs
+	// in Python. They run in the order listed. An empty list asks for none.
+	OnSuccessCallback []Callback
 
 	// Queue is the queue that each task of the Dag runs on, unless the TaskSpec of
 	// the task sets a Queue. The queue_to_coordinator option in the [sdk] section of
@@ -140,12 +156,18 @@ type TaskSpec struct {
 	// DocMD corresponds to the JSON schema field "doc_md".
 	DocMD string
 
-	// EmailOnFailure has no effect yet. Python writes email_on_failure only for a
-	// task that has an email recipient, and a TaskSpec cannot set one.
+	// EmailOnFailure has no effect, because a task that Go runs sends no email. The
+	// task that sets it to true gets a warning, and the serializer writes nothing for
+	// it.
+	//
+	// Deprecated: send the email from OnFailureCallback, with python.CallbackRef.
 	EmailOnFailure *bool
 
-	// EmailOnRetry has no effect yet. Python writes email_on_retry only for a task
-	// that has an email recipient, and a TaskSpec cannot set one.
+	// EmailOnRetry has no effect, because a task that Go runs sends no email. The
+	// task that sets it to true gets a warning, and the serializer writes nothing for
+	// it.
+	//
+	// Deprecated: send the email from OnRetryCallback, with python.CallbackRef.
 	EmailOnRetry *bool
 
 	// EndDate corresponds to the JSON schema field "end_date".
@@ -184,9 +206,39 @@ type TaskSpec struct {
 	// MaxRetryDelay corresponds to the JSON schema field "max_retry_delay".
 	MaxRetryDelay time.Duration
 
+	// OnExecuteCallback lists what Airflow calls just before the task function runs:
+	// a CallbackFunc, which this SDK runs, or a python.CallbackRef, which Airflow
+	// runs in Python. They run in the order listed. A task that Airflow resumes after
+	// a deferral calls them again. An empty list asks for none.
+	OnExecuteCallback []Callback
+
+	// OnFailureCallback lists what Airflow calls when the task fails: a CallbackFunc,
+	// which this SDK runs after it reports the state, or a python.CallbackRef, which
+	// Airflow runs in Python. They run in the order listed. An empty list asks for
+	// none.
+	OnFailureCallback []Callback
+
 	// OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task
 	// from DagRef.Teardown or TaskGroupRef.Teardown may set it.
 	OnFailureFailDagrun bool
+
+	// OnRetryCallback lists what Airflow calls when the task fails and is retried: a
+	// CallbackFunc, which this SDK runs after it reports the state, or a
+	// python.CallbackRef, which Airflow runs in Python. They run in the order listed.
+	// An empty list asks for none.
+	OnRetryCallback []Callback
+
+	// OnSkippedCallback lists what Airflow calls when the task is skipped: a
+	// CallbackFunc, which this SDK runs after it reports the state, or a
+	// python.CallbackRef, which Airflow runs in Python. They run in the order listed.
+	// An empty list asks for none.
+	OnSkippedCallback []Callback
+
+	// OnSuccessCallback lists what Airflow calls when the task succeeds: a
+	// CallbackFunc, which this SDK runs after it reports the state, or a
+	// python.CallbackRef, which Airflow runs in Python. They run in the order listed.
+	// An empty list asks for none.
+	OnSuccessCallback []Callback
 
 	// Outlets are the assets, asset references and asset aliases that the task
 	// declares it writes. Airflow registers each Asset among them as an outlet of the

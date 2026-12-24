@@ -24,8 +24,8 @@ processor stores it. This script runs ``TestSerializeConformanceDags`` over the 
 ``test_dags.yaml`` that the Go SDK supports, then:
 
 * turns a schedule string into the timetable that Airflow builds from it, as a Python Dag stores it;
-* leaves out a Dag whose timetable is built from arguments, or that has inlets, outlets or assets,
-  because Airflow reads those in steps that the core tests skip;
+* leaves out a Dag whose timetable is built from arguments, or that has inlets, outlets, assets or
+  deadline alerts, because Airflow reads those in steps that the core tests skip;
 * keeps the entries that the file already has for a Dag that needs a feature the Go SDK does not have,
   such as ``retry_policy``, which the test cannot write.
 
@@ -112,7 +112,7 @@ def main() -> int:
     for dag_id, payload in written.items():
         dag = payload["dag"]
         timetable = stored_timetable(dag.get("timetable"))
-        if timetable is None or has_assets(dag):
+        if timetable is None or has_assets(dag) or dag.get("deadline"):
             continue
         dag["timetable"] = timetable
         result[dag_id] = payload

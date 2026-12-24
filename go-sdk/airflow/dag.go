@@ -154,6 +154,12 @@ func checkDagSpec(spec DagSpec) (resolvedTimetable, error) {
 			)
 		}
 	}
+	if err := checkCallbackLists("airflow.DagSpec", dagCallbackLists(spec)); err != nil {
+		return resolvedTimetable{}, err
+	}
+	if _, err := checkDeadlineAlerts(spec.Deadline); err != nil {
+		return resolvedTimetable{}, err
+	}
 	if err := checkTime("airflow.DagSpec.StartDate", spec.StartDate); err != nil {
 		return resolvedTimetable{}, err
 	}
@@ -634,6 +640,7 @@ func (d *DagRef) addTask(
 		wrapped = wrapped.(*bundle.SensorFunction).WithSettings(settings)
 	}
 	spec := copySpec(cfg.spec)
+	warnEmailFields(method, taskID, d.dagID, spec)
 	if spec.MapIndexTemplate != "" {
 		slog.Warn(fmt.Sprintf(
 			"%s: task %q of Dag %q: TaskSpec.MapIndexTemplate is deprecated and ignored, because "+

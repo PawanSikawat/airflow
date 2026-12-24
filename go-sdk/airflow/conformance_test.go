@@ -32,6 +32,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/apache/airflow/go-sdk/airflow"
+	"github.com/apache/airflow/go-sdk/deadline"
 	"github.com/apache/airflow/go-sdk/provider"
 	"github.com/apache/airflow/go-sdk/python"
 )
@@ -547,6 +548,17 @@ func setConformanceSpec(
 		if key == "schedule" && node.Tag == "!!null" {
 			continue
 		}
+		if strings.HasPrefix(key, "on_") && strings.HasSuffix(key, "_callback") {
+			// The case says only that the type has a callback, and each side builds one of its own.
+			require.Equal(t, "true", node.Value, "%s: a callback is the value true", field)
+			value.FieldByName(name).
+				Set(reflect.ValueOf([]airflow.Callback{airflow.CallbackFunc(conformanceCallback)}))
+			continue
+		}
+		if key == "deadline" {
+			value.FieldByName(name).Set(reflect.ValueOf(conformanceDeadlines(t, node, field)))
+			continue
+		}
 		if key == "inlets" || key == "outlets" {
 			value.FieldByName(name).
 				Set(reflect.ValueOf(conformanceAssetList(t, node, assets, field)))
@@ -554,6 +566,60 @@ func setConformanceSpec(
 		}
 		setConformanceField(t, value.FieldByName(name), node, field)
 	}
+}
+
+// conformanceCallback is the function of this SDK that a case's `true` callback stands for.
+func conformanceCallback(airflow.CallbackContext) error { return nil }
+
+// conformanceDeadlines builds the alerts of the `deadline` of a Dag of test_dags.yaml. The callback of
+// an alert is the Python function the case names.
+func conformanceDeadlines(t *testing.T, node *yaml.Node, label string) []airflow.DeadlineAlert {
+	t.Helper()
+	var cases []struct {
+		Name      string    `yaml:"name"`
+		Reference yaml.Node `yaml:"reference"`
+		Interval  yaml.Node `yaml:"interval"`
+		Callback  struct {
+			Path   string         `yaml:"path"`
+			Kwargs map[string]any `yaml:"kwargs"`
+		} `yaml:"callback"`
+	}
+	require.NoError(t, node.Decode(&cases), label)
+	alerts := make([]airflow.DeadlineAlert, len(cases))
+	for i, c := range cases {
+		var reference struct {
+			Kind    string    `yaml:"kind"`
+			At      yaml.Node `yaml:"at"`
+			MaxRuns int       `yaml:"max_runs"`
+			MinRuns int       `yaml:"min_runs"`
+		}
+		require.NoError(t, c.Reference.Decode(&reference), label)
+		alerts[i].Name = c.Name
+		switch reference.Kind {
+		case "dag_run_logical_date":
+			alerts[i].Reference = deadline.DagRunLogicalDate()
+		case "dag_run_queued_at":
+			alerts[i].Reference = deadline.DagRunQueuedAt()
+		case "fixed_datetime":
+			at, err := time.Parse(time.RFC3339, reference.At.Value)
+			require.NoError(t, err, label)
+			alerts[i].Reference = deadline.FixedDatetime(at)
+		case "average_runtime":
+			alerts[i].Reference = deadline.AverageRuntime(
+				deadline.AverageRuntimeOptions{
+					MaxRuns: reference.MaxRuns,
+					MinRuns: reference.MinRuns,
+				},
+			)
+		default:
+			require.Failf(t, label, "the Go SDK builds no reference of kind %q", reference.Kind)
+		}
+		seconds, err := strconv.ParseFloat(c.Interval.Value, 64)
+		require.NoError(t, err, label)
+		alerts[i].Interval = time.Duration(seconds * float64(time.Second))
+		alerts[i].Callback = python.CallbackRef(c.Callback.Path, c.Callback.Kwargs)
+	}
+	return alerts
 }
 
 func setConformanceField(t *testing.T, field reflect.Value, node *yaml.Node, label string) {

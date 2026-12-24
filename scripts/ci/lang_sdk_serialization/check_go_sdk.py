@@ -55,7 +55,7 @@ SERIALIZER = [
 
 
 # The features of test_dags.yaml that the Go SDK has not built.
-SUPPORTS = "all,-params,-map_index_template,-retry_policy,-callbacks"
+SUPPORTS = "all,-params,-map_index_template,-retry_policy"
 
 
 def main() -> int:

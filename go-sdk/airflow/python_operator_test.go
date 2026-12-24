@@ -29,6 +29,7 @@ import (
 
 	"github.com/apache/airflow/go-sdk/airflow"
 	"github.com/apache/airflow/go-sdk/provider"
+	"github.com/apache/airflow/go-sdk/python"
 )
 
 // putArgs are the arguments of a binding of a Python operator, as a generated binding declares them.
@@ -237,6 +238,12 @@ func specWith(name string) airflow.TaskSpec {
 		spec.Inlets = []airflow.AssetLike{airflow.Asset{Name: "a", URI: "file:///a"}}
 	case "Outlets":
 		spec.Outlets = []airflow.AssetLike{airflow.Asset{Name: "a", URI: "file:///a"}}
+	case "OnExecuteCallback",
+		"OnSuccessCallback",
+		"OnFailureCallback",
+		"OnRetryCallback",
+		"OnSkippedCallback":
+		spec = taskLists(name, []airflow.Callback{python.CallbackRef("my_plugin.notify", nil)})
 	}
 	return spec
 }
@@ -244,6 +251,7 @@ func specWith(name string) airflow.TaskSpec {
 func TestAPythonOperatorTaskRefusesTheSettingsThatThePythonWorkerIgnores(t *testing.T) {
 	rejected := []string{
 		"DoXComPush", "MapIndexTemplate", "EmailOnFailure", "EmailOnRetry", "Inlets", "Outlets",
+		"OnExecuteCallback", "OnSuccessCallback", "OnFailureCallback", "OnRetryCallback", "OnSkippedCallback",
 	}
 	flavours := map[string]airflow.OperatorTask{
 		"a binding":    putObject(put("k")),

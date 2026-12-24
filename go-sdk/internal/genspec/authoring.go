@@ -90,14 +90,14 @@ var dagShape = authoringShape{
 		"_concurrency":              "the pre-2.2 spelling of MaxActiveTasks",
 		"has_on_success_callback":   "derived from whether a callback is registered",
 		"has_on_failure_callback":   "derived from whether a callback is registered",
-		"callback_defs":             "no Go authoring type yet: the Python references of the Dag callbacks",
+		"callback_defs":             "derived from the Python references among the Dag callbacks",
 		"callback_queue":            "no Go authoring type yet: the queue of the Dag callbacks that run a Go function",
 		"callback_executor":         "no Go authoring type yet: the executor of the Dag callbacks that run a Go function",
 		"params":                    "no Go authoring type yet: a param carries a schema of its own",
 		"default_args":              "no Go authoring type yet: the values are arbitrary and untyped",
 		"access_control":            "no Go authoring type yet, and it is deprecated in Airflow 3",
 		"owner_links":               "no Go authoring type yet: an object of arbitrary link targets",
-		"deadline":                  "no Go authoring type yet: a serialized deadline reference",
+		"deadline":                  "the serialized alerts that core stores, which an injected Deadline replaces",
 		"rerun_with_latest_version": "no Go authoring type yet: the tri-state a null allows",
 	},
 	override: map[string]propertyOverride{
@@ -120,6 +120,21 @@ var dagShape = authoringShape{
 		"tags":                            {goType: "[]string"},
 	},
 	inject: map[string]map[string]any{
+		// The schema types a deadline as the serialized dict that core stores, which is never what an
+		// author writes. The airflow package defines DeadlineAlert, and the serializer writes the form.
+		"deadline": {
+			"description":  "Deadline lists the deadline alerts of the Dag: each asks Airflow to call a callback when a run is still running after its interval from a reference, such as the time the run was queued. Airflow reads them when it parses the Dag. An empty list sets none.",
+			"goJSONSchema": map[string]any{"type": "[]DeadlineAlert"},
+		},
+		// The schema carries only the has_on_*_callback flag a callback sets, which the serializer writes.
+		"on_success_callback": {
+			"description":  "OnSuccessCallback lists what Airflow calls when a run of the Dag succeeds: a CallbackFunc, which this SDK runs, or a python.CallbackRef, which Airflow runs in Python. They run in the order listed. An empty list asks for none.",
+			"goJSONSchema": map[string]any{"type": "[]Callback"},
+		},
+		"on_failure_callback": {
+			"description":  "OnFailureCallback lists what Airflow calls when a run of the Dag fails: a CallbackFunc, which this SDK runs, or a python.CallbackRef, which Airflow runs in Python. They run in the order listed. An empty list asks for none.",
+			"goJSONSchema": map[string]any{"type": "[]Callback"},
+		},
 		// The schema carries the serialized timetable this resolves to, never the
 		// expression an author writes.
 		"schedule": {
@@ -173,7 +188,7 @@ var taskShape = authoringShape{
 		"has_on_success_callback":       "derived from whether a callback is registered",
 		"has_on_retry_callback":         "derived from whether a callback is registered",
 		"has_retry_policy":              "marks a task that has a retry policy, so an author cannot set it",
-		"callback_defs":                 "no Go authoring type yet: the Python references of the task callbacks",
+		"callback_defs":                 "derived from the Python references among the task callbacks",
 		"start_from_trigger":            "deferral is Python's, per decision 11 of ADR 8",
 		"start_trigger_args":            "deferral is Python's, per decision 11 of ADR 8",
 		"multiple_outputs":              "derived from the Go function's return type",
@@ -227,10 +242,10 @@ var taskShape = authoringShape{
 		// an email recipient, and a TaskSpec has no field for one. The fields stay, as in
 		// the TypeScript SDK, so that setting one keeps compiling once a recipient exists.
 		"email_on_failure": {
-			doc: "EmailOnFailure has no effect yet. Python writes email_on_failure only for a task that has an email recipient, and a TaskSpec cannot set one.",
+			doc: "EmailOnFailure has no effect, because a task that Go runs sends no email. The task that sets it to true gets a warning, and the serializer writes nothing for it.\n\nDeprecated: send the email from OnFailureCallback, with python.CallbackRef.",
 		},
 		"email_on_retry": {
-			doc: "EmailOnRetry has no effect yet. Python writes email_on_retry only for a task that has an email recipient, and a TaskSpec cannot set one.",
+			doc: "EmailOnRetry has no effect, because a task that Go runs sends no email. The task that sets it to true gets a warning, and the serializer writes nothing for it.\n\nDeprecated: send the email from OnRetryCallback, with python.CallbackRef.",
 		},
 		"on_failure_fail_dagrun": {
 			doc: "OnFailureFailDagrun fails the Dag run when this teardown fails. Only a task from DagRef.Teardown or TaskGroupRef.Teardown may set it.",
@@ -242,6 +257,29 @@ var taskShape = authoringShape{
 		"task_id": {
 			goType: "string",
 			doc:    "TaskID is the task_id of the task. When TaskID is empty, the task_id is the name of the Go function that the task runs. A task from TriggerDagRun runs no Go function, so it needs a TaskID. A task added through a task group takes the group_id as a prefix of its task_id, unless the TaskGroupSpec of the group sets PrefixGroupID to false.",
+		},
+	},
+	inject: map[string]map[string]any{
+		// The schema carries only the has_on_*_callback flag a callback sets, which the serializer writes.
+		"on_execute_callback": {
+			"description":  "OnExecuteCallback lists what Airflow calls just before the task function runs: a CallbackFunc, which this SDK runs, or a python.CallbackRef, which Airflow runs in Python. They run in the order listed. A task that Airflow resumes after a deferral calls them again. An empty list asks for none.",
+			"goJSONSchema": map[string]any{"type": "[]Callback"},
+		},
+		"on_success_callback": {
+			"description":  "OnSuccessCallback lists what Airflow calls when the task succeeds: a CallbackFunc, which this SDK runs after it reports the state, or a python.CallbackRef, which Airflow runs in Python. They run in the order listed. An empty list asks for none.",
+			"goJSONSchema": map[string]any{"type": "[]Callback"},
+		},
+		"on_failure_callback": {
+			"description":  "OnFailureCallback lists what Airflow calls when the task fails: a CallbackFunc, which this SDK runs after it reports the state, or a python.CallbackRef, which Airflow runs in Python. They run in the order listed. An empty list asks for none.",
+			"goJSONSchema": map[string]any{"type": "[]Callback"},
+		},
+		"on_retry_callback": {
+			"description":  "OnRetryCallback lists what Airflow calls when the task fails and is retried: a CallbackFunc, which this SDK runs after it reports the state, or a python.CallbackRef, which Airflow runs in Python. They run in the order listed. An empty list asks for none.",
+			"goJSONSchema": map[string]any{"type": "[]Callback"},
+		},
+		"on_skipped_callback": {
+			"description":  "OnSkippedCallback lists what Airflow calls when the task is skipped: a CallbackFunc, which this SDK runs after it reports the state, or a python.CallbackRef, which Airflow runs in Python. They run in the order listed. An empty list asks for none.",
+			"goJSONSchema": map[string]any{"type": "[]Callback"},
 		},
 	},
 }

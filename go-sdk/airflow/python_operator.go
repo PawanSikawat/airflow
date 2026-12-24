@@ -71,9 +71,13 @@ var (
 	// from nowhere, so a Go Dag that set one would see it ignored. The method that adds the task
 	// refuses them. Python reads DoXComPush at execution_time/task_runner.py:1485 and :3544,
 	// MapIndexTemplate at :395-397, the email fields at :3236, :3648 and :3658, and the inlets and
-	// outlets at :395-397.
+	// outlets at :395-397. The callbacks of a Go Dag are functions of this SDK or Python references, which
+	// Airflow reads from the serialized task, and the worker of an operator that Python implements runs
+	// the task callbacks of the operator it built, which has none.
 	pythonRejected = []string{
 		"DoXComPush", "MapIndexTemplate", "EmailOnFailure", "EmailOnRetry", "Inlets", "Outlets",
+		"OnExecuteCallback", "OnSuccessCallback", "OnFailureCallback", "OnRetryCallback",
+		"OnSkippedCallback",
 	}
 )
 

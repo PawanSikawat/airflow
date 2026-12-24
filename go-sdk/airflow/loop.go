@@ -149,6 +149,8 @@ type LoopRef struct {
 //     outside the loop
 //   - the function or options of Until are not valid for a task, or fn does not return
 //     (LoopDecision, error) or (bool, error)
+//   - the TaskSpec of Until sets a callback list that is not empty, which Airflow's loop gate does
+//     not carry
 //   - the TaskSpec of Until sets TriggerRule, DependsOnPast, StartDate or EndDate, or a TaskID
 //     that a task of the Dag already has
 //   - the Dag is already registered
@@ -192,6 +194,17 @@ func (g *TaskGroupRef) Loop(maxIterations int, opts ...LoopOption) *LoopRef {
 			"%s: task group %q of Dag %q: the TaskSpec of airflow.Until sets %s, which would "+
 				"change when the gate runs; the gate has to run after every iteration",
 			method, g.groupID, d.dagID, field,
+		))
+	}
+	if field := findGateCallbackField(findTaskSpec(cfg.untilOpts)); field != "" {
+		panic(fmt.Sprintf(
+			"%s: task group %q of Dag %q: the TaskSpec of airflow.Until sets %s, which a loop gate "+
+				"does not take, because Airflow's loop gate carries no callback; set the callback on "+
+				"a task of the body or on the Dag",
+			method,
+			g.groupID,
+			d.dagID,
+			field,
 		))
 	}
 	loop := &LoopRef{group: g, maxIterations: maxIterations, hasUntil: cfg.hasUntil}

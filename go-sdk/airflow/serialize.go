@@ -133,6 +133,11 @@ var dagSpecRules = specRules{
 		// serializeTimetable writes Schedule or Timetable as the timetable.
 		"Schedule":  true,
 		"Timetable": true,
+		// writeCallbacks writes the flags and callback_defs of the callback lists, and
+		// serializeDagLocked the alerts as deadline.
+		"OnSuccessCallback": true,
+		"OnFailureCallback": true,
+		"Deadline":          true,
 	},
 }
 
@@ -149,6 +154,12 @@ var taskSpecRules = specRules{
 		// serializeTaskLocked writes the task_id of the TaskRef, where the group_ids of the groups that
 		// hold the task prefix it.
 		"TaskID": true,
+		// writeCallbacks writes the flags and callback_defs of the callback lists.
+		"OnExecuteCallback": true,
+		"OnSuccessCallback": true,
+		"OnFailureCallback": true,
+		"OnRetryCallback":   true,
+		"OnSkippedCallback": true,
 	},
 }
 
@@ -178,6 +189,12 @@ func writeSpecFields(data map[string]any, spec any, rules specRules) {
 			continue
 		}
 		data[field.key] = encoded
+	}
+	switch spec := spec.(type) {
+	case DagSpec:
+		writeCallbacks(data, dagCallbackLists(spec))
+	case TaskSpec:
+		writeCallbacks(data, taskCallbackLists(spec))
 	}
 }
 
@@ -311,6 +328,13 @@ func (d *DagRef) serialize(fileloc, relativeFileloc string) map[string]any {
 			"airflow: Dag %q is not registered, so its group edges are not expanded yet", d.dagID,
 		))
 	}
+	// Dag has checked the alerts, so there is no error, and a form that a call builds is the Dag's own.
+	var deadline any
+	if forms, err := checkDeadlineAlerts(d.spec.Deadline); err != nil {
+		panic(fmt.Sprintf("airflow: Dag %q: %v", d.dagID, err))
+	} else if forms != nil {
+		deadline = forms
+	}
 	dag := map[string]any{
 		"dag_id":           d.dagID,
 		"fileloc":          fileloc,
@@ -324,9 +348,10 @@ func (d *DagRef) serialize(fileloc, relativeFileloc string) map[string]any {
 		"task_group":       d.serializeTaskGroupsLocked(),
 		"edge_info":        d.serializeEdgeInfoLocked(),
 		// Python's serializer writes params, deadline and allowed_run_types for every Dag. A Go Dag
-		// cannot set any of them yet.
+		// cannot set params or allowed_run_types yet, and writes deadline as null for no alert, as
+		// Python does.
 		"params":            []any{},
-		"deadline":          nil,
+		"deadline":          deadline,
 		"allowed_run_types": nil,
 	}
 	// writeSpecFields leaves out each field that the Dag does not set. That includes max_active_tasks,

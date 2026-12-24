@@ -155,7 +155,7 @@ var (
 // checkTaskSpec rejects a TaskSpec whose TriggerRule is not a TriggerRule constant or whose
 // WeightRule is not a WeightRule constant. An empty TriggerRule or WeightRule is valid and leaves
 // that rule unset. checkTaskSpec also rejects a StartDate or an EndDate that a Python datetime
-// cannot hold, and a PriorityWeight that the priority_weight column of task_instance cannot hold.
+// cannot hold, a callback list that holds what a list does not take, and a PriorityWeight that the priority_weight column of task_instance cannot hold.
 func checkTaskSpec(spec TaskSpec) error {
 	if err := checkRule("TriggerRule", "trigger rule", spec.TriggerRule, triggerRules); err != nil {
 		return err
@@ -164,6 +164,9 @@ func checkTaskSpec(spec TaskSpec) error {
 		return err
 	}
 	if err := checkPriorityWeight(spec.PriorityWeight); err != nil {
+		return err
+	}
+	if err := checkCallbackLists("airflow.TaskSpec", taskCallbackLists(spec)); err != nil {
 		return err
 	}
 	if err := checkTime("airflow.TaskSpec.StartDate", spec.StartDate); err != nil {

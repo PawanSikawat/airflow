@@ -370,11 +370,44 @@ func TestShapeForAuthoringShapesTheCoreSchema(t *testing.T) {
 	assert.Contains(t, dag, "schedule", "Schedule is injected over the serialized timetable")
 	assert.Contains(t, dag, "queue", "Queue is injected, because the schema has no Dag queue")
 	for _, name := range []string{"callback_defs", "callback_queue", "callback_executor"} {
-		assert.NotContains(t, dag, name, "the Go SDK has no Dag callbacks yet")
+		assert.NotContains(
+			t,
+			dag,
+			name,
+			"the serializer writes callback_defs, and the queue and the executor wait",
+		)
 	}
+	for _, name := range []string{"on_success_callback", "on_failure_callback", "deadline"} {
+		assert.Contains(t, dag, name, "injected, because the schema types them as what core stores")
+	}
+	assert.Equal(
+		t,
+		"[]Callback",
+		dag["on_failure_callback"].(map[string]any)["goJSONSchema"].(map[string]any)["type"],
+	)
+	assert.Equal(
+		t,
+		"[]DeadlineAlert",
+		dag["deadline"].(map[string]any)["goJSONSchema"].(map[string]any)["type"],
+	)
 	task := definitions["operator"].(map[string]any)["properties"].(map[string]any)
 	assert.NotContains(t, task, "has_retry_policy", "the SDK sets the flag, so an author cannot")
-	assert.NotContains(t, task, "callback_defs", "the Go SDK has no task callbacks yet")
+	assert.NotContains(
+		t,
+		task,
+		"callback_defs",
+		"the serializer derives it from the callback lists",
+	)
+	for _, name := range []string{
+		"on_execute_callback", "on_success_callback", "on_failure_callback", "on_retry_callback", "on_skipped_callback",
+	} {
+		assert.Equal(
+			t,
+			"[]Callback",
+			task[name].(map[string]any)["goJSONSchema"].(map[string]any)["type"],
+			name,
+		)
+	}
 	assert.Equal(
 		t,
 		"TriggerRule",
