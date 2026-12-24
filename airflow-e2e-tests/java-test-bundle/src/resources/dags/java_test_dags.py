@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 from airflow.sdk import (
@@ -26,9 +27,11 @@ from airflow.sdk import (
     AssetOrTimeSchedule,
     CronTriggerTimetable,
     DeltaTriggerTimetable,
+    ObjectStoragePath,
     PartitionedAssetTimetable,
     StartOfDayMapper,
     dag,
+    get_current_context,
     task,
     task_group,
 )
@@ -246,3 +249,58 @@ def java_assets_stub():
 
 
 java_assets_stub()
+
+
+# The Java handlers read and write the files of ObjectStoragePath values that Python tasks return and take, so the run
+# exercises the envelope in both directions. The worker is one container, so the files under /tmp are shared by the
+# Python and the Java tasks. The handlers are in TestBundleBuilder.ObjectStorageHandlers.
+@task()
+def python_make_path() -> ObjectStoragePath:
+    run_id = re.sub(r"[^A-Za-z0-9._-]", "_", get_current_context()["run_id"])
+    path = ObjectStoragePath(f"/tmp/java_object_storage_stub/{run_id}/from_python.txt")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("written by a Python task")
+    return path
+
+
+@task.stub(queue="java-test")
+def java_read_path(source): ...
+
+
+@task.stub(queue="java-test")
+def java_describe_path(literal_path): ...
+
+
+@task.stub(queue="java-test")
+def java_make_path(): ...
+
+
+@task.stub(queue="java-test")
+def java_write_back(source): ...
+
+
+# The path of a literal that no task returned. Python serializes it into the argument of the stub, and the Java task
+# reads it as an ObjectStoragePath. Nothing writes the file.
+_LITERAL_PATH = "/tmp/java_object_storage_stub/literal/never_written.txt"
+
+
+@task()
+def python_check_paths(from_java, written_back):
+    """Read the files at the paths that the Java tasks returned, as ObjectStoragePath values."""
+    return {
+        "from_java_type": type(from_java).__name__,
+        "from_java": from_java.read_text(),
+        "written_back_type": type(written_back).__name__,
+        "written_back": written_back.read_text(),
+    }
+
+
+@dag(dag_id="java_object_storage_stub", schedule=None, catchup=False)
+def java_object_storage_stub():
+    from_python = python_make_path()
+    java_read_path(from_python)
+    java_describe_path(ObjectStoragePath(_LITERAL_PATH))
+    python_check_paths(java_make_path(), java_write_back(from_python))
+
+
+java_object_storage_stub()

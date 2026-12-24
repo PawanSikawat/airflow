@@ -21,6 +21,8 @@ package org.apache.airflow.e2e;
 
 import static java.lang.System.Logger.Level.INFO;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -397,6 +399,72 @@ public class TestBundleBuilder implements BundleBuilder {
     }
   }
 
+  /**
+   * The handlers of {@code java_object_storage_stub}: they exchange {@link ObjectStoragePath} values with the Python
+   * tasks of the Dag. The worker of the e2e stack is one container, so a Python task and a Java task see the same files
+   * under /tmp.
+   */
+  public static class ObjectStorageHandlers {
+    static final String ROOT = "/tmp/java_object_storage_stub";
+
+    /** The name of the directory of a run, which the Python task that writes beside these tasks gives it too. */
+    private static String directoryOf(Context context) {
+      return context.dagRun.runId.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    /** Takes the path that a Python task returned, and returns what it reads from it. */
+    @Airflow.TaskHandler(dag = "java_object_storage_stub", task = "java_read_path")
+    public Map<String, Object> readPath(ObjectStoragePath source, Context context, Client client)
+        throws IOException {
+      var report = new LinkedHashMap<String, Object>();
+      report.put("path", source.toString());
+      report.put("protocol", source.protocol());
+      report.put("name", source.name());
+      report.put("content", new String(source.readBytes(context, client), StandardCharsets.UTF_8));
+      report.put("parent_of", source.parent().toString());
+      return report;
+    }
+
+    /**
+     * Takes a path that the Python Dag wrote in the call of the stub, as a literal that no task returned, and returns
+     * its parts and whether the file is there.
+     */
+    @Airflow.TaskHandler(dag = "java_object_storage_stub", task = "java_describe_path")
+    public Map<String, Object> describePath(ObjectStoragePath path, Client client)
+        throws IOException {
+      var report = new LinkedHashMap<String, Object>();
+      report.put("path", path.toString());
+      report.put("protocol", path.protocol());
+      report.put("container", path.container());
+      report.put("key", path.key());
+      report.put("name", path.name());
+      report.put("parent", path.parent().toString());
+      report.put("exists", path.exists(client));
+      return report;
+    }
+
+    /** Writes a file and returns its path, which is an absolute path with no scheme. */
+    @Airflow.TaskHandler(dag = "java_object_storage_stub", task = "java_make_path")
+    public ObjectStoragePath makePath(Context context, Client client) throws IOException {
+      var dir = ObjectStoragePath.of(ROOT).resolve(directoryOf(context));
+      dir.mkdir(client, true);
+      var path = dir.resolve("from_java.txt");
+      path.writeBytes(
+          context, client, "written by a Java stub task".getBytes(StandardCharsets.UTF_8));
+      return path;
+    }
+
+    /** Writes a file next to the one that a Python task returned, and returns its path. */
+    @Airflow.TaskHandler(dag = "java_object_storage_stub", task = "java_write_back")
+    public ObjectStoragePath writeBack(ObjectStoragePath source, Context context, Client client)
+        throws IOException {
+      var back = source.parent().resolve("written_back.txt");
+      back.writeBytes(
+          context, client, "written back by a Java stub task".getBytes(StandardCharsets.UTF_8));
+      return back;
+    }
+  }
+
   @NotNull
   @Override
   public Iterable<DagDef> getDags() {
@@ -422,7 +490,8 @@ public class TestBundleBuilder implements BundleBuilder {
             .register(OperatorHandlers.class)
             .register(ResumableHandlers.class)
             .register(SensorHandlers.class)
-            .register(AssetHandlers.class);
+            .register(AssetHandlers.class)
+            .register(ObjectStorageHandlers.class);
     Server.create(args).serve(bundle);
   }
 }
