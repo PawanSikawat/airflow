@@ -545,11 +545,12 @@ A deadline alert has a reference, an interval and a callback. The reference is a
 Dag run was queued, or a class that a plugin registers in ``deadline_references``. Airflow calls the callback when
 the reference plus the interval has passed and the Dag run is still running.
 
-Listeners stay Python. For an SDK that declares ``listeners`` in the compatibility matrix, a listener plugin sees a
-task of a Dag definition as it sees a Python task: the task instance hooks fire for it, from the Python sidecar the
-supervisor runs, so OpenLineage gets its events. :ref:`[sdk] sidecar_hook_timeout <config:sdk__sidecar_hook_timeout>`
-limits each hook, and a hook that raises or runs too long never fails the task. The worker needs the listener
-plugins. For an SDK that does not declare it, a task fires no listener hook.
+Listeners stay Python. For an SDK that declares ``listeners`` as supported in the compatibility matrix, a listener
+plugin sees a task of a Dag definition as it sees a Python task: the task instance hooks fire for it, from the Python
+sidecar the supervisor runs, so OpenLineage gets its events.
+:ref:`[sdk] sidecar_hook_timeout <config:sdk__sidecar_hook_timeout>` limits each hook, and a hook that raises or runs
+too long never fails the task. The worker needs the listener plugins. For an SDK that does not declare it, a task
+fires no listener hook.
 
 These are not supported: task callbacks of a stub TaskHandler, an SDK function as a deadline alert's callback (the
 ``deadline-alerts`` capability in the compatibility matrix shows which SDKs take one), a ``VariableInterval`` as an
@@ -680,7 +681,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
    * - ``dag-callbacks`` (MAY †)
      - ✗
-     - ✗
+     - ✓ 1.1.0
      - ✗
    * - ``deadline-alerts`` (MAY †)
      - ✗
@@ -772,7 +773,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
    * - ``task-callbacks`` (MAY †)
      - ✗
-     - ✗
+     - ✓ 1.1.0
      - ✗
    * - ``dag-result`` (MAY †)
      - ✗
@@ -886,7 +887,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
    * - ``listeners`` (MAY)
      - ✗
-     - ✗
+     - ✓ 1.1.0
      - ✗
    * - **TaskInstance states**
      -

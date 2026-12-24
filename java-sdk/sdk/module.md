@@ -126,8 +126,8 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `timetable` | MAY † | ✓ | 3.5.0 | 1.1.0 | Schedules, Mappers and Python.timetableRef |
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `dag-params` | MUST † | ✗ | – | – |  |
-| capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
-| capability: `deadline-alerts` | MAY † | ✗ | – | – | no deadline alert API |
+| capability: `dag-callbacks` | MAY † | ✓ | 3.5.0 | 1.1.0 | onSuccessCallback and onFailureCallback, or the annotations, as functions or Python.callbackRef |
+| capability: `deadline-alerts` | MAY † | ✗ | – | – | Python callbacks only; a Java Callback function in an alert is refused, as it needs queue options |
 | capability: `explicit-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 | before / after, or @Airflow.Deps |
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | Label.of(text).on(task) |
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
@@ -149,7 +149,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | @Airflow.Mapped; no mapped task on the interface surface (DagDef.task) |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | @Airflow.Loop / DagDef.loop |
 | capability: `asset-inlets-outlets` | MAY † | ✓ | 3.5.0 | 1.1.0 | inlets and outlets of the task |
-| capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
+| capability: `task-callbacks` | MAY † | ✓ | 3.5.0 | 1.1.0 | the five callbacks on every task handle, or the annotations, as functions or Python.callbackRef |
 | capability: `dag-result` | MAY † | ✗ | – | – | no @Airflow.Result annotation or result() method yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | a BaseSensor class with DagDef.task, or @Airflow.Task.Sensor |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
@@ -174,7 +174,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | Context.outletEvents(asset) |
 | capability: `asset-event-read` | MAY | ✓ | 3.5.0 | 1.1.0 | Client.inletEvents(asset) and Context.triggeringAssetEvents(asset) |
 | capability: `object-store` | MAY | ✗ | – | – | ObjectStoragePath serves the file and local schemes only; no other storage backend |
-| capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
+| capability: `listeners` | MAY | ✓ | 3.5.0 | 1.1.0 | through Python listeners: a task of a Dag definition fires the hooks of the registered listeners |
 | **TaskInstance states** |  |  |  |  |  |
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `failed` | MUST | ✓ | 3.4.0 | 1.0.0 |  |

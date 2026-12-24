@@ -52,6 +52,9 @@ private val logger = Logger(TaskDef::class)
  * extract.before(dag.task("load", Load.class));
  * ```
  *
+ * Callbacks and deadline alerts are added with methods, [onSuccessCallback], [onFailureCallback] and [deadline] for
+ * the Dag and the callback methods of a task handle, since Airflow has no setting for a list of functions.
+ *
  * Dag and task IDs are validated authoritatively by the Airflow server. This
  * class does not check the characters or length of a Dag or task ID. IDs the
  * server would reject are reported as best-effort build-time warnings by the

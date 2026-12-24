@@ -37,8 +37,8 @@ enum class CallbackSource {
  * What a [Callback] is called about. Each field that does not apply to [source] is `null`.
  *
  * @property source What the callback is called for.
- * @property ti The task instance of a task callback, with its [DagRun] nested in it. Its `dagRun` is `null` when
- *    Airflow sends no run context, as for a task that ended in the triggerer.
+ * @property ti The task instance of a task callback, with its [DagRun] nested in it. Its `dagRun` and `startDate` are
+ *    `null` when Airflow sends no run context, as for a task that ended in the triggerer.
  * @property dagRun The Dag run of a Dag callback or a deadline callback.
  * @property error The error text of a task's failure or retry callback.
  * @property reason Why the Dag run ended, for a Dag callback.

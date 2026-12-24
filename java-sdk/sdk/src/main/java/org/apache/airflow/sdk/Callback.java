@@ -30,8 +30,8 @@ import java.io.Serializable;
  *
  * <p>A callback is {@link Serializable} so that the SDK can read the method a method reference names. A lambda is
  * fine wherever a Dag or a task takes a callback. {@link DagDef#deadline(DeadlineAlert...)} refuses a {@link
- * DeadlineAlert} that holds a {@code Callback}, whatever it is: a worker runs it through a coordinator, and that needs a
- * callback queue this SDK does not take. A deadline alert takes a {@link PythonCallback} or a {@link
+ * DeadlineAlert} that holds a {@code Callback}, whatever it is: a worker runs it through a coordinator, and that
+ * needs a callback queue this SDK does not take. A deadline alert takes a {@link PythonCallback} or a {@link
  * PythonAsyncCallback}.
  *
  * @see DagDef#onFailureCallback(Callback...)
@@ -44,7 +44,9 @@ public interface Callback extends Serializable {
    *
    * @param context What the callback is about: the task instance, the Dag run, the error or the missed deadline,
    *     whichever applies.
-   * @param client Reads Variables, Connections and XComs.
+   * @param client The task's own client for a callback of a task's own run. For a callback of a Dag run, of a task
+   *     that Airflow ended or of a missed deadline, a client that reads Variables, Connections and XComs: every other
+   *     method throws an {@link IllegalStateException} that says so.
    * @throws Exception when the callback fails. The failure is logged.
    */
   void call(CallbackContext context, Client client) throws Exception;

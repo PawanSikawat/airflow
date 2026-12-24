@@ -1057,6 +1057,149 @@ the Dag is read.
     A sensor cannot be mapped, a setup, a teardown, a condition or a switch, and a task written in Java cannot defer,
     so a long wait uses ``RESCHEDULE`` mode.
 
+.. _java-sdk/callbacks:
+
+Callbacks and deadline alerts
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Dag declared in Java takes callbacks on the Dag and on its tasks, as a Python Dag does (see
+:ref:`language-sdks/callbacks` for where each kind of callback runs), and deadline alerts on the Dag that call a Python
+callback. The ``deadline-alerts`` capability is not marked as supported, because an alert whose callback is a function
+of this SDK is refused. A callback is a ``Callback``, a
+function of your bundle, or a ``PythonCallback`` that ``Python.callbackRef`` builds from the import path of a Python
+function or class, such as a notifier. Airflow runs the Python callbacks in Python, whichever language the Dag is in.
+
+With annotations, a method of the class that declares the Dag or the task is a callback. It takes a
+``CallbackContext`` and a ``Client``, and cannot be private:
+
+.. code-block:: java
+
+    @Airflow.Dag(id = "java_etl", queue = "java")
+    public class JavaEtl {
+      @Airflow.Task
+      public void load(Client client) { ... }
+
+      // No task: a callback of the Dag run, which must be in the class that declares the Dag.
+      @Airflow.OnFailureCallback
+      public void page(CallbackContext context, Client client) { ... }
+
+      @Airflow.OnRetryCallback(task = "load")
+      public void retried(CallbackContext context, Client client) { ... }
+    }
+
+``@Airflow.OnSuccessCallback`` and ``@Airflow.OnFailureCallback`` with no ``task`` are callbacks of the Dag run. With a
+``task``, they and ``@Airflow.OnExecuteCallback``, ``@Airflow.OnRetryCallback`` and ``@Airflow.OnSkippedCallback`` are
+callbacks of that task, which the same class declares. Methods with one annotation run in the order they are declared.
+
+With the interface, each call adds to the earlier ones. ``DagDef`` has ``onSuccessCallback`` and ``onFailureCallback``,
+and every handle of a task (``TaskRef``, ``TaskDef``, ``ConditionRef`` and ``SwitchRef``) has ``onExecuteCallback``,
+``onSuccessCallback``, ``onFailureCallback``, ``onRetryCallback`` and ``onSkippedCallback``. Each takes functions or
+Python callbacks, in any mix:
+
+.. code-block:: java
+
+    var dag = new DagDef("java_etl").config("queue", "java");
+    dag.onFailureCallback(Reports::page, Python.callbackRef("my_plugin.alerts.notify", Map.of("channel", "#ops")));
+    dag.task("load", Load.class).onRetryCallback((context, client) -> client.getVariable("on_retry"));
+
+A function gets the ``CallbackContext`` of what happened. Its ``source`` says which kind of callback it is, and only
+the fields of that kind are set:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 12 13 12 12 12 14
+
+   * - Callback
+     - ``source``
+     - ``ti``
+     - ``dagRun``
+     - ``error``
+     - ``reason``
+     - ``deadline``
+   * - A task's own run
+     - ``TASK``
+     - set
+     - ``null``
+     - the failure of a failed or retried task
+     - ``null``
+     - ``null``
+   * - A task that Airflow ended
+     - ``TASK``
+     - set
+     - ``null``
+     - why Airflow ended it
+     - ``null``
+     - ``null``
+   * - A Dag run that ended
+     - ``DAG``
+     - ``null``
+     - set
+     - ``null``
+     - why the run ended
+     - ``null``
+   * - A missed deadline
+     - ``DEADLINE``
+     - ``null``
+     - set
+     - ``null``
+     - ``null``
+     - set
+
+The Dag run of a task callback is ``ti.dagRun``. Airflow sends none for a task it ended in the triggerer, so it is
+``null`` there, and so is ``ti.startDate``. A callback of the Dag run has the reason Airflow gives, such as
+``success``, ``task_failure`` or ``all_tasks_deadlocked``.
+
+A callback of a task's own run gets the task's own ``Client``. The ``Client`` of the other kinds belongs to no task
+instance: it reads Variables, Connections and XComs, taking the Dag run of the request as the default, and every other
+method throws an ``IllegalStateException`` that says so. ``getPreviousSuccessfulDagRun`` and ``updateDagRunNote``
+need a task instance, and so do the accessors of a task's assets.
+
+The functions of a Dag and of a task that Airflow ended run in the Dag processor, which starts the JVM with the
+request. The Dag processor needs the coordinator's ``[sdk]`` configuration for it, as :ref:`for any task
+<java-sdk/coordinator-config>`. A function that throws is logged, and the ones after it still run; the JVM then exits
+with a failure, which the Dag processor logs. A callback of a task's own run never changes how the task ended. Its
+functions run in the JVM of the task after the JVM sent the state, so a failed task stays ``running`` until they
+finish, and they share ``[core] task_success_overtime``: the supervisor stops the JVM when it passes. An
+``on_execute_callback`` runs after the task's ``preExecute`` and before its ``execute``, on every start of the task,
+including the one after a deferral. It is logged as the ``onExecute`` step only when the task has a function for it.
+
+A deadline alert names a reference, an interval and a callback. The references are in ``Deadlines``:
+``dagRunLogicalDate()``, ``dagRunQueuedAt()``, ``fixedDatetime(at)`` and ``averageRuntime(...)``. A class that a plugin
+registers in ``deadline_references`` is named with ``Python.deadlineReferenceRef``:
+
+.. code-block:: java
+
+    dag.deadline(
+        new DeadlineAlert(
+            "sla",
+            Deadlines.dagRunQueuedAt(),
+            Duration.ofHours(1),
+            Python.callbackRef("my_plugin.alerts.escalate", Map.of("team", "ops"))));
+
+The callback of an alert is a ``PythonCallback`` or, with ``Python.asyncCallbackRef``, one that runs in the triggerer.
+Only a ``PythonCallback`` can name an ``executor``, and only there. The interval cannot be negative, which Python
+allows and Airflow's Dag processor refuses for a Dag declared in another language. ``Deadlines.fixedDatetime`` takes a
+time from the year 1 to 9999. An alert that holds a function of this SDK, a ``Callback``, is refused when the Dag is
+declared, because a worker runs it through a coordinator and that needs a callback queue, which a Dag declared in Java
+has no setting for. Java checks every one of these on the call, so a mistake shows where the Dag is declared.
+
+.. note::
+
+    A Dag callback list that is empty asks for no callback, so Java writes no ``has_on_*_callback`` flag for it. Python
+    writes the flag as true for an empty list of a Dag, which makes Airflow start a callback run that finds nothing to
+    run. Airflow runs the Python callbacks of a list apart from its functions, so the order across the two kinds is not
+    kept. A callback method of a task that is declared with ``TriggerDagRun`` is allowed, unlike an ``@Airflow.OnKill``
+    method. ``Deadlines.averageRuntime`` takes a ``maxRuns`` and a ``minRuns`` of 1 or more, and accepts a ``minRuns``
+    above ``maxRuns``, as Python does.
+
+.. note::
+
+    A task of a Dag declared in Java sends ``TaskStarted`` to the supervisor before anything else, so a listener plugin
+    sees it as it sees a Python task, with the task's type (``JavaOperator``, ``TriggerDagRunOperator``,
+    ``LoopGateOperator`` or the operator's Python class), owner, assets, and the owners, tags and timetable of its Dag.
+    The supervisor answers it for every task, whether or not a listener is registered, so each task costs one more
+    round trip. A task handler of a Python Dag sends none: the supervisor fires no listener hook for it.
+
 A complete example
 ~~~~~~~~~~~~~~~~~~
 
@@ -1277,8 +1420,11 @@ A run takes these steps, and logs each as ``Operator step``:
 #. ``assets``: for a task with an inlet or an outlet, look up the asset of each inlet reference and have Airflow check
    that none of the task's assets is inactive. A reference that points at no asset fails the task and retries as any
    task does; an inactive asset fails it without a retry, as Python does.
-#. ``preExecute``, ``execute``, ``postExecute``: the methods. The runner takes a step for a hook only when the class
-   overrides it, and ``postExecute`` gets the result of ``execute``, which Python's ``post_execute`` does not.
+#. ``preExecute``: the method. The runner takes a step for a hook only when the class overrides it.
+#. ``onExecute``: run the functions of the task's ``on_execute_callback``. It is logged only for a task that has one. A
+   function that throws is logged and fails nothing, and the task's ``execution_timeout`` does not apply to it.
+#. ``execute``, ``postExecute``: the methods. ``postExecute`` gets the result of ``execute``, which Python's
+   ``post_execute`` does not.
 #. ``push``: push the result as ``return_value``. A ``null`` result is pushed, as for a task method.
    ``Operator<Void>`` has no result and pushes nothing, and neither does a task with ``doXcomPush`` set to
    ``false``.
@@ -1896,10 +2042,12 @@ the destination is committed, so a failure keeps it. A copy that fails or is sto
 target that is not a regular file. A directory is not copied or moved: the ``file`` backend refuses it, and a store
 gives its own error.
 
-A copy or a move of an object onto itself fails and changes nothing. In Python a copy there raises ``SameFileError``,
-while a move on the disk does nothing for the same path or a hard link and replaces a symbolic link with the moved
-file, and a move between paths that Python counts as two stores raises ``SameFileError`` too; this SDK refuses both,
-so that no move can lose the file. The two paths are one object when they are the same path under one connection, when
+A copy or a move of an object onto itself fails and changes nothing. In Python a copy of a path onto itself raises
+``SameFileError``, while a move on the disk does nothing for the same path or a hard link and replaces a symbolic link
+with the moved file. Python also raises ``SameFileError`` for a move between two ``file://`` URLs with different
+connections, and between a bare path and a ``file://`` URL; between two bare paths with different connections a move
+succeeds and deletes the file, and a copy succeeds. This SDK refuses every one of these, so that no move can lose the
+file. The two paths are one object when they are the same path under one connection, when
 they are two names of one file, such as a link, and, for a backend that gives every connection the same objects, as
 the ``file`` backend does, when they are the same path under any two connections. A backend that gives each connection
 its own storage has two objects there, and the bytes are streamed from one to the other. Storage options are not
@@ -2397,6 +2545,14 @@ Limitations
   between tasks, but a read or a write of an ``s3://``, ``gs://`` or ``abfs://`` path throws
   ``NoStorageBackendException``. ``sign``, ``checksum``, ``read_block``, ``glob``, ``walk`` and the lineage that
   Python's path emits have no Java form. ``copyTo`` and ``moveTo`` take one object, not a directory.
+* **A task handler of a Python Dag takes no callbacks.** Airflow refuses a callback that the Python Dag sets on a
+  ``@task.stub`` task, and the Python Dag keeps its own Dag callbacks.
+* **A function of this SDK cannot be an alert's callback.** A deadline alert takes a Python callback. A Python callback
+  can also run in the triggerer, which a function of this SDK never does.
+* **A deadline alert's interval cannot be a ``VariableInterval``.** Java's ``Duration`` cannot express one.
+* **Listeners are Python.** A listener written in Java is not supported; a Python listener sees a Java task.
+* **A function that runs outside a task's own run has a client that reads only.** The Dag processor hosts the callbacks
+  of a Dag run and of a task that Airflow ended, and it serves reads of Variables, Connections and XComs.
 * **Resumable jobs have no metrics or traces, and a task written in Java cannot defer.** ``ResumableJobs.execute``
   does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for a job inside the task,
   never by deferring.

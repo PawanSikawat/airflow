@@ -74,6 +74,7 @@ These Dags are declared entirely in Java, in `src/java/org/apache/airflow/exampl
 | `java_native_task_context_example` | `TaskContextExample.java` | `context.ti` and `context.dagRun`, `getPreviousSuccessfulDagRun`, and `updateDagRunNote`          |
 | `java_native_operator_example`   | `OperatorExample.java`   | An `Operator` with a templated argument, `preExecute`, `postExecute` and `onKill`, added to a Dag      |
 | `java_native_object_storage_example` | `ObjectStorageExample.java` | `ObjectStoragePath`: write a file, pass its path to the next task, copy it and list the directory |
+| `java_native_callbacks_example`  | `CallbacksExample.java`  | Callbacks of a task and of the Dag: `@Airflow.OnExecuteCallback`, `OnRetryCallback`, `OnSuccessCallback` and `OnFailureCallback` |
 | `java_native_sensors_example`    | `SensorsExample.java`    | `@Airflow.Task.Sensor`: poke and reschedule mode, a backoff, a timeout, and a value for the next task  |
 | `java_native_sensors_class_example` | `SensorsExample.java` | A sensor that is a `BaseSensor` class, with its `settings()` and a `config` override in a `DagDef`     |
 
