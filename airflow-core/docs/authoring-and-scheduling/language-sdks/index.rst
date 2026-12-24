@@ -616,6 +616,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
      - ✗
+   * - ``deadline-alerts`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
    * - ``explicit-dependencies`` (MUST †)
      - ✓ 1.0.0
      - ✓ 1.0.0
