@@ -227,3 +227,22 @@ _twin(
     PartitionedAssetTimetable(assets=_ORDERS, default_partition_mapper=StartOfDayMapper(timezone="UTC")),
 )
 _twin("java_assets_string_twin", "@daily")
+
+
+# A stub task that uses assets of its own and the ones that java_native_asset_producer_e2e records events for. The
+# handler in TestBundleBuilder.AssetHandlers names them by the same name and URI.
+_EVENTS_ORDERS = Asset(name="java_e2e_events_orders", uri="file:///tmp/java_e2e/events/orders")
+_STUB_OUT = Asset(name="java_e2e_stub_out", uri="file:///tmp/java_e2e/stub/out")
+_STUB_EXPORTS = AssetAlias(name="java_e2e_stub_exports")
+
+
+@task.stub(queue="java-test", inlets=[_EVENTS_ORDERS], outlets=[_STUB_OUT, _STUB_EXPORTS])
+def assets_report(): ...
+
+
+@dag(dag_id="java_assets_stub", schedule=None, catchup=False)
+def java_assets_stub():
+    assets_report()
+
+
+java_assets_stub()

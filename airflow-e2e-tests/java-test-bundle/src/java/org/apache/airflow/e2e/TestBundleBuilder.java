@@ -365,6 +365,38 @@ public class TestBundleBuilder implements BundleBuilder {
     }
   }
 
+  /**
+   * The handler of {@code java_assets_stub}: reads the events of an inlet of the {@code @task.stub}, records an event for
+   * its outlet and an alias event, and keeps state for them, all through the assets the Python Dag declares.
+   */
+  public static class AssetHandlers {
+    static final Asset ORDERS = new Asset("java_e2e_events_orders", "file:///tmp/java_e2e/events/orders");
+    static final Asset OUT = new Asset("java_e2e_stub_out", "file:///tmp/java_e2e/stub/out");
+    static final AssetAlias EXPORTS = new AssetAlias("java_e2e_stub_exports");
+    static final Asset EXPORT_FILE = new Asset("java_e2e_stub_export_file", "file:///tmp/java_e2e/stub/export.csv");
+
+    @Airflow.TaskHandler(dag = "java_assets_stub", task = "assets_report")
+    public Map<String, Object> report(Context context, Client client) {
+      var report = new LinkedHashMap<String, Object>();
+      report.put("triggering", context.triggeringAssetEvents(ORDERS).size());
+      var events = client.inletEvents(ORDERS).query();
+      var ids = new java.util.ArrayList<Integer>();
+      for (var event : events) {
+        ids.add(event.getId());
+      }
+      report.put("inlet_event_ids", ids);
+      context.outletEvents(OUT).setExtra(Map.of("source", "stub", "run_id", context.dagRun.runId, "seen", ids.size()));
+      context.outletEvents(EXPORTS).add(EXPORT_FILE, Map.of("from", "stub"));
+      var store = client.assetStateStore(OUT);
+      store.set("seen", ids.size());
+      report.put("seen", store.get("seen"));
+      store.clear();
+      report.put("seen_after_clear", store.get("seen"));
+      report.put("consumer_watermark", client.assetStateStore(ORDERS).get("watermark"));
+      return report;
+    }
+  }
+
   @NotNull
   @Override
   public Iterable<DagDef> getDags() {
@@ -389,7 +421,8 @@ public class TestBundleBuilder implements BundleBuilder {
             .register(TaskContextHandlers.class)
             .register(OperatorHandlers.class)
             .register(ResumableHandlers.class)
-            .register(SensorHandlers.class);
+            .register(SensorHandlers.class)
+            .register(AssetHandlers.class);
     Server.create(args).serve(bundle);
   }
 }

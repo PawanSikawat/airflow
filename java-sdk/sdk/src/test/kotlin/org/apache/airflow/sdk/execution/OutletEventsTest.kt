@@ -27,6 +27,7 @@ import org.apache.airflow.sdk.AssetLike
 import org.apache.airflow.sdk.AssetRef
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
+import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.execution.comm.RetryTask
 import org.apache.airflow.sdk.execution.comm.StartupDetails
@@ -41,6 +42,7 @@ import org.junit.jupiter.api.Test
 
 class OutletEventsTest {
   private val orders = Asset("orders", "s3://lake/orders")
+  private val customers = Asset("customers", "s3://lake/customers")
   private val exports = AssetAlias("exports")
   private val supervisor = AssetSupervisor()
   private val ordersKey = mapOf("name" to "orders", "uri" to "s3://lake/orders")
@@ -620,6 +622,83 @@ class OutletEventsTest {
     val failure = assertThrows(IllegalStateException::class.java) { context.outletEvents(orders) }
 
     assertEquals("Context.outletEvents: this context has no task assets; the runtime sets them", failure.message)
+  }
+
+  @Test
+  @DisplayName("a handler of a Python Dag uses the assets of the @task.stub that the run context carries, and reports them")
+  fun handlerUsesTheStubsAssets() {
+    val dag =
+      DagDef("test_dag").also {
+        it.addTask(
+          org.apache.airflow.sdk
+            .TaskDef("t", AssetBodyTask::class.java),
+        )
+      }
+    val bundle =
+      org.apache.airflow.sdk
+        .Bundle(emptyList())
+    bundle.taskHandlers["test_dag"] = dag
+    val details =
+      assetDetails("t", taskAssetsWire(inlets = listOf(wireProfile("Asset", "customers", "s3://lake/customers")), outlets = ordersWire))
+    supervisor.events = listOf(eventResponse(4))
+    var inletIds: List<Int> = emptyList()
+    AssetBodyTask.body = { context, client ->
+      context.outletEvents(orders).setExtra(mapOf("from" to "handler"))
+      inletIds = client.inletEvents(customers).query().map { it.id }
+    }
+
+    val result = succeeded(TaskRunner.runTask(bundle, details, Client(details, supervisor)))
+
+    assertEquals(listOf(4), inletIds)
+    assertEquals(listOf(mapOf("dest_asset_key" to ordersKey, "extra" to mapOf("from" to "handler"))), result.events)
+    assertEquals(listOf("orders"), result.outlets.map { it.name })
+  }
+
+  @Test
+  @DisplayName("a handler of a Python Dag matches an asset by name and URI: the name of a stub asset and another URI is another asset")
+  fun handlerMatchesByNameAndUri() {
+    val dag =
+      DagDef("test_dag").also {
+        it.addTask(
+          org.apache.airflow.sdk
+            .TaskDef("t", AssetBodyTask::class.java),
+        )
+      }
+    val bundle =
+      org.apache.airflow.sdk
+        .Bundle(emptyList())
+    bundle.taskHandlers["test_dag"] = dag
+    val details =
+      assetDetails(
+        "t",
+        taskAssetsWire(inlets = listOf(wireProfile("Asset", "customers", "s3://lake/customers")), outlets = ordersWire),
+        consumed = listOf(consumedEvent("orders", "s3://lake/orders"), consumedEvent("orders", "s3://lake/other")),
+      )
+    val elsewhere = Asset("orders", "S3://Lake/Other")
+    val inletElsewhere = Asset("customers", "S3://Lake/Other")
+    val messages = mutableListOf<String?>()
+    var triggering: List<String> = emptyList()
+    AssetBodyTask.body = { context, client ->
+      context.outletEvents(elsewhere).setExtra(mapOf("lost" to true))
+      context.outletEvents(orders).setExtra(mapOf("kept" to true))
+      messages += assertThrows(IllegalStateException::class.java) { client.inletEvents(inletElsewhere) }.message
+      triggering = context.triggeringAssetEvents(elsewhere).map { it.asset.uri }
+      // The state store addresses an asset by its name, whatever its URI, as Python's does.
+      client.assetStateStore(Asset("customers", "S3://Lake/Other")).set("k", 1)
+    }
+
+    val result = succeeded(TaskRunner.runTask(bundle, details, Client(details, supervisor)))
+
+    assertEquals(listOf(mapOf("dest_asset_key" to ordersKey, "extra" to mapOf("kept" to true))), result.events)
+    assertEquals(listOf("Client.inletEvents: Asset(\"customers\", \"S3://Lake/Other\") is not an inlet of this task"), messages)
+    assertEquals(listOf("s3://lake/other"), triggering)
+    assertEquals(listOf("SetAssetStateStore:name:customers:k=1"), supervisor.calls.filter { it.contains("AssetStateStore") })
+    assertEquals(
+      listOf(
+        "Context.outletEvents: Asset(\"orders\", \"S3://Lake/Other\") is not an outlet of this task; its events are dropped",
+      ),
+      errors(),
+    )
   }
 
   @Test

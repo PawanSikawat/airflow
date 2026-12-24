@@ -45,30 +45,19 @@ class AssetCapabilitiesTest {
   }
 
   @Test
-  @DisplayName("the runtime reports outlets and events and has the state store, so those capabilities are declared")
+  @DisplayName("the runtime reports outlets and events and has the state store, so those capabilities are declared, in both modes")
   fun declaredByTheRuntime() {
     listOf("asset-event-emit", "asset-event-read", "asset-state-store").forEach { key ->
       assertTrue(supported(key), key)
       assertEquals("3.5.0", capabilities.path(key).path("since").asText(), key)
       assertEquals("1.1.0", capabilities.path(key).path("sdk_version").asText(), key)
     }
-    val inletsAndOutlets = capabilities.path("asset-inlets-outlets").path("dag-definition")
-    assertTrue(inletsAndOutlets.path("supported").asBoolean())
-    assertEquals("3.5.0", inletsAndOutlets.path("since").asText())
-    assertEquals("1.1.0", inletsAndOutlets.path("sdk_version").asText())
-  }
-
-  @Test
-  @DisplayName("the capability that a task handler has not been run with is not declared")
-  fun notDeclared() {
-    assertEquals(
-      false,
-      capabilities
-        .path("asset-inlets-outlets")
-        .path("stub-task-handler")
-        .path("supported")
-        .asBoolean(),
-    )
+    listOf("dag-definition", "stub-task-handler").forEach { mode ->
+      val inletsAndOutlets = capabilities.path("asset-inlets-outlets").path(mode)
+      assertTrue(inletsAndOutlets.path("supported").asBoolean(), mode)
+      assertEquals("3.5.0", inletsAndOutlets.path("since").asText(), mode)
+      assertEquals("1.1.0", inletsAndOutlets.path("sdk_version").asText(), mode)
+    }
   }
 
   @Test

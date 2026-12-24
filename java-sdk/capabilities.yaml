@@ -254,8 +254,10 @@ capabilities:
       sdk_version: "1.1.0"
       note: "inlets and outlets of the task"
     stub-task-handler:
-      supported: false
-      note: "not run with a task handler"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "the inlets and outlets of the @task.stub"
   task-callbacks:
     dag-definition:
       supported: false

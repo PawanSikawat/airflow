@@ -403,6 +403,15 @@ name and its URI as Airflow stores it, so the object need not be the one that de
 and another URI is another asset. The SDK asks the supervisor to normalize a URI it does not already have, once for
 each URI.
 
+A handler of a Python Dag uses the assets of its ``@task.stub``, which Airflow puts in the run context: its
+``inlets`` and ``outlets`` are the ones the stub declares, and the handler names them with an ``Asset``, an
+``AssetRef`` or an ``AssetAlias`` of its own, matched by name and URI. Every accessor below works the same:
+
+.. code-block:: python
+
+    @task.stub(queue="java", inlets=[orders], outlets=[orders, exports])
+    def load(): ...
+
 ``Client.inletEvents(asset)`` reads the events that Airflow has recorded for an inlet, as Python's ``inlet_events``
 does. Each call asks Airflow, and the ``Consumer`` of query filters is applied once. ``first`` and ``last`` return the
 oldest and the newest event that the filters select, or ``null``, and take no ``ascending`` or ``limit`` of their own:

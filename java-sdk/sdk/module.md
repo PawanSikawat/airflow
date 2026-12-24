@@ -156,7 +156,7 @@ Generated from java-sdk/capabilities.yaml by the update-java-sdk-readme-matrix p
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `mapped-tasks` | MAY | ✓ | 3.5.0 | 1.1.0 | XComSequence and Map.Entry parameters |
 | capability: `task-loops` | MAY | ✓ | 3.5.0 | 1.1.0 | Loop<T> or Context.loop() in a task handler; XComSequence for a loop task read from outside |
-| capability: `asset-inlets-outlets` | MAY | ✗ | – | – | not run with a task handler |
+| capability: `asset-inlets-outlets` | MAY | ✓ | 3.5.0 | 1.1.0 | the inlets and outlets of the @task.stub |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |
 | capability: `sensors` | MAY | ✓ | 3.5.0 | 1.1.0 | @Airflow.TaskHandler.Sensor, or a BaseSensor class with Bundle.register |
