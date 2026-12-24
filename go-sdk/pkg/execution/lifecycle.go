@@ -104,7 +104,9 @@ func runLifecycle(
 	if err := bundle.RunSteps(ctx, logger, operator, args, timeout, steps); err != nil {
 		return endFailed(ctx, logger, shouldRetry, err)
 	}
-	return succeedTask()
+	succeeded := succeedTask()
+	client.assets.apply(&succeeded)
+	return succeeded
 }
 
 // endFailed is the one place where a failed step leaves. An error that wraps a

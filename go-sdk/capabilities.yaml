@@ -106,8 +106,10 @@ capabilities:
     supported: false
     note: "no task-facing asset state-store API yet"
   asset-event-emit:
-    supported: false
-    note: "runtime does not emit asset events yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "airflow.Context.OutletEvents: extra, partition keys and alias events"
   asset-event-read:
     supported: false
     note: "no task-facing asset-event API yet"
@@ -249,11 +251,13 @@ capabilities:
       note: "airflow.Entry, airflow.XComSequence and SkipTask in a task handler"
   asset-inlets-outlets:
     dag-definition:
-      supported: false
-      note: "declared and sent to Airflow; the runtime reports no task outlets, so no event"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "a task that succeeds reports its outlets, which Airflow records as events"
     stub-task-handler:
       supported: false
-      note: "runtime does not report task outlets yet"
+      note: "reported from the run context, but no end-to-end test covers a stub task's events"
   task-callbacks:
     dag-definition:
       supported: false

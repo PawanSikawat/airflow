@@ -1,0 +1,182 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package airflow
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/apache/airflow/go-sdk/internal/assetkey"
+	"github.com/apache/airflow/go-sdk/internal/timetabledef"
+	"github.com/apache/airflow/go-sdk/pkg/sdkcontext"
+)
+
+// assetRefOf reads an asset, a reference or an alias that the author passed to a method of the
+// runtime, from the form it sends to Airflow, so that it is checked as it is when a Dag lists it and
+// the runtime runs none of the author's code. prefix names the method in an error.
+func assetRefOf(prefix string, item AssetLike) (sdkcontext.AssetRef, error) {
+	if isNil(item) {
+		return sdkcontext.AssetRef{}, fmt.Errorf("%s: asset cannot be nil", prefix)
+	}
+	form, err := expressionForm(item)
+	if err != nil {
+		return sdkcontext.AssetRef{}, fmt.Errorf("%s: %w", prefix, err)
+	}
+	if message := timetabledef.FirstError(form); message != "" {
+		return sdkcontext.AssetRef{}, errors.New(message)
+	}
+	kind, _ := form["__type"].(string)
+	if !taskAssetTypes[kind] {
+		return sdkcontext.AssetRef{}, fmt.Errorf(
+			"%s: %T is a condition (%s); pass an asset, a reference or an alias",
+			prefix,
+			item,
+			kind,
+		)
+	}
+	if err := checkFormShape(item, kind, form); err != nil {
+		return sdkcontext.AssetRef{}, fmt.Errorf("%s: %w", prefix, err)
+	}
+	key, ok := formKey(kind, form)
+	if !ok {
+		return sdkcontext.AssetRef{}, fmt.Errorf("%s: %T has no name or URI", prefix, item)
+	}
+	extra, _ := form["extra"].(map[string]any)
+	return sdkcontext.AssetRef{Key: key, Label: assetkey.Label(key), Extra: extra}, nil
+}
+
+// OutletEventAccessor records what a task says about one of its outlets: the extra of the event that
+// Airflow records when the task succeeds, its partition keys, and for an [AssetAlias] the assets the
+// event is about. Get one with [Context.OutletEvents]. Nothing is sent before the task succeeds, and a
+// task that fails, retries or skips reports no event.
+//
+// Every method returns the error that made the accessor, such as a reference that points at no
+// asset. The zero value, which no context made, returns the error of a context that has no task
+// assets.
+//
+// The accessors of a task can be used from several goroutines. They share one lock, which a
+// request to the supervisor holds: the lookup of a reference, or the normalization of a URI that
+// the task does not declare, so another call waits until it is answered.
+type OutletEventAccessor struct {
+	recorder sdkcontext.OutletRecorder
+	err      error
+}
+
+// errNoTaskAssets is what an accessor returns when no runtime made its context.
+var errNoTaskAssets = errors.New(
+	"airflow.OutletEvents: this context has no task assets; only the context of a task that " +
+		"the runtime runs has them",
+)
+
+// failure returns why the accessor cannot record, or nil when it can.
+func (a *OutletEventAccessor) failure() error {
+	if a.err != nil {
+		return a.err
+	}
+	if a.recorder == nil {
+		return errNoTaskAssets
+	}
+	return nil
+}
+
+// OutletEvents returns the accessor for the events that this task records about asset, an outlet of
+// the task. Airflow records an event for each outlet of a task that succeeds, whether or not the task
+// calls this, so the accessor is for the extra, the partition keys and the alias events. Getting the
+// accessor of an outlet records its event with an empty extra, as in Python. It is the same accessor
+// for the same outlet.
+//
+// An asset or an alias that is not an outlet of the task gets an accessor too, as in Python, and
+// its events are dropped after one error in the task log. An asset is matched by its name and its URI
+// as Airflow stores it, so the value need not be the one that declares the outlet, and a different URI
+// of the same name is another asset. Airflow normalizes the URI with the handler of its scheme, which
+// the runtime asks the supervisor to do for a URI the task does not declare, once. A reference is
+// looked up on first use and kept for the task instance. A nil asset, an invalid one, a reference
+// that points at no asset and a context that the runtime did not make give an accessor whose methods
+// return the error.
+func (c Context) OutletEvents(asset AssetLike) *OutletEventAccessor {
+	ref, err := assetRefOf("airflow.OutletEvents", asset)
+	if err != nil {
+		return &OutletEventAccessor{err: err}
+	}
+	var assets sdkcontext.TaskAssets
+	if c.Context != nil {
+		assets, _ = c.Value(sdkcontext.TaskAssetsKey).(sdkcontext.TaskAssets)
+	}
+	if assets == nil {
+		return &OutletEventAccessor{err: errNoTaskAssets}
+	}
+	recorder, err := assets.OutletEvents(c, ref)
+	if err != nil {
+		return &OutletEventAccessor{err: err}
+	}
+	return &OutletEventAccessor{recorder: recorder}
+}
+
+// SetExtra sets the extra of the event, replacing what an earlier call set. An alias outlet has no
+// event of its own, so for one this has no effect. extra is copied, and nil is an empty one. It takes
+// the values that an asset's Extra takes, and returns an error for any other, or for a string that is
+// not valid UTF-8.
+func (a *OutletEventAccessor) SetExtra(extra AssetExtra) error {
+	if err := a.failure(); err != nil {
+		return err
+	}
+	return a.recorder.SetExtra(extra)
+}
+
+// AddPartitions records one event for each of keys, each with the extra of [OutletEventAccessor.SetExtra]
+// and that partition key. A key given twice, here or in an earlier call, is one event, and the events
+// are sent in code point order of the keys. A key is not empty, not only white space, valid UTF-8 and
+// at most 250 characters, as Airflow's column is wide. No key is recorded when one is refused.
+//
+// It returns an error on the accessor of an [AssetAlias], which has no partition: a partition key
+// belongs to a concrete asset.
+func (a *OutletEventAccessor) AddPartitions(keys ...string) error {
+	if err := a.failure(); err != nil {
+		return err
+	}
+	return a.recorder.AddPartitions(keys...)
+}
+
+// Add records an event on the alias that this accessor is for, saying that the task made an event
+// for asset, with extra as the extra of the alias event. Airflow creates the asset if it does not
+// exist. asset is an [Asset], whose URI Airflow normalizes when it is not one of the task's own, or
+// an [AssetRef], which is looked up on first use. The destination's extra is the Asset's Extra, or
+// the extra of the asset the reference points at.
+//
+// A reference is looked up with the context that made the accessor, since Add takes none, so once
+// that context is done, an Add that needs the lookup returns its error.
+//
+// Only the accessor of an alias outlet takes it. On another accessor the call logs an error and
+// records nothing, where Python returns silently. It returns an error for a nil asset, an
+// [AssetAlias], a reference that points at no asset, and an extra that is not a JSON object.
+func (a *OutletEventAccessor) Add(asset AssetLike, extra AssetExtra) error {
+	if err := a.failure(); err != nil {
+		return err
+	}
+	ref, err := assetRefOf("airflow.OutletEvents: Add", asset)
+	if err != nil {
+		return err
+	}
+	if assetkey.KindOf(ref.Key) == assetkey.Alias {
+		return fmt.Errorf(
+			"airflow.OutletEvents: Add takes an asset or a reference, not %s",
+			ref.Label,
+		)
+	}
+	return a.recorder.Add(ref, extra)
+}

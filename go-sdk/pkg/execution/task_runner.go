@@ -99,7 +99,7 @@ func RunTask(
 			declared = &assets
 		}
 	}
-	assets, err := newRunAssets(details, declared, client)
+	assets, err := newRunAssets(details, declared, client, logger)
 	if err != nil {
 		// Airflow sends the same run context on every try, so a retry fails the same way.
 		return failTaskWithError(ctx, logger, false, err)
@@ -118,6 +118,7 @@ func RunTask(
 	runtimeContext := sdk.NewTIRunContext(context.Background(), ti, sdkDagRun)
 
 	ctx = context.WithValue(ctx, sdkcontext.SdkClientContextKey, sdk.Client(client))
+	ctx = context.WithValue(ctx, sdkcontext.TaskAssetsKey, sdkcontext.TaskAssets(assets))
 	ctx = context.WithValue(ctx, sdkcontext.RuntimeContextKey, runtimeContext)
 	ctx = bundle.WithSkipDownstreamTasks(ctx, client.skipDownstreamTasks)
 	ctx = bundle.WithSensorRun(ctx, bundle.SensorRun{
@@ -203,6 +204,10 @@ func runTask(
 		})
 		if err != nil {
 			return failTaskWithError(ctx, logger, details.TIContext.ShouldRetry, err)
+		}
+		if succeeded, ok := result.(genmodels.SucceedTask); ok {
+			client.assets.apply(&succeeded)
+			return succeeded
 		}
 		return result
 	}

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -53,6 +54,7 @@ type foundAsset struct {
 // request to the supervisor.
 type runAssets struct {
 	client *CoordinatorClient
+	logger *slog.Logger
 
 	mu                         sync.Mutex
 	inlets, outlets, scheduled []profile
@@ -63,6 +65,9 @@ type runAssets struct {
 	// a reference that points at no asset.
 	lookups        map[string]*foundAsset
 	normalizedURIs map[string]string
+	// recorders holds the accessor of each outlet that the task touched, in the order it did.
+	recorders map[outletKey]*outletRecorder
+	order     []outletKey
 }
 
 // newRunAssets returns the assets of the run that details starts. The run context's task_assets
@@ -72,11 +77,14 @@ func newRunAssets(
 	details *genmodels.StartupDetails,
 	declared *bundle.DeclaredAssets,
 	client *CoordinatorClient,
+	logger *slog.Logger,
 ) (*runAssets, error) {
 	assets := &runAssets{
 		client:         client,
+		logger:         logger,
 		lookups:        map[string]*foundAsset{},
 		normalizedURIs: map[string]string{},
+		recorders:      map[outletKey]*outletRecorder{},
 	}
 	if wire := details.TIContext.TaskAssets; wire != nil {
 		var err error

@@ -467,3 +467,74 @@ func TestATriggerTaskChecksItsAssetsBeforeItTriggers(t *testing.T) {
 	assert.IsType(t, genmodels.TaskState{}, result)
 	assert.Equal(t, []string{"ValidateInletsAndOutlets"}, types)
 }
+
+func TestAGateThatSucceedsReportsItsOutletsAndEventsWithItsDecision(t *testing.T) {
+	for name, tc := range map[string]struct {
+		loop *genmodels.LoopContext
+		stop bool
+	}{
+		"continuing": {loopAt(2, 3), false},
+		"stopping":   {loopAt(3, 3), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := assetBundle{testBundle: testBundle{"test_dag": testDag{
+				"task": bundle.NewFixedCountLoopGate(),
+			}}}
+			details := newStartupDetails("task")
+			details.TIContext.Loop = tc.loop
+			details.TIContext.TaskAssets = taskAssetsOf(
+				nil,
+				[]genmodels.AssetProfile{reportsOut},
+				nil,
+			)
+			supervisor := &lifecycleSupervisor{reply: replies{
+				"ValidateInletsAndOutlets": body(noInactiveAssets()),
+			}.answer}
+
+			result := RunTask(context.Background(), b, details, supervisor.comm(t), discardLogger())
+
+			succeeded, ok := result.(genmodels.SucceedTask)
+			require.True(t, ok, "%T", result)
+			assert.Equal(t, &genmodels.LoopDecisionPayload{Stop: tc.stop}, succeeded.LoopDecision)
+			assert.Equal(t, &genmodels.TaskOutlets{reportsOut}, succeeded.TaskOutlets)
+			assert.Equal(t, &genmodels.OutletEvents{}, succeeded.OutletEvents)
+		})
+	}
+}
+
+func TestATriggerTaskReportsItsOutletsWhenItSucceeds(t *testing.T) {
+	triggerTestEnv(t, nil)
+	resumed := genmodels.NextKwargs{"event": []any{
+		dagStateTriggerClasspath, map[string]any{"run_ids": []any{"r1"}, "r1": "success"},
+	}}
+	for name, adjust := range map[string]func(*genmodels.StartupDetails){
+		"firing and forgetting": func(*genmodels.StartupDetails) {},
+		"resuming after its wait": func(d *genmodels.StartupDetails) {
+			d.TIContext.NextMethod = "execute_complete"
+			d.TIContext.NextKwargs = &resumed
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := assetBundle{testBundle: testBundle{"test_dag": testDag{
+				"task": &bundle.TriggerTask{Spec: bundle.TriggerSpec{DagID: "downstream"}},
+			}}}
+			details := newStartupDetails("task")
+			details.TIContext.TaskAssets = taskAssetsOf(
+				nil,
+				[]genmodels.AssetProfile{reportsOut},
+				nil,
+			)
+			adjust(details)
+			supervisor := &lifecycleSupervisor{reply: replies{
+				"ValidateInletsAndOutlets": body(noInactiveAssets()),
+			}.answer}
+
+			result := RunTask(context.Background(), b, details, supervisor.comm(t), discardLogger())
+
+			succeeded, ok := result.(genmodels.SucceedTask)
+			require.True(t, ok, "%T", result)
+			assert.Equal(t, &genmodels.TaskOutlets{reportsOut}, succeeded.TaskOutlets)
+			assert.Equal(t, &genmodels.OutletEvents{}, succeeded.OutletEvents)
+		})
+	}
+}

@@ -208,7 +208,7 @@ var taskShape = authoringShape{
 		"outlets": {
 			goType:      "[]AssetLike",
 			dropDefault: true,
-			doc:         "Outlets are the assets, asset references and asset aliases that the task declares it writes. Airflow registers each Asset among them as an outlet of the task, and adds an Asset or an AssetAlias to the dependencies of the Dag, when it parses the Dag. An AssetRef adds no dependency. The task's success creates no event for them.",
+			doc:         "Outlets are the assets, asset references and asset aliases that the task declares it writes. Airflow registers each Asset among them as an outlet of the task, and adds an Asset or an AssetAlias to the dependencies of the Dag, when it parses the Dag. An AssetRef adds no dependency. A task that succeeds reports its outlets, and Airflow records an event for each; Context.OutletEvents sets the extra and the partition keys of an event.",
 		},
 		"retries":                   {goType: "int"},
 		"pool_slots":                {goType: "int"},

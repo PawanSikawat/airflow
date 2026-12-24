@@ -156,7 +156,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `mapped-deciders` | MAY † | ✗ | – | – |  |
 | capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.MappedTask / TaskGroupRef.MappedTask |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | TaskGroupRef.Loop |
-| capability: `asset-inlets-outlets` | MAY † | ✗ | – | – | declared and sent to Airflow; the runtime reports no task outlets, so no event |
+| capability: `asset-inlets-outlets` | MAY † | ✓ | 3.5.0 | 1.1.0 | a task that succeeds reports its outlets, which Airflow records as events |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no ReturnsDagResult field in TaskSpec yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.Sensor and BaseSensor; a sensor class takes Python's defaults |
@@ -165,7 +165,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `mapped-tasks` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Entry, airflow.XComSequence and SkipTask in a task handler |
 | capability: `task-loops` | MAY | ✓ | 3.5.0 | 1.1.0 | actx.Loop() in a task handler |
-| capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
+| capability: `asset-inlets-outlets` | MAY | ✗ | – | – | reported from the run context, but no end-to-end test covers a stub task's events |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |
 | capability: `sensors` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Sensor with TaskHandler |
@@ -179,7 +179,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `retry-policy` | MAY | ✗ | – | – | no task-facing retry-policy API yet |
 | capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
-| capability: `asset-event-emit` | MAY | ✗ | – | – | runtime does not emit asset events yet |
+| capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Context.OutletEvents: extra, partition keys and alias events |
 | capability: `asset-event-read` | MAY | ✗ | – | – | no task-facing asset-event API yet |
 | capability: `object-store` | MAY | ✗ | – | – | ObjectStoragePath serves the file and local schemes only; no other storage backend |
 | capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |

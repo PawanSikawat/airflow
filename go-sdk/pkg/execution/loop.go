@@ -169,8 +169,11 @@ func runLoopGate(
 	case err != nil:
 		return failTaskWithError(ctx, logger, shouldRetry, err)
 	}
+	// As Python's _handle_current_task_success, the gate reports its outlets and events with its
+	// decision, and the iteration that fails at max_iterations reports none.
 	succeeded := succeedTask()
 	succeeded.LoopDecision = loopDecisionPayload(&decision)
+	client.assets.apply(&succeeded)
 	return succeeded
 }
 

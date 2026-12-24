@@ -56,17 +56,29 @@ func TestTheCapabilitiesThatAuthoringAndParsingMakeTrueAreDeclared(t *testing.T)
 	}
 }
 
-// A task's outlets are declared and sent to Airflow, and the runtime reports none when a task
-// succeeds, so no task emits an event and the capabilities that need the runtime stay off.
-func TestTheCapabilitiesThatNeedTheRuntimeAreNotDeclared(t *testing.T) {
+// A task that succeeds reports its outlets and the events its code records, so the capabilities that
+// need only that are on.
+func TestTheCapabilitiesThatTheRuntimeMakesTrueAreDeclared(t *testing.T) {
 	m := readManifest(t)
-	for _, key := range []string{"asset-state-store", "asset-event-emit", "asset-event-read"} {
+	emit := m.Capabilities["asset-event-emit"]
+	dagDefinition := m.Capabilities["asset-inlets-outlets"]["dag-definition"].(map[string]any)
+	for name, capability := range map[string]map[string]any{
+		"asset-event-emit":                         emit,
+		"asset-inlets-outlets in a Dag definition": dagDefinition,
+	} {
+		assert.Equal(t, true, capability["supported"], name)
+		assert.Equal(t, "3.5.0", capability["since"], name)
+		assert.Equal(t, "1.1.0", capability["sdk_version"], name)
+	}
+}
+
+func TestTheCapabilitiesThatNeedMoreThanThatAreNotDeclared(t *testing.T) {
+	m := readManifest(t)
+	for _, key := range []string{"asset-state-store", "asset-event-read"} {
 		assert.Equal(t, false, m.Capabilities[key]["supported"], key)
 	}
-	inletsAndOutlets := m.Capabilities["asset-inlets-outlets"]
-	for _, mode := range []string{"dag-definition", "stub-task-handler"} {
-		assert.Equal(t, false, inletsAndOutlets[mode].(map[string]any)["supported"], mode)
-	}
+	stub := m.Capabilities["asset-inlets-outlets"]["stub-task-handler"].(map[string]any)
+	assert.Equal(t, false, stub["supported"])
 }
 
 func TestTheDeclaredSchemaVersionIsNotOlderThanTheOneThatAddsTheTaskAssets(t *testing.T) {
@@ -83,6 +95,7 @@ func TestEachDeclaredCapabilityHasTheAPIItNames(t *testing.T) {
 		"schedule.Literal":  schedule.Literal, "schedule.Cron": schedule.Cron, "schedule.Asset": schedule.Asset,
 		"schedule.AssetOrTime": schedule.AssetOrTime, "schedule.AssetAndTime": schedule.AssetAndTime,
 		"schedule.PartitionedAsset": schedule.PartitionedAsset, "mapper.Rollup": mapper.Rollup,
+		"airflow.Context.OutletEvents": airflow.Context.OutletEvents,
 	} {
 		assert.NotNil(t, api, name)
 	}
