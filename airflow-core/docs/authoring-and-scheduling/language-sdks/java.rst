@@ -421,6 +421,23 @@ inlet when its name and its URI as Airflow stores it are those of an inlet, so o
 another URI is not. ``inletEvents`` throws ``IllegalStateException`` for an asset that is not an inlet of the task, as
 Python raises ``KeyError``.
 
+``Client.assetStateStore(asset)`` is key-value state that Airflow keeps for an asset across Dag runs, as Python's
+``asset_state_store`` is. The asset has to be an inlet or an outlet of the task. It is addressed by its name, whatever
+its URI, as Python does, or, for an ``AssetRef.byUri`` that the task declares, by that URI. A value is JSON, and
+``set`` refuses ``null``, which Airflow reads as no value:
+
+.. code-block:: java
+
+    AssetStateStore store = client.assetStateStore(orders);
+    Object watermark = store.get("watermark");  // null when there is none
+    store.set("watermark", "2026-11-22");
+
+Airflow applies ``[workers] state_store_backend`` to these calls as it does for a Python task. An alias is not
+accepted, and an alias inlet is not expanded into its assets, which Python does. The SDK does not warn about a value
+over ``[state_store] max_value_storage_bytes``, as Python does. A call waits at most 150 seconds for Airflow, which is
+longer than Airflow's own limits for the state store backend, so it only fires when Airflow never answers, and the call
+then throws an ``ApiError``. No other call of the client has a bound of its own.
+
 ``Context.triggeringAssetEvents(asset)`` lists the events that caused the Dag run, as a Python task reads
 ``triggering_asset_events``. Airflow puts them in the run's start-up details, so an ``AssetAlias`` asks for nothing,
 and an ``Asset`` asks only to normalize a URI the task does not already have. The list is empty for an asset the run
@@ -443,8 +460,9 @@ has no event for, as in Python, and a reference that points at no asset throws `
    * A negative ``limit`` and an ``=`` in the key of an ``extra`` filter of ``inletEvents`` throw
      ``IllegalArgumentException``: Airflow's database refuses the first, and Airflow reads the second as the end of
      the key, so the filter would select other events than the ones written. Python sends the same filter as it is.
-   * A partition key, a string in an ``extra`` and a string of an ``inletEvents`` filter that holds an unpaired
-     surrogate throw ``IllegalArgumentException``: it has no UTF-8 encoding, and Python fails to encode it.
+   * A partition key, a string in an ``extra``, a string of an ``inletEvents`` filter and a key or a string in a value
+     of an asset state store that holds an unpaired surrogate throw ``IllegalArgumentException``: it has no UTF-8
+     encoding, and Python fails to encode it.
    * ``setExtra`` on the accessor of an alias has no effect, as in Python: the alias has no event of its own.
    * The gate of a task loop reports its outlets and events each time it succeeds, as Python does, and not when it
      fails at the last iteration.
@@ -2148,8 +2166,7 @@ Limitations
 
 * **A Dag declared in Java cannot express everything.** Dag params have no Java form. Declare such a Dag
   in Python, and implement its tasks in Java with :func:`@task.stub <airflow.sdk.task.stub>`.
-* **A task cannot use all of its assets at run time.** It cannot use the asset state store. A Dag cannot define an
-  asset-producing task or a trigger written in Java.
+* **A trigger cannot be written in Java.** Name a Python trigger with ``Python.triggerRef``.
 * **Not every task can be mapped.** Mapped task groups, mapped ``TriggerDagRun`` tasks, mapped conditions, switches
   and loop gates, and a mapped task on the interface surface (``DagDef.task``) have no Java form, and neither does
   ``expand_kwargs``: declare a record or class parameter and expand over objects instead.

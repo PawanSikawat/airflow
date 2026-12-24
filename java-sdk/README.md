@@ -210,7 +210,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `self-contained-bundle` | MUST | ✓ | 3.4.0 | 1.0.0 | Airflow metadata embedded in the jar artifact |
 | capability: `retry-policy` | MAY | ✗ | – | – | no task-facing retry-policy API yet |
 | capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 | Client.getTaskStateStore() get/set/delete/clear |
-| capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
+| capability: `asset-state-store` | MAY | ✓ | 3.5.0 | 1.1.0 | Client.assetStateStore(asset) |
 | capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | Context.outletEvents(asset) |
 | capability: `asset-event-read` | MAY | ✓ | 3.5.0 | 1.1.0 | Client.inletEvents(asset) and Context.triggeringAssetEvents(asset) |
 | capability: `object-store` | MAY | ✗ | – | – | no object-storage API yet |

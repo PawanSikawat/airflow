@@ -20,6 +20,7 @@
 package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.execution.ArgBinding
+import org.apache.airflow.sdk.execution.AssetStateStoreImpl
 import org.apache.airflow.sdk.execution.Client
 import org.apache.airflow.sdk.execution.InletEvents
 import org.apache.airflow.sdk.execution.RunAssets
@@ -125,6 +126,32 @@ class Client internal constructor(
   fun inletEvents(asset: AssetLike?): InletEventAccessor {
     val assets = runAssets ?: throw IllegalStateException("Client.inletEvents: this client has no task assets; the runtime sets them")
     return InletEvents(assets.inletTarget(notNull("Client.inletEvents", "asset", asset)), impl)
+  }
+
+  /**
+   * The state store of [asset], an inlet or an outlet of this task, as Python's `asset_state_store[asset]`: key-value
+   * state that Airflow keeps for the asset across Dag runs, shared by every task that uses it. An asset is addressed
+   * by its name. Airflow's `[workers] state_store_backend` applies to it as it does to a Python task.
+   *
+   * An alias is not accepted, and an alias inlet is not expanded into its assets, which Python does.
+   *
+   * @param asset An inlet or outlet of the task: an asset, or a reference by name.
+   * @return The store.
+   * @throws IllegalStateException if [asset] is neither an inlet nor an outlet of the task, or this client was not
+   *    made by the runtime of a task.
+   * @throws IllegalArgumentException if [asset] is `null`.
+   */
+  fun assetStateStore(asset: Asset?): AssetStateStore = assetStateStoreOf(notNull("Client.assetStateStore", "asset", asset))
+
+  /**
+   * As [assetStateStore] for an asset, for a reference: one by name addresses the asset by name, and one by URI by the
+   * URI it was declared with.
+   */
+  fun assetStateStore(asset: AssetRef?): AssetStateStore = assetStateStoreOf(notNull("Client.assetStateStore", "asset", asset))
+
+  private fun assetStateStoreOf(asset: AssetLike): AssetStateStore {
+    val assets = runAssets ?: throw IllegalStateException("Client.assetStateStore: this client has no task assets; the runtime sets them")
+    return AssetStateStoreImpl(assets.stateTarget(asset), impl)
   }
 
   /**

@@ -27,10 +27,15 @@ import org.apache.airflow.sdk.execution.comm.AssetEventResponse
 import org.apache.airflow.sdk.execution.comm.AssetEventsResult
 import org.apache.airflow.sdk.execution.comm.AssetProfile
 import org.apache.airflow.sdk.execution.comm.AssetResult
+import org.apache.airflow.sdk.execution.comm.AssetStateStoreResult
+import org.apache.airflow.sdk.execution.comm.ClearAssetStateStoreByName
+import org.apache.airflow.sdk.execution.comm.ClearAssetStateStoreByUri
 import org.apache.airflow.sdk.execution.comm.ClearTaskStateStore
 import org.apache.airflow.sdk.execution.comm.ConnectionResult
 import org.apache.airflow.sdk.execution.comm.DagResult
 import org.apache.airflow.sdk.execution.comm.DagRunStateResult
+import org.apache.airflow.sdk.execution.comm.DeleteAssetStateStoreByName
+import org.apache.airflow.sdk.execution.comm.DeleteAssetStateStoreByUri
 import org.apache.airflow.sdk.execution.comm.DeleteTaskStateStore
 import org.apache.airflow.sdk.execution.comm.DeleteVariable
 import org.apache.airflow.sdk.execution.comm.ErrorResponse
@@ -38,6 +43,8 @@ import org.apache.airflow.sdk.execution.comm.GetAssetByName
 import org.apache.airflow.sdk.execution.comm.GetAssetByUri
 import org.apache.airflow.sdk.execution.comm.GetAssetEventByAsset
 import org.apache.airflow.sdk.execution.comm.GetAssetEventByAssetAlias
+import org.apache.airflow.sdk.execution.comm.GetAssetStateStoreByName
+import org.apache.airflow.sdk.execution.comm.GetAssetStateStoreByUri
 import org.apache.airflow.sdk.execution.comm.GetConnection
 import org.apache.airflow.sdk.execution.comm.GetDag
 import org.apache.airflow.sdk.execution.comm.GetDagRunState
@@ -57,6 +64,8 @@ import org.apache.airflow.sdk.execution.comm.PrevSuccessfulDagRunResult
 import org.apache.airflow.sdk.execution.comm.PutVariable
 import org.apache.airflow.sdk.execution.comm.RenderTemplateFields
 import org.apache.airflow.sdk.execution.comm.RenderedTemplateFieldsResult
+import org.apache.airflow.sdk.execution.comm.SetAssetStateStoreByName
+import org.apache.airflow.sdk.execution.comm.SetAssetStateStoreByUri
 import org.apache.airflow.sdk.execution.comm.SetRenderedMapIndex
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.SetXCom
@@ -76,6 +85,8 @@ import org.apache.airflow.sdk.toDateTime
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * @suppress
@@ -351,6 +362,37 @@ interface Client {
     aliasName: String,
     filter: AssetEventFilter,
   ): List<AssetEventResponse> = throw UnsupportedOperationException("GetAssetEventByAssetAlias")
+
+  // The asset state store addresses an asset by its name or by its URI, which are the two parameters of each call:
+  // exactly one of them is set.
+
+  /** The value stored under [key] for the asset, or `null` when there is none. */
+  fun getAssetStateStore(
+    name: String?,
+    uri: String?,
+    key: String,
+  ): Any? = throw UnsupportedOperationException("GetAssetStateStore")
+
+  /** Stores [value] under [key] for the asset, replacing any value there. */
+  fun setAssetStateStore(
+    name: String?,
+    uri: String?,
+    key: String,
+    value: Any,
+  ): Unit = throw UnsupportedOperationException("SetAssetStateStore")
+
+  /** Deletes the value under [key] for the asset. */
+  fun deleteAssetStateStore(
+    name: String?,
+    uri: String?,
+    key: String,
+  ): Unit = throw UnsupportedOperationException("DeleteAssetStateStore")
+
+  /** Deletes every key of the asset. */
+  fun clearAssetStateStore(
+    name: String?,
+    uri: String?,
+  ): Unit = throw UnsupportedOperationException("ClearAssetStateStore")
 }
 
 /**
@@ -367,7 +409,15 @@ interface Client {
 class CoordinatorClient(
   val exec: CoordinatorComm,
 ) : Client {
-  private companion object {
+  internal companion object {
+    /**
+     * How long a call about the state store of an asset waits for the supervisor: it waits up to 60 seconds for the
+     * state store backend and up to 60 for a new sidecar to start, and this adds a margin. It backstops a supervisor
+     * that never answers, and only fires after the supervisor's own limits would have. The other calls have no bound
+     * of their own, because the supervisor bounds them.
+     */
+    internal var assetStateStoreTimeout: Duration = 150.seconds
+
     /** The longest note Airflow takes, counted in code points as Python's `len` counts them: its `Note` model has `max_length=1000`. */
     const val MAX_DAG_RUN_NOTE_CHARACTERS = 1000
   }
@@ -699,6 +749,84 @@ class CoordinatorClient(
         it.extra = filter.extra.ifEmpty { null }
       }
     return runBlocking { exec.communicate<AssetEventsResult>(message) }.assetEvents
+  }
+
+  override fun getAssetStateStore(
+    name: String?,
+    uri: String?,
+    key: String,
+  ): Any? {
+    val message: Any =
+      if (name != null) {
+        GetAssetStateStoreByName().also {
+          it.name = name
+          it.key = key
+        }
+      } else {
+        GetAssetStateStoreByUri().also {
+          it.uri = uri
+          it.key = key
+        }
+      }
+    return runBlocking {
+      exec.communicateOrNullIf<AssetStateStoreResult>(message, ErrorResponse.ErrorType.ASSET_STORE_NOT_FOUND, assetStateStoreTimeout)
+    }?.value
+  }
+
+  override fun setAssetStateStore(
+    name: String?,
+    uri: String?,
+    key: String,
+    value: Any,
+  ) {
+    val message: Any =
+      if (name != null) {
+        SetAssetStateStoreByName().also {
+          it.name = name
+          it.key = key
+          it.value = value
+        }
+      } else {
+        SetAssetStateStoreByUri().also {
+          it.uri = uri
+          it.key = key
+          it.value = value
+        }
+      }
+    runBlocking { exec.communicate<OKResponse>(message, assetStateStoreTimeout) }
+  }
+
+  override fun deleteAssetStateStore(
+    name: String?,
+    uri: String?,
+    key: String,
+  ) {
+    val message: Any =
+      if (name != null) {
+        DeleteAssetStateStoreByName().also {
+          it.name = name
+          it.key = key
+        }
+      } else {
+        DeleteAssetStateStoreByUri().also {
+          it.uri = uri
+          it.key = key
+        }
+      }
+    runBlocking { exec.communicate<OKResponse>(message, assetStateStoreTimeout) }
+  }
+
+  override fun clearAssetStateStore(
+    name: String?,
+    uri: String?,
+  ) {
+    val message: Any =
+      if (name != null) {
+        ClearAssetStateStoreByName().also { it.name = name }
+      } else {
+        ClearAssetStateStoreByUri().also { it.uri = uri }
+      }
+    runBlocking { exec.communicate<OKResponse>(message, assetStateStoreTimeout) }
   }
 
   override fun skipDownstreamTasks(taskIds: List<String>) {

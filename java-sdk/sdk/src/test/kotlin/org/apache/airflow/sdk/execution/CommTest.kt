@@ -61,6 +61,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlin.time.Duration.Companion.milliseconds
 import org.apache.airflow.sdk.Client as PublicClient
 import scala.collection.immutable.`Map$` as ScalaMaps
 
@@ -1801,5 +1802,88 @@ class CommsTest {
     Assertions.assertEquals("sales", first.asset.group)
     Assertions.assertEquals("producer", first.sourceDagId)
     Assertions.assertEquals(emptyList<Any>(), events.drop(1))
+  }
+
+  @Test
+  @DisplayName("the asset state store sends its calls by name or by URI, reads a value or none, and an error is an ApiError")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun assetStateStoreCalls() {
+    val ok = bodyFrame("OKResponse", "ok" to newBoolean(true))
+    val value = bodyFrame("AssetStateStoreResult", "value" to newMapBuilder().put(newString("a"), newInteger(1)).build())
+
+    val (getName, got, getFailure) = transportRoundTrip(value) { it.getAssetStateStore("orders", null, "k") }
+    val (getUri, _, _) = transportRoundTrip(value) { it.getAssetStateStore(null, "s3://x", "k") }
+    val (_, absent, absentFailure) =
+      transportRoundTrip(typedErrorFrame("ASSET_STORE_NOT_FOUND", "key", "k")) {
+        it.getAssetStateStore("orders", null, "k")
+      }
+    val (_, _, error) =
+      transportRoundTrip(
+        typedErrorFrame("GENERIC_ERROR", "message", "boom"),
+      ) { it.getAssetStateStore("orders", null, "k") }
+    val (setName, _, setFailure) = transportRoundTrip(ok) { it.setAssetStateStore("orders", null, "k", mapOf("a" to listOf(1, "b"))) }
+    val (setUri, _, _) = transportRoundTrip(ok) { it.setAssetStateStore(null, "s3://x", "k", "v") }
+    val (deleteName, _, _) = transportRoundTrip(ok) { it.deleteAssetStateStore("orders", null, "k") }
+    val (deleteUri, _, _) = transportRoundTrip(ok) { it.deleteAssetStateStore(null, "s3://x", "k") }
+    val (clearName, _, _) = transportRoundTrip(ok) { it.clearAssetStateStore("orders", null) }
+    val (clearUri, _, _) = transportRoundTrip(ok) { it.clearAssetStateStore(null, "s3://x") }
+
+    Assertions.assertNull(getFailure)
+    Assertions.assertEquals(mapOf("type" to "GetAssetStateStoreByName", "name" to "orders", "key" to "k"), getName)
+    Assertions.assertEquals(mapOf("type" to "GetAssetStateStoreByUri", "uri" to "s3://x", "key" to "k"), getUri)
+    Assertions.assertEquals("{a=1}", got.toString())
+    Assertions.assertNull(absentFailure)
+    Assertions.assertNull(absent)
+    Assertions.assertInstanceOf(ApiError::class.java, error)
+    Assertions.assertNull(setFailure)
+    Assertions.assertEquals("SetAssetStateStoreByName", setName["type"])
+    Assertions.assertEquals("{a=[1, b]}", setName["value"].toString())
+    Assertions.assertEquals(mapOf("type" to "SetAssetStateStoreByUri", "uri" to "s3://x", "key" to "k", "value" to "v"), setUri)
+    Assertions.assertEquals(mapOf("type" to "DeleteAssetStateStoreByName", "name" to "orders", "key" to "k"), deleteName)
+    Assertions.assertEquals(mapOf("type" to "DeleteAssetStateStoreByUri", "uri" to "s3://x", "key" to "k"), deleteUri)
+    Assertions.assertEquals(mapOf("type" to "ClearAssetStateStoreByName", "name" to "orders"), clearName)
+    Assertions.assertEquals(mapOf("type" to "ClearAssetStateStoreByUri", "uri" to "s3://x"), clearUri)
+  }
+
+  @Test
+  @DisplayName("a call about the state store of an asset stops waiting for a supervisor that does not answer, and a late answer is dropped")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun assetStateStoreCallsStopWaiting() {
+    val saved = CoordinatorClient.assetStateStoreTimeout
+    CoordinatorClient.assetStateStoreTimeout = 100.milliseconds
+    val toClient = ByteChannel(autoFlush = true)
+    val fromClient = ByteChannel(autoFlush = true)
+    val comm = CoordinatorComm(toClient, fromClient)
+    try {
+      val client = CoordinatorClient(comm)
+      val calls =
+        listOf<() -> Unit>(
+          { client.getAssetStateStore("orders", null, "k") },
+          { client.setAssetStateStore("orders", null, "k", "v") },
+          { client.deleteAssetStateStore("orders", null, "k") },
+          { client.clearAssetStateStore("orders", null) },
+        )
+      // Without the bound a call waits for ever, so the wait is what the test gives up on.
+      val errors: List<Throwable?> =
+        Assertions.assertTimeoutPreemptively(
+          java.time.Duration.ofSeconds(10),
+          org.junit.jupiter.api.function
+            .ThrowingSupplier { calls.map { call -> runCatching { call() }.exceptionOrNull() } },
+        )
+
+      for (error in errors) {
+        Assertions.assertInstanceOf(ApiError::class.java, error)
+        Assertions.assertTrue(error!!.message!!.contains("did not answer request"), error.message)
+      }
+      // The answers that come late match no request, and the next call is answered as usual.
+      runBlocking {
+        for (id in 0..3) toClient.writeFrame(okResponseFrame(id))
+        toClient.writeFrame(okResponseFrame(4))
+      }
+      client.deleteVariable("k")
+    } finally {
+      CoordinatorClient.assetStateStoreTimeout = saved
+      comm.close()
+    }
   }
 }

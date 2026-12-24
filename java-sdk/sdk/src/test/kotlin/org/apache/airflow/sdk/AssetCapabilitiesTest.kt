@@ -45,9 +45,9 @@ class AssetCapabilitiesTest {
   }
 
   @Test
-  @DisplayName("the runtime reports outlets and outlet events, and the task reads events, so those capabilities are declared")
+  @DisplayName("the runtime reports outlets and events and has the state store, so those capabilities are declared")
   fun declaredByTheRuntime() {
-    listOf("asset-event-emit", "asset-event-read").forEach { key ->
+    listOf("asset-event-emit", "asset-event-read", "asset-state-store").forEach { key ->
       assertTrue(supported(key), key)
       assertEquals("3.5.0", capabilities.path(key).path("since").asText(), key)
       assertEquals("1.1.0", capabilities.path(key).path("sdk_version").asText(), key)
@@ -59,9 +59,8 @@ class AssetCapabilitiesTest {
   }
 
   @Test
-  @DisplayName("the capabilities whose API the SDK does not have are not declared")
+  @DisplayName("the capability that a task handler has not been run with is not declared")
   fun notDeclared() {
-    assertEquals(false, supported("asset-state-store"))
     assertEquals(
       false,
       capabilities
@@ -107,5 +106,6 @@ class AssetCapabilitiesTest {
     assertTrue(Class.forName("org.apache.airflow.sdk.Context").methods.any { it.name == "outletEvents" })
     assertTrue(Class.forName("org.apache.airflow.sdk.Context").methods.any { it.name == "triggeringAssetEvents" })
     assertTrue(Class.forName("org.apache.airflow.sdk.Client").methods.any { it.name == "inletEvents" })
+    assertTrue(Class.forName("org.apache.airflow.sdk.Client").methods.any { it.name == "assetStateStore" })
   }
 }

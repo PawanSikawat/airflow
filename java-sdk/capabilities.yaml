@@ -101,8 +101,10 @@ capabilities:
     sdk_version: "1.0.0"
     note: "Client.getTaskStateStore() get/set/delete/clear"
   asset-state-store:
-    supported: false
-    note: "no task-facing asset state-store API yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "Client.assetStateStore(asset)"
   asset-event-emit:
     supported: true
     since: "3.5.0"

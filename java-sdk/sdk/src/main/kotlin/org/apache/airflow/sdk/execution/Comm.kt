@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.apache.airflow.sdk.ApiError
 import org.apache.airflow.sdk.execution.comm.ErrorResponse
 import org.msgpack.core.buffer.MessageBuffer
@@ -46,6 +47,7 @@ import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.time.Duration
 
 /**
  * A [MessageBufferInput] that feeds a MessageUnpacker in chunks.
@@ -172,8 +174,16 @@ class CoordinatorComm(
     }
   }
 
+  /**
+   * Sends [body] and waits for the supervisor's answer, at most [timeout] when it is given. A request that no answer
+   * comes for in time fails with an [ApiError] and is forgotten, so a late answer is discarded. The wait is the only
+   * part that [timeout] bounds: a request is never cancelled while it is being written.
+   */
   @Throws(ApiError::class)
-  suspend fun communicateImpl(body: Any): Any {
+  suspend fun communicateImpl(
+    body: Any,
+    timeout: Duration? = null,
+  ): Any {
     val requestId = nextId.fetchAndAdd(1)
     val waiter = CompletableDeferred<IncomingFrame>()
 
@@ -201,12 +211,21 @@ class CoordinatorComm(
       throw e
     }
 
-    return waiter.await().body ?: Unit
+    if (timeout == null) return waiter.await().body ?: Unit
+    val answer = withTimeoutOrNull(timeout) { waiter.await() }
+    if (answer == null) {
+      pending.remove(requestId)
+      throw ApiError("The supervisor did not answer request $requestId within $timeout")
+    }
+    return answer.body ?: Unit
   }
 
   @Throws(ApiError::class)
-  suspend inline fun <reified T> communicate(request: Any): T {
-    when (val response = communicateImpl(request)) {
+  suspend inline fun <reified T> communicate(
+    request: Any,
+    timeout: Duration? = null,
+  ): T {
+    when (val response = communicateImpl(request, timeout)) {
       is ErrorResponse -> throw ApiError("[${response.error}] ${response.detail}")
       is T -> return response
       else -> throw ApiError("Unexpected response type ${response::class.java}")
@@ -221,8 +240,9 @@ class CoordinatorComm(
   suspend inline fun <reified T> communicateOrNullIf(
     request: Any,
     absent: ErrorResponse.ErrorType,
+    timeout: Duration? = null,
   ): T? {
-    when (val response = communicateImpl(request)) {
+    when (val response = communicateImpl(request, timeout)) {
       is ErrorResponse -> if (response.error == absent) return null else throw ApiError("[${response.error}] ${response.detail}")
       is T -> return response
       else -> throw ApiError("Unexpected response type ${response::class.java}")

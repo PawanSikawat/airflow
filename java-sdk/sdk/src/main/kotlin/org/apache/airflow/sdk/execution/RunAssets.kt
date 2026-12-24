@@ -459,6 +459,43 @@ internal class RunAssets(
       }
     }
 
+  /** How the asset state store addresses an asset: by its name, or by the URI of a reference by URI. */
+  data class StateTarget(
+    val name: String?,
+    val uri: String?,
+  )
+
+  /**
+   * How the state store addresses [like], as Python's `AssetStateStoreAccessors` does: an asset or a reference by name
+   * by its name, and a reference by URI by the URI it was declared with, when the task declares it as an inlet or an
+   * outlet. An alias is not expanded.
+   *
+   * @throws IllegalStateException if [like] is neither an inlet nor an outlet of the task, or is an alias.
+   */
+  fun stateTarget(like: AssetLike): StateTarget =
+    synchronized(lock) {
+      normalizeDeclared()
+      val label = labelOf(like)
+      val declared = inlets + outlets
+      when (like) {
+        is AssetAlias -> throw IllegalStateException(
+          "Client.assetStateStore: $label is an alias; the asset state store takes an asset or a reference",
+        )
+        is AssetRef ->
+          if (like.uri != null &&
+            declared.any { it is Profile.UriRef && it.uri == like.uri }
+          ) {
+            return@synchronized StateTarget(null, like.uri)
+          }
+        is Asset -> Unit
+      }
+      val name = (like as? AssetRef)?.name ?: (like as? Asset)?.let { (Profile.of(it) as Profile.Concrete).name }
+      if (name != null && declared.any { (it is Profile.Concrete && it.name == name) || (it is Profile.NameRef && it.name == name) }) {
+        return@synchronized StateTarget(name, null)
+      }
+      throw IllegalStateException("Client.assetStateStore: $label is neither an inlet nor an outlet of this task")
+    }
+
   private val triggering: List<TriggeringAssetEvent> by lazy(LazyThreadSafetyMode.NONE) { consumed.map(::triggeringEventOf) }
 
   /**

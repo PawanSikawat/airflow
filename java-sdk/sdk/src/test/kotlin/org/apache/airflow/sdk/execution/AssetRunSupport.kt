@@ -255,6 +255,50 @@ internal class AssetSupervisor(
     filter: AssetEventFilter,
   ): List<AssetEventResponse> = record("GetAssetEventByAssetAlias", mapOf("alias_name" to aliasName), filter)
 
+  /** The state the store holds, by `name:<name>` or `uri:<uri>` and then by key. */
+  val state = mutableMapOf<String, MutableMap<String, Any>>()
+
+  private fun scope(
+    name: String?,
+    uri: String?,
+  ) = if (name != null) "name:$name" else "uri:$uri"
+
+  override fun getAssetStateStore(
+    name: String?,
+    uri: String?,
+    key: String,
+  ): Any? {
+    calls += "GetAssetStateStore:${scope(name, uri)}:$key"
+    return state[scope(name, uri)]?.get(key)
+  }
+
+  override fun setAssetStateStore(
+    name: String?,
+    uri: String?,
+    key: String,
+    value: Any,
+  ) {
+    calls += "SetAssetStateStore:${scope(name, uri)}:$key=$value"
+    state.getOrPut(scope(name, uri)) { mutableMapOf() }[key] = value
+  }
+
+  override fun deleteAssetStateStore(
+    name: String?,
+    uri: String?,
+    key: String,
+  ) {
+    calls += "DeleteAssetStateStore:${scope(name, uri)}:$key"
+    state[scope(name, uri)]?.remove(key)
+  }
+
+  override fun clearAssetStateStore(
+    name: String?,
+    uri: String?,
+  ) {
+    calls += "ClearAssetStateStore:${scope(name, uri)}"
+    state.remove(scope(name, uri))
+  }
+
   override fun validateInletsAndOutlets(tiId: UUID): List<AssetProfile> {
     calls += "ValidateInletsAndOutlets"
     failure?.let { throw it }
