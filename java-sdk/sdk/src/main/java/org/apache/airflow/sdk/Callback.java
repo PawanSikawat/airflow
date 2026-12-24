@@ -29,9 +29,13 @@ import java.io.Serializable;
  * and XComs with.
  *
  * <p>A callback is {@link Serializable} so that the SDK can read the method a method reference names. A lambda is
- * fine wherever a Dag or a task takes a callback. {@code DagDef.deadline} refuses a {@link DeadlineAlert} that holds a
- * {@code Callback}, whatever it is: a worker runs it through a coordinator, and that needs a callback queue this SDK
- * does not take. A deadline alert takes a {@link PythonCallback} or a {@link PythonAsyncCallback}.
+ * fine wherever a Dag or a task takes a callback. {@link DagDef#deadline(DeadlineAlert...)} refuses a {@link
+ * DeadlineAlert} that holds a {@code Callback}, whatever it is: a worker runs it through a coordinator, and that needs a
+ * callback queue this SDK does not take. A deadline alert takes a {@link PythonCallback} or a {@link
+ * PythonAsyncCallback}.
+ *
+ * @see DagDef#onFailureCallback(Callback...)
+ * @see TaskRef#onFailureCallback(Callback...)
  */
 @FunctionalInterface
 public interface Callback extends Serializable {

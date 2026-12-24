@@ -215,4 +215,105 @@ class CallbackJavaTest {
         "Python.callbackRef: kwargs has a key of type Integer; keys must be Strings",
         message(() -> Python.callbackRef("a.b", raw)));
   }
+
+  public static class Load implements Task {
+    @Override
+    public void execute(Context context, Client client) {}
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> taskOf(Map<String, Object> dag, String taskId) {
+    for (Map<String, Object> task : (java.util.List<Map<String, Object>>) dag.get("tasks")) {
+      Map<String, Object> variables = (Map<String, Object>) task.get("__var");
+      if (taskId.equals(variables.get("task_id"))) {
+        return variables;
+      }
+    }
+    throw new AssertionError("no task " + taskId);
+  }
+
+  @Test
+  @DisplayName(
+      "the ADR's example Dag, with Python callbacks on its alerts, is declared and written from Java")
+  void declaredFromJava() {
+    DagDef dag =
+        new DagDef("daily_report")
+            .onSuccessCallback(CallbackFixtures::escalate)
+            .onSuccessCallback(
+                Python.callbackRef("my_plugin.alerts.notify", Map.of("channel", "#ops")))
+            .onFailureCallback(CallbackFixtures::escalate)
+            .deadline(
+                new DeadlineAlert(
+                    "sla",
+                    Deadlines.dagRunQueuedAt(),
+                    Duration.ofHours(1),
+                    Python.callbackRef("my_plugin.alerts.page", Map.of(), "CeleryExecutor")),
+                new DeadlineAlert(
+                    Deadlines.fixedDatetime(OffsetDateTime.parse("2026-12-31T00:00:00+01:00")),
+                    Duration.ZERO,
+                    Python.asyncCallbackRef(
+                        "my_plugin.alerts.slack", Map.of("channel", "#ops"), "default")));
+    dag.task("load", Load.class)
+        .onExecuteCallback((context, client) -> System.out.println("starting"))
+        .onFailureCallback(CallbackFixtures::escalate)
+        .onFailureCallback(
+            Python.callbackRef("my_plugin.alerts.mail", Map.of("to", "oncall@example.com")))
+        .onRetryCallback(CallbackFixtures::escalate)
+        .onSkippedCallback((context, client) -> System.out.println("skipped"));
+
+    Map<String, Object> written =
+        org.apache.airflow.sdk.execution.SerdeKt.serializeDag(dag, "", ".");
+    Map<String, Object> load = taskOf(written, "load");
+
+    assertEquals(true, written.get("has_on_success_callback"));
+    assertEquals(true, written.get("has_on_failure_callback"));
+    assertEquals(2, ((java.util.List<?>) written.get("deadline")).size());
+    assertEquals(
+        Map.of(
+            "on_failure_callback",
+            java.util.List.of(
+                Map.of(
+                    "kind",
+                    "python_sync",
+                    "path",
+                    "my_plugin.alerts.mail",
+                    "kwargs",
+                    Map.of("to", "oncall@example.com")))),
+        load.get("callback_defs"));
+    assertEquals(true, load.get("has_on_execute_callback"));
+    assertEquals(true, load.get("has_on_retry_callback"));
+    assertEquals(true, load.get("has_on_skipped_callback"));
+  }
+
+  @Test
+  @DisplayName(
+      "a deadline alert with a static method reference is refused from Java too, with the way out")
+  void functionAlertFromJava() {
+    DagDef dag = new DagDef("d");
+    DeadlineAlert alert =
+        new DeadlineAlert(
+            "sla", Deadlines.dagRunQueuedAt(), Duration.ofHours(1), CallbackFixtures::escalate);
+
+    assertEquals(
+        "The callback of deadline alert 'sla' is a function of this SDK, which a worker runs through a coordinator, and "
+            + "that needs a callback queue this SDK does not take. Pass a Python.callbackRef or a Python.asyncCallbackRef",
+        message(() -> dag.deadline(alert)));
+  }
+
+  @Test
+  @DisplayName("a null element of a callback list is refused from Java with its position")
+  void nullCallbackFromJava() {
+    DagDef dag = new DagDef("d");
+    TaskRef<Object> task = dag.task("load", Load.class);
+
+    assertEquals(
+        "onFailureCallback of Dag 'd': callbacks[1] is null",
+        message(() -> dag.onFailureCallback(CallbackFixtures::escalate, null)));
+    assertEquals(
+        "onRetryCallback of task 'load': callbacks[0] is null",
+        message(() -> task.onRetryCallback((Callback) null)));
+    assertEquals(
+        "deadline of Dag 'd': alerts[0] is null",
+        message(() -> dag.deadline((DeadlineAlert) null)));
+  }
 }

@@ -56,4 +56,64 @@ class MappedTaskRef<E> internal constructor(
     def.addOutlets(assets)
     return this
   }
+
+  /** As [TaskRef.onExecuteCallback], for every instance. */
+  fun onExecuteCallback(vararg callbacks: Callback?): MappedTaskRef<E> {
+    def.onExecuteCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onExecuteCallback], for every instance. */
+  fun onExecuteCallback(vararg callbacks: PythonCallback?): MappedTaskRef<E> {
+    def.onExecuteCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSuccessCallback], for every instance. */
+  fun onSuccessCallback(vararg callbacks: Callback?): MappedTaskRef<E> {
+    def.onSuccessCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSuccessCallback], for every instance. */
+  fun onSuccessCallback(vararg callbacks: PythonCallback?): MappedTaskRef<E> {
+    def.onSuccessCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onFailureCallback], for every instance. */
+  fun onFailureCallback(vararg callbacks: Callback?): MappedTaskRef<E> {
+    def.onFailureCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onFailureCallback], for every instance. */
+  fun onFailureCallback(vararg callbacks: PythonCallback?): MappedTaskRef<E> {
+    def.onFailureCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onRetryCallback], for every instance. */
+  fun onRetryCallback(vararg callbacks: Callback?): MappedTaskRef<E> {
+    def.onRetryCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onRetryCallback], for every instance. */
+  fun onRetryCallback(vararg callbacks: PythonCallback?): MappedTaskRef<E> {
+    def.onRetryCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSkippedCallback], for every instance. */
+  fun onSkippedCallback(vararg callbacks: Callback?): MappedTaskRef<E> {
+    def.onSkippedCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSkippedCallback], for every instance. */
+  fun onSkippedCallback(vararg callbacks: PythonCallback?): MappedTaskRef<E> {
+    def.onSkippedCallback(*callbacks)
+    return this
+  }
 }

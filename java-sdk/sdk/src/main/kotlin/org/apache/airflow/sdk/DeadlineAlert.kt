@@ -129,6 +129,42 @@ class DeadlineAlert private constructor(
    */
   internal fun functionPath(position: Int): String = sdkFunctionPath(callback as Callback, label(position))
 
+  /**
+   * Refuses a callback that this SDK cannot declare: a [Callback], whatever its method, since a worker runs it through
+   * a coordinator and that needs a callback queue this SDK does not take. The refusal is the first and only check of
+   * a [Callback], so the author gets the way out and not a rule about a name that would not help.
+   *
+   * @param position The position of the alert among the Dag's.
+   * @throws IllegalArgumentException if the callback is a [Callback], saying why and what to pass instead.
+   */
+  internal fun checkCallbackDeclared(position: Int) {
+    if (callback !is Callback) return
+    throw IllegalArgumentException(
+      "The callback of ${label(position)} is a function of this SDK, which a worker runs through a coordinator, and " +
+        "that needs a callback queue this SDK does not take. Pass a Python.callbackRef or a Python.asyncCallbackRef",
+    )
+  }
+
+  /** The form of the callback as an alert holds it. */
+  internal fun callbackForm(): Map<String, Any?> =
+    when (callback) {
+      is PythonCallback -> callback.form()
+      is PythonAsyncCallback -> callback.form()
+      else -> error("A deadline alert with a function of this SDK is refused when it is declared")
+    }
+
+  /**
+   * The form of the alert as the Dag holds it: its name when it has one, the reference, the interval and the callback.
+   */
+  internal fun form(): Map<String, Any?> {
+    val form = linkedMapOf<String, Any?>()
+    name?.let { form["name"] = it }
+    form["reference"] = reference.form
+    form["interval"] = intervalSeconds()
+    form["callback"] = callbackForm()
+    return form
+  }
+
   /** How an error names this alert: by its name, or by its position when it has none. */
   internal fun label(position: Int): String = if (name == null) "deadline alert $position" else "deadline alert '$name'"
 }

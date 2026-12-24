@@ -21,6 +21,7 @@ package org.apache.airflow.sdk.execution
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.airflow.sdk.Bundle
+import org.apache.airflow.sdk.CallbackLists
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.EdgeLabel
 import org.apache.airflow.sdk.Endpoint
@@ -153,11 +154,31 @@ internal fun serializeDag(
       "task_group" to serializeTaskGroups(dag, expansion),
       "edge_info" to serializeEdgeInfo(dag, expansion),
       "params" to emptyList<Any?>(),
-      "deadline" to null,
+      "deadline" to dag.deadlines.takeIf { it.isNotEmpty() }?.map { it.form() },
       "allowed_run_types" to null,
     )
   applyDagConfig(result, dag.dagConfig)
+  writeCallbacks(result, dag.callbackLists)
   return result
+}
+
+/**
+ * What a Dag or a task writes for its callbacks: the `has_on_*_callback` flag of each type that has any, which Airflow
+ * checks before it runs a callback, and `callback_defs` with the Python references of each type in the order they were
+ * added. A function of this SDK has no form of its own: its flag is all that is written.
+ */
+private fun writeCallbacks(
+  target: MutableMap<String, Any?>,
+  lists: CallbackLists,
+) {
+  val types = lists.types
+  types.forEach { target["has_${it.key}"] = true }
+  val defs = linkedMapOf<String, Any?>()
+  types.forEach { type ->
+    val references = lists.references(type)
+    if (references.isNotEmpty()) defs[type.key] = references.map { it.form() }
+  }
+  if (defs.isNotEmpty()) target["callback_defs"] = defs
 }
 
 /**
@@ -222,6 +243,8 @@ private fun serializeTask(
   val assetTarget = partialKwargs ?: data
   if (def.inlets.isNotEmpty()) assetTarget["inlets"] = def.inlets.map(::taskAssetForm)
   if (def.outlets.isNotEmpty()) assetTarget["outlets"] = def.outlets.map(::taskAssetForm)
+  // The callback flags and references follow the same rule: Airflow reads a mapped task's from its partial_kwargs.
+  writeCallbacks(assetTarget, def.callbackLists)
   if (mapped != null) writeMapping(data, taskId, def, mapped, partialKwargs!!)
   // The role comes from the verb that declared the task, never from configuration.
   if (def.isSetup) data["is_setup"] = true

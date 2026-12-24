@@ -68,6 +68,12 @@ class DagDef(
   internal val tasks = linkedMapOf<String, TaskDef>()
   internal val dagConfig = linkedMapOf<String, Any>()
 
+  /** The Dag's own callbacks, which `config` does not take: Airflow has no setting for a list of functions. */
+  internal val callbackLists = CallbackLists("Dag '$id'")
+
+  /** The deadline alerts of the Dag, in the order they were declared. */
+  internal val deadlines = mutableListOf<DeadlineAlert>()
+
   /** Task groups keyed by their full ID, parents before the groups nested in them. */
   internal val groups = linkedMapOf<String, TaskGroupRef>()
 
@@ -142,6 +148,69 @@ class DagDef(
    * @throws IllegalArgumentException if [timetable] is not one of those.
    */
   fun schedule(timetable: Timetable): DagDef = config("schedule", timetable)
+
+  /**
+   * Adds [callbacks] for when a Dag run succeeds, as Python's `on_success_callback` does. Each call adds to the
+   * earlier ones, so the callbacks are in the order of the calls.
+   *
+   * A [Callback] is a function of this SDK and a [PythonCallback] a Python function or class that Airflow runs. The
+   * two are listed apart, and each keeps its order. A lambda is fine here.
+   *
+   * @param callbacks The callbacks to add.
+   * @return This Dag, for chaining.
+   * @throws IllegalArgumentException if a callback is `null`, or a [PythonCallback] has an executor, which only the
+   *    callback of a deadline alert takes.
+   */
+  fun onSuccessCallback(vararg callbacks: Callback?): DagDef {
+    callbackLists.add(CallbackType.ON_SUCCESS, "onSuccessCallback", callbacks)
+    return this
+  }
+
+  /**
+   * As [onSuccessCallback] with [Callback]s, for Python callbacks built with
+   * [org.apache.airflow.sdk.python.Python.callbackRef].
+   */
+  fun onSuccessCallback(vararg callbacks: PythonCallback?): DagDef {
+    callbackLists.add(CallbackType.ON_SUCCESS, "onSuccessCallback", callbacks)
+    return this
+  }
+
+  /** As [onSuccessCallback], for when a Dag run fails, as Python's `on_failure_callback` does. */
+  fun onFailureCallback(vararg callbacks: Callback?): DagDef {
+    callbackLists.add(CallbackType.ON_FAILURE, "onFailureCallback", callbacks)
+    return this
+  }
+
+  /**
+   * As [onFailureCallback] with [Callback]s, for Python callbacks built with
+   * [org.apache.airflow.sdk.python.Python.callbackRef].
+   */
+  fun onFailureCallback(vararg callbacks: PythonCallback?): DagDef {
+    callbackLists.add(CallbackType.ON_FAILURE, "onFailureCallback", callbacks)
+    return this
+  }
+
+  /**
+   * Adds deadline alerts, as Python's `deadline` does: a call that adds to the alerts of the earlier ones. Airflow
+   * calls an alert's callback when its reference time plus its interval has passed and the Dag run is still running.
+   *
+   * The callback of an alert is a [PythonCallback] or a [PythonAsyncCallback]. A function of this SDK is refused,
+   * since a worker runs it through a coordinator and that needs a callback queue this SDK does not take.
+   *
+   * @param alerts The alerts to add.
+   * @return This Dag, for chaining.
+   * @throws IllegalArgumentException if an alert is `null` or has a [Callback], with the reason and what to pass.
+   */
+  fun deadline(vararg alerts: DeadlineAlert?): DagDef {
+    val added =
+      alerts.mapIndexed { index, alert ->
+        requireNotNull(alert) { "deadline of Dag '$id': alerts[$index] is null" }
+        alert.checkCallbackDeclared(deadlines.size + index)
+        alert
+      }
+    deadlines += added
+    return this
+  }
 
   private fun checkTimetable(value: Any): Timetable {
     require(value is TimetableImpl) {
@@ -821,6 +890,9 @@ class TaskDef(
   }
 
   internal val configValues = linkedMapOf<String, Any>()
+
+  /** The callbacks of this task, which `config` does not take: Airflow has no setting for a list of functions. */
+  internal val callbackLists = CallbackLists("task '$id'")
   internal val inputs = mutableListOf<Arg<*>>()
 
   /** Name of the task parameter each of [inputs] feeds, in the same order. */
@@ -997,6 +1069,62 @@ class TaskDef(
       }
       else -> configValues[key] = checkConfigValue("task", SchemaFields.TASK, key, value)
     }
+  }
+
+  /**
+   * Adds [callbacks] to the callbacks of each type, as [TaskRef.onExecuteCallback] and its siblings do. A task built
+   * with [DagDef.addTask] is configured here, before the Dag takes it.
+   *
+   * @throws IllegalArgumentException if a callback is `null`, or a [PythonCallback] has an executor.
+   */
+  fun onExecuteCallback(vararg callbacks: Callback?): TaskDef {
+    callbackLists.add(CallbackType.ON_EXECUTE, "onExecuteCallback", callbacks)
+    return this
+  }
+
+  fun onExecuteCallback(vararg callbacks: PythonCallback?): TaskDef {
+    callbackLists.add(CallbackType.ON_EXECUTE, "onExecuteCallback", callbacks)
+    return this
+  }
+
+  fun onSuccessCallback(vararg callbacks: Callback?): TaskDef {
+    callbackLists.add(CallbackType.ON_SUCCESS, "onSuccessCallback", callbacks)
+    return this
+  }
+
+  fun onSuccessCallback(vararg callbacks: PythonCallback?): TaskDef {
+    callbackLists.add(CallbackType.ON_SUCCESS, "onSuccessCallback", callbacks)
+    return this
+  }
+
+  fun onFailureCallback(vararg callbacks: Callback?): TaskDef {
+    callbackLists.add(CallbackType.ON_FAILURE, "onFailureCallback", callbacks)
+    return this
+  }
+
+  fun onFailureCallback(vararg callbacks: PythonCallback?): TaskDef {
+    callbackLists.add(CallbackType.ON_FAILURE, "onFailureCallback", callbacks)
+    return this
+  }
+
+  fun onRetryCallback(vararg callbacks: Callback?): TaskDef {
+    callbackLists.add(CallbackType.ON_RETRY, "onRetryCallback", callbacks)
+    return this
+  }
+
+  fun onRetryCallback(vararg callbacks: PythonCallback?): TaskDef {
+    callbackLists.add(CallbackType.ON_RETRY, "onRetryCallback", callbacks)
+    return this
+  }
+
+  fun onSkippedCallback(vararg callbacks: Callback?): TaskDef {
+    callbackLists.add(CallbackType.ON_SKIPPED, "onSkippedCallback", callbacks)
+    return this
+  }
+
+  fun onSkippedCallback(vararg callbacks: PythonCallback?): TaskDef {
+    callbackLists.add(CallbackType.ON_SKIPPED, "onSkippedCallback", callbacks)
+    return this
   }
 
   companion object {

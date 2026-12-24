@@ -185,6 +185,66 @@ class SwitchRef private constructor(
     return this
   }
 
+  /** As [TaskRef.onExecuteCallback], on the deciding task. */
+  fun onExecuteCallback(vararg callbacks: Callback?): SwitchRef {
+    ref.onExecuteCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onExecuteCallback], on the deciding task. */
+  fun onExecuteCallback(vararg callbacks: PythonCallback?): SwitchRef {
+    ref.onExecuteCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSuccessCallback], on the deciding task. */
+  fun onSuccessCallback(vararg callbacks: Callback?): SwitchRef {
+    ref.onSuccessCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSuccessCallback], on the deciding task. */
+  fun onSuccessCallback(vararg callbacks: PythonCallback?): SwitchRef {
+    ref.onSuccessCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onFailureCallback], on the deciding task. */
+  fun onFailureCallback(vararg callbacks: Callback?): SwitchRef {
+    ref.onFailureCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onFailureCallback], on the deciding task. */
+  fun onFailureCallback(vararg callbacks: PythonCallback?): SwitchRef {
+    ref.onFailureCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onRetryCallback], on the deciding task. */
+  fun onRetryCallback(vararg callbacks: Callback?): SwitchRef {
+    ref.onRetryCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onRetryCallback], on the deciding task. */
+  fun onRetryCallback(vararg callbacks: PythonCallback?): SwitchRef {
+    ref.onRetryCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSkippedCallback], on the deciding task. */
+  fun onSkippedCallback(vararg callbacks: Callback?): SwitchRef {
+    ref.onSkippedCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSkippedCallback], on the deciding task. */
+  fun onSkippedCallback(vararg callbacks: PythonCallback?): SwitchRef {
+    ref.onSkippedCallback(*callbacks)
+    return this
+  }
+
   override fun nodes(): List<TaskDef> = ref.nodes()
 
   override fun before(vararg next: Deps.Flow): SwitchRef {

@@ -174,6 +174,66 @@ class ConditionRef private constructor(
     return this
   }
 
+  /** As [TaskRef.onExecuteCallback], on the deciding task. */
+  fun onExecuteCallback(vararg callbacks: Callback?): ConditionRef {
+    ref.onExecuteCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onExecuteCallback], on the deciding task. */
+  fun onExecuteCallback(vararg callbacks: PythonCallback?): ConditionRef {
+    ref.onExecuteCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSuccessCallback], on the deciding task. */
+  fun onSuccessCallback(vararg callbacks: Callback?): ConditionRef {
+    ref.onSuccessCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSuccessCallback], on the deciding task. */
+  fun onSuccessCallback(vararg callbacks: PythonCallback?): ConditionRef {
+    ref.onSuccessCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onFailureCallback], on the deciding task. */
+  fun onFailureCallback(vararg callbacks: Callback?): ConditionRef {
+    ref.onFailureCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onFailureCallback], on the deciding task. */
+  fun onFailureCallback(vararg callbacks: PythonCallback?): ConditionRef {
+    ref.onFailureCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onRetryCallback], on the deciding task. */
+  fun onRetryCallback(vararg callbacks: Callback?): ConditionRef {
+    ref.onRetryCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onRetryCallback], on the deciding task. */
+  fun onRetryCallback(vararg callbacks: PythonCallback?): ConditionRef {
+    ref.onRetryCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSkippedCallback], on the deciding task. */
+  fun onSkippedCallback(vararg callbacks: Callback?): ConditionRef {
+    ref.onSkippedCallback(*callbacks)
+    return this
+  }
+
+  /** As [TaskRef.onSkippedCallback], on the deciding task. */
+  fun onSkippedCallback(vararg callbacks: PythonCallback?): ConditionRef {
+    ref.onSkippedCallback(*callbacks)
+    return this
+  }
+
   override fun nodes(): List<TaskDef> = ref.nodes()
 
   override fun before(vararg next: Deps.Flow): ConditionRef {

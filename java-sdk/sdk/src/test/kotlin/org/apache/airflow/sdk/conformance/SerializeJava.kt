@@ -38,11 +38,14 @@ import org.apache.airflow.sdk.AssetExpression
 import org.apache.airflow.sdk.AssetLike
 import org.apache.airflow.sdk.AssetWatcher
 import org.apache.airflow.sdk.Bundle
+import org.apache.airflow.sdk.Callback
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.ConditionRef
 import org.apache.airflow.sdk.ConditionTask
 import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.DagDef
+import org.apache.airflow.sdk.DeadlineAlert
+import org.apache.airflow.sdk.DeadlineReference
 import org.apache.airflow.sdk.Deps
 import org.apache.airflow.sdk.Label
 import org.apache.airflow.sdk.LoopDecision
@@ -58,6 +61,7 @@ import org.apache.airflow.sdk.TaskRef
 import org.apache.airflow.sdk.Timetable
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.UntilTask
+import org.apache.airflow.sdk.deadline.Deadlines
 import org.apache.airflow.sdk.execution.serializeDag
 import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
@@ -219,6 +223,39 @@ fun main(args: Array<String>) {
   ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(File(args[1]), serialized)
 }
 
+// A case sets a callback key to true; each SDK builds a function of its own, and only the flag is compared.
+private val NOOP_CALLBACK = Callback { _, _ -> }
+
+private fun buildReference(reference: JsonNode): DeadlineReference =
+  when (val kind = reference.path("kind").asText()) {
+    "dag_run_logical_date" -> Deadlines.dagRunLogicalDate()
+    "dag_run_queued_at" -> Deadlines.dagRunQueuedAt()
+    "fixed_datetime" -> Deadlines.fixedDatetime(triggerDateTime(reference.path("at").asText()))
+    "average_runtime" ->
+      when {
+        reference.has("min_runs") -> Deadlines.averageRuntime(reference.path("max_runs").asInt(), reference.path("min_runs").asInt())
+        reference.has("max_runs") -> Deadlines.averageRuntime(reference.path("max_runs").asInt())
+        else -> Deadlines.averageRuntime()
+      }
+    else -> throw IllegalArgumentException("unknown deadline reference kind '$kind'")
+  }
+
+// An alert's callback runs a Python path, as a Python Dag's alert does, so its form is the same on both sides.
+private fun buildAlert(alert: JsonNode): DeadlineAlert {
+  val callback = alert.path("callback")
+
+  @Suppress("UNCHECKED_CAST")
+  val kwargs = toJsonValue(callback.path("kwargs")) as Map<String, *>? ?: emptyMap<String, Any?>()
+  val python = Python.callbackRef(callback.path("path").asText(), kwargs)
+  val interval = Duration.ofNanos(Math.round(alert.path("interval").asDouble() * 1e9))
+  val reference = buildReference(alert.path("reference"))
+  return if (alert.has("name")) {
+    DeadlineAlert(alert.path("name").asText(), reference, interval, python)
+  } else {
+    DeadlineAlert(reference, interval, python)
+  }
+}
+
 private fun buildDag(case: JsonNode): DagDef {
   val dag = DagDef(case.path("dag_id").asText())
   val assets =
@@ -232,6 +269,12 @@ private fun buildDag(case: JsonNode): DagDef {
       dag.schedule(buildSchedule(value, assets))
     } else if (key == "schedule" && value.isNull) {
       dag.schedule(Schedules.none())
+    } else if (key == "on_success_callback" && value.asBoolean()) {
+      dag.onSuccessCallback(NOOP_CALLBACK)
+    } else if (key == "on_failure_callback" && value.asBoolean()) {
+      dag.onFailureCallback(NOOP_CALLBACK)
+    } else if (key == "deadline") {
+      dag.deadline(*value.map { buildAlert(it) }.toTypedArray())
     } else {
       dag.config(key, toValue(SchemaFields.DAG, key, value))
     }
@@ -323,6 +366,11 @@ private fun buildDag(case: JsonNode): DagDef {
         "inlets" -> ref.inlets(*value.map { assets.getValue(it.asText()) }.toTypedArray())
         "outlets" -> ref.outlets(*value.map { assets.getValue(it.asText()) }.toTypedArray())
         "on_failure_fail_dagrun" -> ref.config(key, strictBoolean(key, value))
+        "on_execute_callback" -> if (value.asBoolean()) ref.onExecuteCallback(NOOP_CALLBACK)
+        "on_success_callback" -> if (value.asBoolean()) ref.onSuccessCallback(NOOP_CALLBACK)
+        "on_failure_callback" -> if (value.asBoolean()) ref.onFailureCallback(NOOP_CALLBACK)
+        "on_retry_callback" -> if (value.asBoolean()) ref.onRetryCallback(NOOP_CALLBACK)
+        "on_skipped_callback" -> if (value.asBoolean()) ref.onSkippedCallback(NOOP_CALLBACK)
         else -> ref.config(key, toValue(SchemaFields.TASK, key, value))
       }
     }

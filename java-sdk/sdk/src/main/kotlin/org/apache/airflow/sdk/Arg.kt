@@ -127,6 +127,136 @@ open class TaskRef<T> internal constructor(
     def.addOutlets(assets)
     return this
   }
+
+  /**
+   * Adds [callbacks] for when the task starts, as Python's `on_execute_callback` does. Each call adds to the earlier
+   * ones, so the callbacks are in the order of the calls.
+   *
+   * A [Callback] is a function of this SDK and a [PythonCallback] a Python function or class that Airflow runs. The
+   * two are listed apart, and each keeps its order. A lambda is fine here.
+   *
+   * @param callbacks The callbacks to add.
+   * @return This handle, for chaining.
+   * @throws IllegalArgumentException if a callback is `null`, or a [PythonCallback] has an executor, which only the
+   *    callback of a deadline alert takes.
+   */
+  fun onExecuteCallback(vararg callbacks: Callback?): TaskRef<T> {
+    def.onExecuteCallback(*callbacks)
+    return this
+  }
+
+  /**
+   * As [onExecuteCallback] with [Callback]s, for Python callbacks built with
+   * [org.apache.airflow.sdk.python.Python.callbackRef].
+   */
+  fun onExecuteCallback(vararg callbacks: PythonCallback?): TaskRef<T> {
+    def.onExecuteCallback(*callbacks)
+    return this
+  }
+
+  /**
+   * Adds [callbacks] for when the task succeeds, as Python's `on_success_callback` does. Each call adds to the earlier
+   * ones, so the callbacks are in the order of the calls.
+   *
+   * A [Callback] is a function of this SDK and a [PythonCallback] a Python function or class that Airflow runs. The
+   * two are listed apart, and each keeps its order. A lambda is fine here.
+   *
+   * @param callbacks The callbacks to add.
+   * @return This handle, for chaining.
+   * @throws IllegalArgumentException if a callback is `null`, or a [PythonCallback] has an executor, which only the
+   *    callback of a deadline alert takes.
+   */
+  fun onSuccessCallback(vararg callbacks: Callback?): TaskRef<T> {
+    def.onSuccessCallback(*callbacks)
+    return this
+  }
+
+  /**
+   * As [onSuccessCallback] with [Callback]s, for Python callbacks built with
+   * [org.apache.airflow.sdk.python.Python.callbackRef].
+   */
+  fun onSuccessCallback(vararg callbacks: PythonCallback?): TaskRef<T> {
+    def.onSuccessCallback(*callbacks)
+    return this
+  }
+
+  /**
+   * Adds [callbacks] for when the task fails, as Python's `on_failure_callback` does. Each call adds to the earlier
+   * ones, so the callbacks are in the order of the calls.
+   *
+   * A [Callback] is a function of this SDK and a [PythonCallback] a Python function or class that Airflow runs. The
+   * two are listed apart, and each keeps its order. A lambda is fine here.
+   *
+   * @param callbacks The callbacks to add.
+   * @return This handle, for chaining.
+   * @throws IllegalArgumentException if a callback is `null`, or a [PythonCallback] has an executor, which only the
+   *    callback of a deadline alert takes.
+   */
+  fun onFailureCallback(vararg callbacks: Callback?): TaskRef<T> {
+    def.onFailureCallback(*callbacks)
+    return this
+  }
+
+  /**
+   * As [onFailureCallback] with [Callback]s, for Python callbacks built with
+   * [org.apache.airflow.sdk.python.Python.callbackRef].
+   */
+  fun onFailureCallback(vararg callbacks: PythonCallback?): TaskRef<T> {
+    def.onFailureCallback(*callbacks)
+    return this
+  }
+
+  /**
+   * Adds [callbacks] for when the task is retried, as Python's `on_retry_callback` does. Each call adds to the earlier
+   * ones, so the callbacks are in the order of the calls.
+   *
+   * A [Callback] is a function of this SDK and a [PythonCallback] a Python function or class that Airflow runs. The
+   * two are listed apart, and each keeps its order. A lambda is fine here.
+   *
+   * @param callbacks The callbacks to add.
+   * @return This handle, for chaining.
+   * @throws IllegalArgumentException if a callback is `null`, or a [PythonCallback] has an executor, which only the
+   *    callback of a deadline alert takes.
+   */
+  fun onRetryCallback(vararg callbacks: Callback?): TaskRef<T> {
+    def.onRetryCallback(*callbacks)
+    return this
+  }
+
+  /**
+   * As [onRetryCallback] with [Callback]s, for Python callbacks built with
+   * [org.apache.airflow.sdk.python.Python.callbackRef].
+   */
+  fun onRetryCallback(vararg callbacks: PythonCallback?): TaskRef<T> {
+    def.onRetryCallback(*callbacks)
+    return this
+  }
+
+  /**
+   * Adds [callbacks] for when the task is skipped, as Python's `on_skipped_callback` does. Each call adds to the
+   * earlier ones, so the callbacks are in the order of the calls.
+   *
+   * A [Callback] is a function of this SDK and a [PythonCallback] a Python function or class that Airflow runs. The
+   * two are listed apart, and each keeps its order. A lambda is fine here.
+   *
+   * @param callbacks The callbacks to add.
+   * @return This handle, for chaining.
+   * @throws IllegalArgumentException if a callback is `null`, or a [PythonCallback] has an executor, which only the
+   *    callback of a deadline alert takes.
+   */
+  fun onSkippedCallback(vararg callbacks: Callback?): TaskRef<T> {
+    def.onSkippedCallback(*callbacks)
+    return this
+  }
+
+  /**
+   * As [onSkippedCallback] with [Callback]s, for Python callbacks built with
+   * [org.apache.airflow.sdk.python.Python.callbackRef].
+   */
+  fun onSkippedCallback(vararg callbacks: PythonCallback?): TaskRef<T> {
+    def.onSkippedCallback(*callbacks)
+    return this
+  }
 }
 
 /**

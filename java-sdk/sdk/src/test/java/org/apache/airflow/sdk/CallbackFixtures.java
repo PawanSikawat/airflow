@@ -32,6 +32,11 @@ public final class CallbackFixtures {
 
   public void instance(CallbackContext context, Client client) {}
 
+  /** A reference to {@link #escalate}, made in Java, as an author declares an alert's callback. */
+  public static Callback staticReference() {
+    return CallbackFixtures::escalate;
+  }
+
   public static Callback lambda() {
     return (context, client) -> {};
   }
