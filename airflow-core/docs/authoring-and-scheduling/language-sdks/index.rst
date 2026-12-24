@@ -414,6 +414,22 @@ mode, or split the work into several tasks. Operators the SDK provides, such as 
 and so do the Python operators of a Python Dag with stub TaskHandlers. The compatibility matrix below shows which
 SDKs support sensors.
 
+.. _language-sdks/assets:
+
+Assets
+------
+
+A task can list assets, asset aliases and asset references as ``inlets`` and ``outlets``, as a Python task does. In a
+Python Dag with stub TaskHandlers they are those of the ``@task.stub``, and the handler names them by name or by URI.
+A Dag definition declares assets in the SDK's language, and can schedule on them, with a timetable or a partition
+mapper that Airflow or a plugin provides.
+
+An SDK sends each asset URI as written. Airflow normalizes it when it parses the Dag, with the handler of the URI
+scheme, so an asset has the same name and URI whichever language declares it. A task that succeeds emits an event for
+each outlet. An SDK can also let the task set the extra of an event, add partition keys or alias events, read the
+events of an inlet or the events that caused the run, and use the asset state store. The compatibility matrix below
+shows which SDKs support each.
+
 .. _language-sdks/retry-policies:
 
 Retry policies

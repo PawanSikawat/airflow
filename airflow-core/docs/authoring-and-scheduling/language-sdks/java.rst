@@ -1462,8 +1462,9 @@ checkpoint. See :doc:`/core-concepts/task-state-store` for the full concept.
   one, ``[state_store] default_retention_days`` applies, where ``0`` means never expire.
 * ``delete`` removes one key, and ``clear`` removes every key of the task instance.
 * ``[workers] state_store_backend`` is not used from Java tasks, so values are always stored in the metadata
-  database. A key a Python task's custom backend offloaded reads back as that backend's reference marker. A
-  value the backend kept in the database reads back as-is.
+  database (the asset state store does use it, see :ref:`java-sdk/asset-events`). A key a Python task's custom
+  backend offloaded reads back as that backend's reference marker. A value the backend kept in the database reads
+  back as-is.
 
 .. _java-sdk/resumable-jobs:
 
@@ -2014,3 +2015,5 @@ Limitations
 * **Resumable jobs have no metrics or traces, and a task written in Java cannot defer.** ``ResumableJobs.execute``
   does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for a job inside the task,
   never by deferring.
+* **Some asset features have no Java form.** A Dag has no Java form of Python's ``@asset`` decorator, which defines an
+  asset together with the task that produces it.
