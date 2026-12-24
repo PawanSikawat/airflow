@@ -282,3 +282,72 @@ func (e inletEventsError) First(
 func (e inletEventsError) Last(context.Context, ...InletEventQueryParams) (*sdk.AssetEvent, error) {
 	return nil, e.err
 }
+
+// AssetStateStore returns the state store of asset, an inlet or an outlet of the task, as Python's
+// asset_state_store does:
+//
+//	store := airflow.AssetStateStore(actx, orders)
+//	err := store.Set(actx, "watermark", "2026-12-24")
+//
+// The state belongs to the asset, not to the task, so every task that reads or writes the asset shares
+// it, and Airflow keeps it across Dag runs. An [Asset] and an [AssetRef] by name address it by name,
+// whatever the URI of the asset, since Python's accessor does not key on the URI, and an [AssetRef] by
+// URI addresses it by the URI it was declared with. An alias is not expanded: the store takes an asset
+// or a reference. Every method of the store returns an error when the asset is not an inlet or an outlet
+// of the task, for an alias, and for a nil or invalid asset.
+//
+// A client that cannot reach the store, such as a test double, gets a store whose methods return an
+// error.
+func AssetStateStore(actx Context, asset AssetLike) sdk.AssetStateStore {
+	ref, err := assetRefOf("airflow.AssetStateStore", asset)
+	if err != nil {
+		return assetStateStoreError{err}
+	}
+	reader, ok := actx.Client().(sdk.AssetClient)
+	if !ok {
+		return assetStateStoreError{
+			errors.New("airflow.AssetStateStore: this client cannot reach " +
+				"the asset state store, such as a test double"),
+		}
+	}
+	return reader.AssetStateStore(ref.Key)
+}
+
+// assetStateStoreError is the store that returns the error from every method.
+type assetStateStoreError struct{ err error }
+
+func (e assetStateStoreError) Get(
+	context.Context,
+	string,
+) (any, error) {
+	return nil, e.err
+}
+
+func (e assetStateStoreError) UnmarshalJSONValue(
+	context.Context,
+	string,
+	any,
+) error {
+	return e.err
+}
+
+func (e assetStateStoreError) Set(
+	context.Context,
+	string,
+	any,
+) error {
+	return e.err
+}
+
+func (e assetStateStoreError) Delete(
+	context.Context,
+	string,
+) error {
+	return e.err
+}
+
+func (e assetStateStoreError) Clear(
+	context.Context,
+) error {
+	return e.err
+}

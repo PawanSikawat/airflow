@@ -62,10 +62,12 @@ func TestTheCapabilitiesThatTheRuntimeMakesTrueAreDeclared(t *testing.T) {
 	m := readManifest(t)
 	emit := m.Capabilities["asset-event-emit"]
 	read := m.Capabilities["asset-event-read"]
+	state := m.Capabilities["asset-state-store"]
 	dagDefinition := m.Capabilities["asset-inlets-outlets"]["dag-definition"].(map[string]any)
 	for name, capability := range map[string]map[string]any{
 		"asset-event-emit":                         emit,
 		"asset-event-read":                         read,
+		"asset-state-store":                        state,
 		"asset-inlets-outlets in a Dag definition": dagDefinition,
 	} {
 		assert.Equal(t, true, capability["supported"], name)
@@ -76,9 +78,6 @@ func TestTheCapabilitiesThatTheRuntimeMakesTrueAreDeclared(t *testing.T) {
 
 func TestTheCapabilitiesThatNeedMoreThanThatAreNotDeclared(t *testing.T) {
 	m := readManifest(t)
-	for _, key := range []string{"asset-state-store"} {
-		assert.Equal(t, false, m.Capabilities[key]["supported"], key)
-	}
 	stub := m.Capabilities["asset-inlets-outlets"]["stub-task-handler"].(map[string]any)
 	assert.Equal(t, false, stub["supported"])
 }

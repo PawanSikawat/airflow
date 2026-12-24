@@ -672,20 +672,26 @@ func resolveExpiry(retention *time.Duration, now time.Time) (*genmodels.Time, er
 // value that was written any other way. Only a Go float differs: it stays a
 // float, although encoding/json writes 5.0 as 5.
 func encodeJSONValue(value any) (encoded msgpack.RawMessage, isNull bool, err error) {
+	encoded, decoded, err := encodeJSONForm(value)
+	return encoded, decoded == nil, err
+}
+
+// encodeJSONForm is encodeJSONValue that also returns the decoded value that it encodes, so that a
+// caller can look into it without writing the value twice.
+func encodeJSONForm(value any) (encoded msgpack.RawMessage, decoded any, err error) {
 	blob, err := json.Marshal(value)
 	if err != nil {
-		return nil, false, fmt.Errorf("%T is not JSON representable: %w", value, err)
+		return nil, nil, fmt.Errorf("%T is not JSON representable: %w", value, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(blob))
 	dec.UseNumber()
-	var decoded any
 	if err := dec.Decode(&decoded); err != nil {
 		// The v1 encoding/json writes a value of any depth but reads back at most 10000
 		// levels, so a value nested deeper fails here instead of in json.Marshal.
-		return nil, false, fmt.Errorf("%T is not JSON representable: %w", value, err)
+		return nil, nil, fmt.Errorf("%T is not JSON representable: %w", value, err)
 	}
 	if decoded, err = jsonvalue.ResolveNumbersOf(decoded, value, "value"); err != nil {
-		return nil, false, fmt.Errorf("%T is not JSON representable: %w", value, err)
+		return nil, nil, fmt.Errorf("%T is not JSON representable: %w", value, err)
 	}
 	var buf bytes.Buffer
 	enc := newFrameEncoder(&buf)
@@ -694,11 +700,11 @@ func encodeJSONValue(value any) (encoded msgpack.RawMessage, isNull bool, err er
 	// same way on each write.
 	enc.SetSortMapKeys(true)
 	if err := enc.Encode(decoded); err != nil {
-		return nil, false, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"internal error: packing the decoded JSON of %T as msgpack: %w",
 			value,
 			err,
 		)
 	}
-	return buf.Bytes(), decoded == nil, nil
+	return buf.Bytes(), decoded, nil
 }

@@ -18,7 +18,9 @@
 package execution
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -58,5 +60,69 @@ func TestTheClientRefusesAnInletThatCannotBeRead(t *testing.T) {
 	_, err := NewCoordinatorClient(supervisor.comm(t), "ti").InletEvents(sdk.AssetKey{Name: "n"}).
 		First(t.Context())
 	assert.EqualError(t, err, "airflow.InletEvents: this client has no task assets")
+	err = NewCoordinatorClient(supervisor.comm(t), "ti").AssetStateStore(sdk.AssetKey{Name: "n"}).
+		Clear(t.Context())
+	assert.EqualError(t, err, "airflow.AssetStateStore: this client has no task assets")
 	assert.Empty(t, supervisor.types())
+}
+
+func TestOnlyARequestToTheStateStoreGivesUpAfterTheTimeout(t *testing.T) {
+	saved := stateStoreTimeout
+	stateStoreTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { stateStoreTimeout = saved })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	key := sdk.AssetKey{Name: "orders", URI: "s3://orders"}
+	clientOf := func(supervisor *lifecycleSupervisor) *CoordinatorClient {
+		client := NewCoordinatorClient(supervisor.comm(t), "ti")
+		client.assets = &runAssets{
+			client: client, inlets: []profile{{Name: "orders", URI: "s3://orders"}}, normalized: true,
+			lookups: map[string]*foundAsset{}, normalizedURIs: map[string]string{},
+		}
+		return client
+	}
+
+	// The state store never answers.
+	stuck := clientOf(&lifecycleSupervisor{
+		reply: func(map[string]any) (map[string]any, map[string]any) {
+			<-release
+			return nil, nil
+		},
+	})
+	start := time.Now()
+	_, stateErr := stuck.AssetStateStore(key).Get(t.Context(), "k")
+	assert.ErrorIs(t, stateErr, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 5*time.Second)
+
+	// Every other request takes longer than the timeout and then is answered, since the supervisor
+	// bounds those itself.
+	const slow = 150 * time.Millisecond
+	slowClient := clientOf(&lifecycleSupervisor{
+		reply: func(request map[string]any) (map[string]any, map[string]any) {
+			time.Sleep(slow)
+			switch request["type"] {
+			case "GetAssetByName":
+				return map[string]any{
+					"type": "AssetResult", "name": "orders", "uri": "s3://orders", "group": "asset",
+				}, nil
+			case "GetAssetEventByAsset":
+				return map[string]any{"type": "AssetEventsResult", "asset_events": []any{}}, nil
+			case "ValidateInletsAndOutlets":
+				return map[string]any{
+					"type":            "InactiveAssetsResult",
+					"inactive_assets": []any{},
+				}, nil
+			}
+			return map[string]any{"type": "NormalizedAssetUris", "uris": map[string]any{}}, nil
+		},
+	})
+	found, lookupErr := slowClient.getAssetByName(t.Context(), "orders")
+	assert.NoError(t, lookupErr)
+	assert.NotNil(t, found)
+	_, queryErr := slowClient.InletEvents(key).Query(t.Context())
+	assert.NoError(t, queryErr)
+	_, validateErr := slowClient.validateInletsAndOutlets(t.Context())
+	assert.NoError(t, validateErr)
+	_, normalizeErr := slowClient.normalizeAssetURIs(t.Context(), []string{"s3://orders"})
+	assert.NoError(t, normalizeErr)
 }

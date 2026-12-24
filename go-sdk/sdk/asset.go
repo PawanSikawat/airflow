@@ -134,4 +134,35 @@ type AssetClient interface {
 	// InletEvents returns the accessor of the events of an inlet. Its methods return an error when
 	// asset is not an inlet of the task.
 	InletEvents(asset AssetKeyer) InletEventAccessor
+	// AssetStateStore returns the state store of an asset that is an inlet or an outlet of the task.
+	// Its methods return an error otherwise, and for an alias.
+	AssetStateStore(asset AssetKeyer) AssetStateStore
+}
+
+// AssetStateStore reads and writes the key/value state of one asset, shared by every task that reads
+// or writes it and kept by Airflow across Dag runs, as Python's asset_state_store. It goes through the
+// [workers] state_store_backend that Airflow is configured with. Unlike [TaskStateStore] it has no
+// retention: the asset messages carry none. A key has to be valid UTF-8. A request waits at most 150
+// seconds for Airflow.
+type AssetStateStore interface {
+	// Get returns the value stored under key. If the key is not found, the error wraps
+	// [AssetStateNotFound].
+	Get(ctx context.Context, key string) (any, error)
+
+	// UnmarshalJSONValue fetches a value and unmarshals it into pointer via json.Unmarshal.
+	UnmarshalJSONValue(ctx context.Context, key string, pointer any) error
+
+	// Set stores value under key, creating or replacing the entry. value must be non-nil, which
+	// Airflow reads as no value, and holds only what JSON holds, as the Extra of an asset does: a
+	// string, a number, a bool, nil, a slice and a map with string keys, each of those under any type
+	// name. A struct, a byte slice and a json.RawMessage are refused, and so are a value that refers
+	// back to itself, NaN, infinity and a string that is not valid UTF-8, with an error that names the
+	// element. A map with the key "__airflow_state_ref__", which Airflow reserves, is refused.
+	Set(ctx context.Context, key string, value any) error
+
+	// Delete removes the value stored under key. Deleting a key that does not exist is not an error.
+	Delete(ctx context.Context, key string) error
+
+	// Clear removes every key stored for the asset.
+	Clear(ctx context.Context) error
 }

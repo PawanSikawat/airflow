@@ -178,7 +178,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `self-contained-bundle` | MUST | ✓ | 3.4.0 | 1.0.0 | AFBNDL01 native binary via airflow-go-pack |
 | capability: `retry-policy` | MAY | ✗ | – | – | no task-facing retry-policy API yet |
 | capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
-| capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
+| capability: `asset-state-store` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.AssetStateStore; an alias inlet is not expanded |
 | capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Context.OutletEvents: extra, partition keys and alias events |
 | capability: `asset-event-read` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.InletEvents and airflow.Context.TriggeringAssetEvents |
 | capability: `object-store` | MAY | ✗ | – | – | ObjectStoragePath serves the file and local schemes only; no other storage backend |

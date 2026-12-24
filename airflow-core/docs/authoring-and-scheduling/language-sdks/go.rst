@@ -274,6 +274,20 @@ an asset, an alias or a reference, as Python's ``triggering_asset_events`` does:
     })
     oldest, err := airflow.InletEvents(actx, orders).First(actx)
 
+``airflow.AssetStateStore`` keeps state for an asset, shared by every task that uses the asset and kept across Dag
+runs, as Python's ``asset_state_store`` does:
+
+.. code-block:: go
+
+    store := airflow.AssetStateStore(actx, orders)
+    if err := store.Set(actx, "watermark", "2026-12-24"); err != nil {
+        return err
+    }
+    var watermark string
+    if err := store.UnmarshalJSONValue(actx, "watermark", &watermark); errors.Is(err, sdk.AssetStateNotFound) {
+        watermark = "" // first run
+    }
+
 .. note::
 
    * The SDK sends asset names and URIs as typed. Airflow normalizes a URI with the handler of its scheme when it
@@ -336,6 +350,20 @@ an asset, an alias or a reference, as Python's ``triggering_asset_events`` does:
      filter is ``PartitionKeyRegexpPattern``. A string of a filter has to be valid UTF-8.
    * An inlet event has ``SourceMapIndex`` -1 when a task that is not mapped made it, and nil when no task did. A
      client that cannot read inlet events, such as a test double, gets an accessor whose methods return an error.
+   * ``airflow.AssetStateStore`` takes an asset that is an inlet or an outlet of the task, or a reference to one. An
+     ``Asset`` and an ``AssetRef`` by name address the state by name, whatever the URI of the asset, as Python's
+     accessor does, and an ``AssetRef`` by URI addresses it by the URI it was declared with, so it has to be declared
+     as a reference by URI. Any other asset, and an alias, make every method of the store return an error. Python
+     expands an alias inlet to its assets, which Go does not. ``Get`` returns an error that wraps
+     ``sdk.AssetStateNotFound`` for a key that is not there. ``Set`` takes the values that an asset's ``Extra``
+     takes, which are what JSON holds: a string, a number, a bool, nil, a slice, and a map with string keys. It
+     refuses a struct, a byte slice and a ``json.RawMessage``, where ``TaskStateStore.Set`` takes them, and a value
+     that refers back to itself, NaN, infinity and a string that is not valid UTF-8, and the error names the
+     element. It also refuses ``nil``, which Airflow reads as no value, and a map with the key
+     ``__airflow_state_ref__`` at its top level, which Airflow reserves, and has no retention. A key has to be valid
+     UTF-8. Airflow applies ``[workers] state_store_backend`` to the calls of this store. A request to the state
+     store waits at most 150 seconds for Airflow and fails with an error then, and a request for an asset or its
+     events waits as long as Airflow takes.
    * A task that fails, retries or is skipped reports no event. A loop gate and a task from ``airflow.TriggerDagRun``
      report their outlets when they succeed. A reference that points at no asset makes the accessor return an error
      from every method, and ``actx.OutletEvents`` returns one from a context that no runtime made, such as the one
@@ -1279,9 +1307,9 @@ and ``Clear``.
   non-finite float is refused before it is sent.
 * ``Set`` without options keeps the key for ``[state_store] default_retention_days``.
   ``sdk.WithRetention(d)`` keeps it for a positive ``time.Duration``, and ``sdk.NeverExpire`` keeps it forever.
-* ``[workers] state_store_backend`` is not used from Go tasks, so values are always stored in the database. A
-  key a Python task's backend offloaded reads back as the backend's reference marker; a value the backend
-  kept in the database reads back as-is.
+* ``[workers] state_store_backend`` is not used by the task state store of a Go task, so values are always stored in
+  the database; the asset state store does use it. A key a Python task's backend offloaded reads back as the
+  backend's reference marker; a value the backend kept in the database reads back as-is.
 
 .. _go-sdk/resumable-jobs:
 
@@ -1843,9 +1871,8 @@ Limitations
 
 * **A Dag declared in Go does not cover everything.** Dag params and human-in-the-loop tasks have no Go form.
   Declare such a Dag in Python, and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
-* **A task cannot use all of its assets at run time.** It cannot use the asset state store. A Dag has no Go form of
-  Python's ``@asset`` decorator, which defines an asset together with the task that produces it, and a trigger
-  cannot be written in Go.
+* **Some asset features have no Go form.** A Dag has no Go form of Python's ``@asset`` decorator, which defines an
+  asset together with the task that produces it, and a trigger cannot be written in Go.
 * **Template fields differ from Python's.** An operator's template fields are rendered with the built-in macros
   only: no ``user_defined_macros``, no ``template_ext`` files and no Dag ``params`` defaults, and the result is a
   string.
