@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.Map;
+import org.apache.airflow.sdk.python.Python;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -97,6 +98,16 @@ class AssetJavaTest {
     assertEquals("or: " + refused, message(() -> new Asset("a").or(new OwnAsset())));
     assertEquals(refused, message(() -> AssetKt.formOf(new OwnAsset())));
     assertEquals(refused, message(() -> AssetKt.labelOf(new OwnAsset())));
+  }
+
+  @Test
+  @DisplayName(
+      "a class that implements AssetLike itself is refused as an argument of a Python reference")
+  void foreignAssetLikeInKwargs() {
+    assertEquals(
+        "org.apache.airflow.sdk.AssetJavaTest$OwnAsset is not an asset expression this SDK can send;"
+            + " use Asset, AssetRef, AssetAlias, Asset.all, Asset.any, and, or",
+        message(() -> Python.timetableRef("a.b", Map.of("x", new OwnAsset()))));
   }
 
   @Test

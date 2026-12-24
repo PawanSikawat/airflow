@@ -20,6 +20,7 @@
 package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.internal.MAX_IDENTIFIER_LENGTH
+import org.apache.airflow.sdk.internal.TriggerImpl
 import org.apache.airflow.sdk.internal.copyJson
 import org.apache.airflow.sdk.internal.isPythonSpace
 import org.apache.airflow.sdk.internal.pythonComparable
@@ -57,9 +58,10 @@ sealed interface AssetLike : AssetExpression
  * Airflow, which takes the name, and [fromUri] leaves the name, which Airflow takes from the URI.
  *
  * An `Asset` is immutable: [withAccessControl] and [withWatchers] return a new one. Two assets are equal as Python's
- * `==` says: when their name, URI, group and extra are, whatever the order of the keys of the extra. An asset that
- * leaves out its URI has the name as its URI, and one that leaves out its name has the URI as its name, and `1` and
- * `1.0` in an extra are equal. Access control does not count.
+ * `==` says: when their name, URI, group, extra and the names of their watchers are, whatever the order of the keys of
+ * the extra. An asset that leaves out its URI has the name as its URI, and one that leaves out its name has the URI as
+ * its name, and `1` and `1.0` in an extra are equal. Access control does not count. The SDK compares what the author
+ * typed, where Python normalizes the URI when it builds the asset, so two spellings of one URI are not equal here.
  *
  * ```java
  * Asset orders = new Asset("orders", "s3://lake/orders", o -> o.group("sales").extra(Map.of("owner", "sales")));
@@ -70,6 +72,7 @@ class Asset private constructor(
   internal val uri: String?,
   internal val group: String,
   internal val extra: Map<String, Any?>,
+  internal val watchers: List<AssetWatcher>,
   internal val accessControl: AssetAccessControl?,
 ) : AssetLike {
   /**
@@ -79,7 +82,7 @@ class Asset private constructor(
    *    characters, holds a lone surrogate, which has no UTF-8 encoding, or has the scheme `airflow`, which Airflow
    *    reserves for a URI.
    */
-  constructor(name: String?) : this(notNull("Asset", "name", name), null, "asset", emptyMap(), null) {
+  constructor(name: String?) : this(notNull("Asset", "name", name), null, "asset", emptyMap(), emptyList(), null) {
     checkName(name!!)
     checkUri(name)
   }
@@ -96,6 +99,7 @@ class Asset private constructor(
     notNull("Asset", "uri", uri),
     "asset",
     emptyMap(),
+    emptyList(),
     null,
   ) {
     checkName(name!!)
@@ -120,14 +124,16 @@ class Asset private constructor(
     uri,
     options.finishedGroup(),
     options.extraCopy(),
+    emptyList(),
     null,
   ) {
     checkName(name)
     checkUri(uri)
   }
 
-  /** What Python's `==` compares: the name and URI each taken from the other when left out, the group and the extra. */
-  private val identity: List<Any?> = listOf(name ?: uri, uri ?: name, group, pythonComparable(extra))
+  /** What Python's `==` compares: the name and URI each taken from the other when left out, the group, the extra and the watcher names. */
+  private val identity: List<Any?> =
+    listOf(name ?: uri, uri ?: name, group, pythonComparable(extra), watchers.map { it.name })
 
   private val hash: Int = identity.hashCode()
 
@@ -138,8 +144,25 @@ class Asset private constructor(
       uri,
       group,
       extra,
+      watchers,
       AssetAccessControl().also { notNull("Asset", "accessControl", accessControl).accept(it) }.finished(),
     )
+
+  /**
+   * A copy of this asset that has [watchers], which feed Airflow's triggerer. Each watcher is built with
+   * [org.apache.airflow.sdk.python.Python.triggerRef], since the trigger is a Python class.
+   */
+  fun withWatchers(vararg watchers: AssetWatcher?): Asset =
+    Asset(
+      name,
+      uri,
+      group,
+      extra,
+      watchers.mapIndexed { index, watcher -> requireNotNull(watcher) { "Asset: watcher ${index + 1} is null" } },
+      accessControl,
+    )
+
+  internal val hasWatchers: Boolean get() = watchers.isNotEmpty()
 
   override fun and(vararg others: AssetExpression): AssetExpression = AssetCondition.combine(true, this, others)
 
@@ -158,6 +181,7 @@ class Asset private constructor(
     uri?.let { form["uri"] = it }
     form["group"] = group
     form["extra"] = extra
+    if (watchers.isNotEmpty()) form["watchers"] = watchers.map { it.form() }
     accessControl?.form()?.let { form["access_control"] = it }
     return form
   }
@@ -177,7 +201,7 @@ class Asset private constructor(
      */
     @JvmStatic
     fun fromUri(uri: String?): Asset =
-      Asset(null, notNull("Asset", "uri", uri), "asset", emptyMap(), null).also {
+      Asset(null, notNull("Asset", "uri", uri), "asset", emptyMap(), emptyList(), null).also {
         checkUri(uri!!)
         checkReserved(uri)
       }
@@ -398,6 +422,39 @@ class AssetAlias(
   override fun hashCode(): Int = listOf(name, group).hashCode()
 
   override fun toString(): String = label()
+}
+
+/**
+ * Feeds an asset's events from a trigger, as Python's `AssetWatcher`.
+ *
+ * @param name Names the watcher. It cannot be empty, which Python accepts and Airflow refuses when it parses the Dag;
+ *    a blank name is accepted, as in Python.
+ * @param trigger A trigger that Airflow's triggerer runs, built with [org.apache.airflow.sdk.python.Python.triggerRef].
+ *    Its class has to inherit `BaseEventTrigger`, which Airflow checks when it parses the Dag.
+ * @throws IllegalArgumentException if [name] is null, empty or holds a lone surrogate, which has no UTF-8 encoding, or
+ *    [trigger] is null or not the value of
+ *    `Python.triggerRef`.
+ */
+class AssetWatcher(
+  name: String?,
+  trigger: Trigger?,
+) {
+  val name: String = notNull("AssetWatcher", "name", name)
+  internal val trigger: Trigger = notNull("AssetWatcher", "trigger", trigger)
+
+  init {
+    require(this.name.isNotEmpty()) { "AssetWatcher: name cannot be empty" }
+    requireEncodable("AssetWatcher: name", this.name)
+    require(this.trigger is TriggerImpl) {
+      "AssetWatcher: a trigger takes the value of Python.triggerRef; ${this.trigger.javaClass.name} is not one"
+    }
+  }
+
+  internal fun form(): Map<String, Any?> =
+    linkedMapOf(
+      "name" to name,
+      "trigger" to (trigger as TriggerImpl).form(),
+    )
 }
 
 /**
