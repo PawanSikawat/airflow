@@ -123,6 +123,15 @@ object Frame {
     }
 
   /**
+   * [encodeUserValue] with the encoder that a task state value goes through when it is sent, so that a caller that needs
+   * the JSON form of a value before it is sent, to compare it or to keep it as it was, reads what Airflow will store.
+   * A `null` stays `null`.
+   *
+   * @throws IllegalArgumentException as [encodeUserValue] does.
+   */
+  internal fun encodeStateValue(value: Any?): Any? = encodeUserValue(value, userValueMapper)
+
+  /**
    * [userValueMapper] for the arguments of an operator task, which are written into the serialized Dag: map entries are
    * ordered by key and a set is written as a sorted list, so the Dag does not change from one JVM to the next, and a
    * `java.time` or `java.util.Date` value is refused wherever it sits, because JSON has no form for one.
