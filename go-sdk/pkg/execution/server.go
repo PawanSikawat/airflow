@@ -21,7 +21,9 @@
 // airflow.BundleRef dispatches here.
 //
 // The first frame on the comm socket picks the mode: StartupDetails runs one
-// task, and DagFileParseRequest is answered with the bundle's serialized Dags.
+// task, DagFileParseRequest is answered with the bundle's serialized Dags, and TaskCallbackStartupDetails,
+// DagCallbackStartupDetails and DeadlineCallbackStartupDetails run the callback functions of a Dag, an
+// interrupted task or a missed deadline.
 //
 // See go-sdk/adr/0003-coordinator-protocol-msgpack-ipc.md.
 package execution
@@ -59,7 +61,9 @@ const terminalSendTimeout = 30 * time.Second
 // records to the logs connection, and dispatches on the first frame.
 //
 // Serve returns nil once it delivers the terminal frame of a task run or the DagFileParsingResult
-// of a Dag parse, and the caller should then exit 0. A non-nil error indicates a protocol-level
+// of a Dag parse, and the caller should then exit 0. A request to run callbacks sends no frame back:
+// Serve returns nil when every function ran and none failed, and an error otherwise, which the caller
+// turns into a non-zero exit, the only result the supervisor that hosts the run reads. A non-nil error indicates a protocol-level
 // failure (connection loss, malformed frames, unknown first message type) before that.
 //
 // Failure-signaling contract: the caller (main) must turn a non-nil error
@@ -164,6 +168,14 @@ func Serve(b bundle.Bundle, commAddr, logsAddr string) error {
 			return fmt.Errorf("sending task result: %w", err)
 		}
 		logger.Debug("Task execution complete")
+
+	case *genmodels.TaskCallbackStartupDetails, *genmodels.DagCallbackStartupDetails,
+		*genmodels.DeadlineCallbackStartupDetails:
+		logger.Debug("Callback execution mode", "request", fmt.Sprintf("%T", msg))
+		// No final frame: the supervisor that hosts the run reads only the exit code.
+		if err := runCallbackRequest(ctx, b, msg, comm, logger); err != nil {
+			return fmt.Errorf("running callbacks: %w", err)
+		}
 
 	case *genmodels.DagFileParseRequest:
 		logger.Info("Received Dag parse request", "file", msg.File, "bundle_path", msg.BundlePath)

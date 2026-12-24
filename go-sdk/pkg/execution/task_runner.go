@@ -306,14 +306,18 @@ func taskInstanceOf(details *genmodels.StartupDetails) sdk.TaskInstance {
 
 // dagRunOf builds the Dag run of the task instance from the run context the supervisor sent.
 func dagRunOf(details *genmodels.StartupDetails, logger *slog.Logger) sdk.DagRun {
-	dagRun := details.TIContext.DagRun
+	return sdkDagRun(details.TIContext.DagRun, details.TI.DagID, details.TI.RunID, logger)
+}
+
+// sdkDagRun builds the Dag run that Airflow sent as dagRun, of the run dagID and runID name.
+func sdkDagRun(dagRun genmodels.DagRun, dagID, runID string, logger *slog.Logger) sdk.DagRun {
 	var conf map[string]any
 	if dagRun.Conf != nil {
 		conf = *dagRun.Conf
 	}
 	return sdk.DagRun{
-		DagID:             details.TI.DagID,
-		RunID:             details.TI.RunID,
+		DagID:             dagID,
+		RunID:             runID,
 		LogicalDate:       (*time.Time)(dagRun.LogicalDate),
 		DataIntervalStart: (*time.Time)(dagRun.DataIntervalStart),
 		DataIntervalEnd:   (*time.Time)(dagRun.DataIntervalEnd),

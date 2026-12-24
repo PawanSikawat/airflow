@@ -55,3 +55,9 @@ var CallbackFunctionName = callbackFunctionName
 
 // CallbackNameOf lets the tests of package airflow_test apply the name rule to a qualified name.
 var CallbackNameOf = callbackNameOf
+
+// DeadlineFuncs lets the tests of package airflow_test read the callbacks of a list of alerts.
+var DeadlineFuncs = deadlineFuncs
+
+// WrapCallback lets the tests of package airflow_test wrap a function as the runtime calls it.
+var WrapCallback = wrapCallback

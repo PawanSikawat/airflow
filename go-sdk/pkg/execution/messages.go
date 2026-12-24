@@ -82,6 +82,36 @@ func decodeIncomingBody(raw msgpack.RawMessage) (any, error) {
 			return nil, fmt.Errorf("decoding DagFileParseRequest: %w", err)
 		}
 		return &msg, nil
+	case genmodels.TypeTaskCallbackStartupDetails:
+		var msg genmodels.TaskCallbackStartupDetails
+		if err := unmarshalNormalized(raw, &msg); err != nil {
+			return nil, fmt.Errorf("decoding TaskCallbackStartupDetails: %w", err)
+		}
+		if err := validateStartupTI(msg.TI); err != nil {
+			return nil, fmt.Errorf("decoding TaskCallbackStartupDetails: %w", err)
+		}
+		return &msg, nil
+	case genmodels.TypeDagCallbackStartupDetails:
+		var msg genmodels.DagCallbackStartupDetails
+		if err := unmarshalNormalized(raw, &msg); err != nil {
+			return nil, fmt.Errorf("decoding DagCallbackStartupDetails: %w", err)
+		}
+		if err := validateDagRunIDs(msg.DagID, msg.RunID); err != nil {
+			return nil, fmt.Errorf("decoding DagCallbackStartupDetails: %w", err)
+		}
+		if err := validateDagCallbackState(msg.State); err != nil {
+			return nil, fmt.Errorf("decoding DagCallbackStartupDetails: %w", err)
+		}
+		return &msg, nil
+	case genmodels.TypeDeadlineCallbackStartupDetails:
+		var msg genmodels.DeadlineCallbackStartupDetails
+		if err := unmarshalNormalized(raw, &msg); err != nil {
+			return nil, fmt.Errorf("decoding DeadlineCallbackStartupDetails: %w", err)
+		}
+		if err := validateDeadlineDetails(&msg); err != nil {
+			return nil, fmt.Errorf("decoding DeadlineCallbackStartupDetails: %w", err)
+		}
+		return &msg, nil
 	case genmodels.TypeErrorResponse:
 		var msg genmodels.ErrorResponse
 		if err := unmarshalNormalized(raw, &msg); err != nil {
@@ -119,6 +149,42 @@ func validateStartupTI(ti genmodels.TaskInstance) error {
 		return fmt.Errorf("ti.run_id: missing or empty")
 	case ti.TryNumber < 1:
 		return fmt.Errorf("ti.try_number: missing or invalid (%d)", ti.TryNumber)
+	}
+	return nil
+}
+
+func validateDagRunIDs(dagID, runID string) error {
+	switch {
+	case dagID == "":
+		return fmt.Errorf("dag_id: missing or empty")
+	case runID == "":
+		return fmt.Errorf("run_id: missing or empty")
+	}
+	return nil
+}
+
+// validateDagCallbackState fails when the state is missing, which msgpack decodes to "" and which
+// would otherwise run the failure callbacks of a Dag run that may have succeeded.
+func validateDagCallbackState(state genmodels.DagCallbackStartupDetailsState) error {
+	switch state {
+	case genmodels.DagCallbackStartupDetailsStateSuccess,
+		genmodels.DagCallbackStartupDetailsStateFailed:
+		return nil
+	case "":
+		return fmt.Errorf("state: missing or empty")
+	}
+	return fmt.Errorf("state: invalid (%q)", string(state))
+}
+
+func validateDeadlineDetails(msg *genmodels.DeadlineCallbackStartupDetails) error {
+	if err := validateDagRunIDs(msg.DagID, msg.RunID); err != nil {
+		return err
+	}
+	switch {
+	case msg.Path == "":
+		return fmt.Errorf("path: missing or empty")
+	case msg.Deadline.ID == "":
+		return fmt.Errorf("deadline.id: missing or empty")
 	}
 	return nil
 }
