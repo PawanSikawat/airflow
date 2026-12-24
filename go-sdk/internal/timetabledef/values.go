@@ -19,7 +19,10 @@ package timetabledef
 
 import (
 	"fmt"
+	"math"
 	"reflect"
+	"strconv"
+	"strings"
 )
 
 // Trigger is the value python.TriggerRef returns: {"classpath", "kwargs", "queue"?}.
@@ -162,4 +165,73 @@ func ConditionForm(
 		return form, nil
 	}
 	return nil, fmt.Errorf("%s: %T returned %s", method, condition, BadAssetType(form))
+}
+
+// AssetIdentity returns a key that is equal for two forms of an asset, a reference or an alias that
+// Python's == takes for equal: the same kind and fields, an asset with only a name or a URI
+// standing for one that has both the same, a boolean equal to 0 or 1, and an integer and a float of
+// the same value one number. Only the names of the watchers of an asset count, as in Python, and the
+// access control not at all.
+func AssetIdentity(form map[string]any) string {
+	kind, _ := form["__type"].(string)
+	switch kind {
+	case "asset":
+		name, uri := form["name"], form["uri"]
+		if name == nil {
+			name = uri
+		}
+		if uri == nil {
+			uri = name
+		}
+		var watchers []any
+		if list, ok := form["watchers"].([]any); ok {
+			for _, watcher := range list {
+				if entry, ok := watcher.(map[string]any); ok {
+					watchers = append(watchers, entry["name"])
+				}
+			}
+		}
+		return identityOf([]any{kind, name, uri, form["group"], form["extra"], watchers})
+	case "asset_ref":
+		return identityOf([]any{kind, form["name"], form["uri"]})
+	}
+	return identityOf([]any{kind, form["name"], form["group"]})
+}
+
+// identityOf writes a value so that two values Python compares equal are the same text.
+func identityOf(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return "n"
+	case bool:
+		if v {
+			return "1"
+		}
+		return "0"
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case uint64:
+		return strconv.FormatUint(v, 10)
+	case float64:
+		if v == math.Trunc(v) && math.Abs(v) < 1<<63 {
+			return strconv.FormatInt(int64(v), 10)
+		}
+		return strconv.FormatFloat(v, 'g', -1, 64)
+	case string:
+		return strconv.Quote(v)
+	case []any:
+		parts := make([]string, len(v))
+		for i, item := range v {
+			parts[i] = identityOf(item)
+		}
+		return "[" + strings.Join(parts, ",") + "]"
+	case map[string]any:
+		keys := SortedKeys(v)
+		parts := make([]string, len(keys))
+		for i, key := range keys {
+			parts[i] = strconv.Quote(key) + ":" + identityOf(v[key])
+		}
+		return "{" + strings.Join(parts, ",") + "}"
+	}
+	return fmt.Sprintf("%T:%v", value, value)
 }

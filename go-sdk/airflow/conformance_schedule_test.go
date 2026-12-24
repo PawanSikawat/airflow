@@ -26,6 +26,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/apache/airflow/go-sdk/airflow"
+	"github.com/apache/airflow/go-sdk/mapper"
 	"github.com/apache/airflow/go-sdk/schedule"
 )
 
@@ -221,6 +222,31 @@ func conformanceTimetable(
 		timetable = schedule.AssetAndTime(
 			conformanceAssetsKwarg(t, call, assets),
 			conformanceTimetable(t, call.kwarg("timetable"), assets, call.label))
+	case "PartitionedAssetTimetable":
+		options := schedule.PartitionedAssetOptions{
+			BatchAssetEvents: conformanceOptionalBool(
+				t,
+				call.kwarg("batch_asset_events"),
+				call.label,
+			),
+		}
+		if def := call.kwarg("default_partition_mapper"); def != nil {
+			options.DefaultMapper = conformanceMapper(t, def, call.label)
+		}
+		if config := call.kwarg("partition_mapper_config"); config != nil {
+			require.Len(t, config.Content, 2, call.label)
+			require.Equal(t, "asset_map", config.Content[0].Value, call.label)
+			for _, pair := range config.Content[1].Content {
+				require.Len(t, pair.Content, 2, call.label)
+				key := pair.Content[0].Value
+				asset, ok := assets[key]
+				require.True(t, ok, "%s: no asset %q", call.label, key)
+				options.Mappers = append(options.Mappers, schedule.AssetMapper{
+					Asset: asset, Mapper: conformanceMapper(t, pair.Content[1], call.label),
+				})
+			}
+		}
+		timetable = schedule.PartitionedAsset(conformanceAssetsKwarg(t, call, assets), options)
 	case "OnceTimetable":
 		timetable = schedule.Once()
 	case "ContinuousTimetable":
@@ -297,4 +323,157 @@ func conformanceOptionalBool(t *testing.T, node *yaml.Node, label string) *bool 
 	var value bool
 	require.NoError(t, node.Decode(&value), label)
 	return &value
+}
+
+// conformanceMapper builds the partition mapper that a `type:` node describes.
+func conformanceMapper(t *testing.T, node *yaml.Node, label string) airflow.PartitionMapper {
+	t.Helper()
+	call := readConformanceCall(t, node, label)
+	options := mapper.Options{}
+	if maxKeys := call.kwarg("max_downstream_keys"); maxKeys != nil {
+		require.NoError(t, maxKeys.Decode(&options.MaxDownstreamKeys), call.label)
+	}
+	temporal := func() mapper.TemporalOptions {
+		opts := mapper.TemporalOptions{Options: options}
+		if node := call.kwarg("timezone"); node != nil {
+			opts.Timezone = conformanceString(t, node, call.label)
+		}
+		if node := call.kwarg("input_format"); node != nil {
+			opts.InputFormat = conformanceString(t, node, call.label)
+		}
+		if node := call.kwarg("output_format"); node != nil {
+			opts.OutputFormat = conformanceString(t, node, call.label)
+		}
+		return opts
+	}
+	nested := func(nodes []*yaml.Node) []airflow.PartitionMapper {
+		mappers := make([]airflow.PartitionMapper, len(nodes))
+		for i, item := range nodes {
+			mappers[i] = conformanceMapper(t, item, call.label)
+		}
+		return mappers
+	}
+	var built airflow.PartitionMapper
+	switch call.class {
+	case "IdentityMapper":
+		built = mapper.Identity(options)
+	case "FixedKeyMapper":
+		built = mapper.FixedKey(conformanceString(t, call.args[0], call.label), options)
+	case "AllowedKeyMapper":
+		var keys []string
+		require.NoError(t, call.kwarg("allowed_keys").Decode(&keys), call.label)
+		built = mapper.AllowedKey(keys, options)
+	case "StartOfHourMapper":
+		built = mapper.StartOfHour(temporal())
+	case "StartOfDayMapper":
+		built = mapper.StartOfDay(temporal())
+	case "StartOfWeekMapper":
+		built = mapper.StartOfWeek(temporal())
+	case "StartOfMonthMapper":
+		built = mapper.StartOfMonth(temporal())
+	case "StartOfQuarterMapper":
+		built = mapper.StartOfQuarter(temporal())
+	case "StartOfYearMapper":
+		built = mapper.StartOfYear(temporal())
+	case "ChainMapper":
+		built = mapper.Chain(nested(call.args), options)
+	case "ProductMapper":
+		opts := mapper.ProductOptions{Options: options}
+		if delimiter := call.kwarg("delimiter"); delimiter != nil {
+			opts.Delimiter = conformanceString(t, delimiter, call.label)
+		}
+		built = mapper.Product(nested(call.args), opts)
+	case "RollupMapper":
+		spec := mapper.RollupSpec{
+			Options:  options,
+			Upstream: conformanceMapper(t, call.kwarg("upstream_mapper"), call.label),
+			Window:   conformanceWindow(t, call.kwarg("window"), call.label),
+		}
+		if policy := call.kwarg("wait_policy"); policy != nil {
+			spec.WaitPolicy = conformanceWaitPolicy(t, policy, call.label)
+		}
+		built = mapper.Rollup(spec)
+	case "FanOutMapper":
+		spec := mapper.FanOutSpec{
+			Options:  options,
+			Upstream: conformanceMapper(t, call.kwarg("upstream_mapper"), call.label),
+			Window:   conformanceWindow(t, call.kwarg("window"), call.label),
+		}
+		if down := call.kwarg("downstream_mapper"); down != nil {
+			spec.Downstream = conformanceMapper(t, down, call.label)
+		}
+		built = mapper.FanOut(spec)
+	default:
+		require.Failf(
+			t,
+			"unknown mapper",
+			"%s: the Go SDK has no builder for %s",
+			label,
+			call.class,
+		)
+	}
+	call.done(t)
+	return built
+}
+
+func conformanceWindow(t *testing.T, node *yaml.Node, label string) mapper.Window {
+	t.Helper()
+	call := readConformanceCall(t, node, label)
+	opts := mapper.WindowOptions{}
+	if direction := call.kwarg("direction"); direction != nil && direction.Value == "backward" {
+		opts.Direction = mapper.Backward
+	}
+	var window mapper.Window
+	switch call.class {
+	case "HourWindow":
+		window = mapper.HourWindow(opts)
+	case "DayWindow":
+		window = mapper.DayWindow(opts)
+	case "WeekWindow":
+		window = mapper.WeekWindow(opts)
+	case "MonthWindow":
+		window = mapper.MonthWindow(opts)
+	case "QuarterWindow":
+		window = mapper.QuarterWindow(opts)
+	case "YearWindow":
+		window = mapper.YearWindow(opts)
+	case "SegmentWindow":
+		var segments []string
+		require.NoError(t, call.args[0].Decode(&segments), call.label)
+		window = mapper.SegmentWindow(segments)
+	default:
+		require.Failf(
+			t,
+			"unknown window",
+			"%s: the Go SDK has no builder for %s",
+			label,
+			call.class,
+		)
+	}
+	call.done(t)
+	return window
+}
+
+func conformanceWaitPolicy(t *testing.T, node *yaml.Node, label string) mapper.WaitPolicy {
+	t.Helper()
+	call := readConformanceCall(t, node, label)
+	var policy mapper.WaitPolicy
+	switch call.class {
+	case "WaitForAll":
+		policy = mapper.WaitForAll()
+	case "MinimumCount":
+		var n int
+		require.NoError(t, call.args[0].Decode(&n), call.label)
+		policy = mapper.MinimumCount(n)
+	default:
+		require.Failf(
+			t,
+			"unknown wait policy",
+			"%s: the Go SDK has no builder for %s",
+			label,
+			call.class,
+		)
+	}
+	call.done(t)
+	return policy
 }

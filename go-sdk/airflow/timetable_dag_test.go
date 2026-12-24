@@ -27,6 +27,7 @@ import (
 
 	"github.com/apache/airflow/go-sdk/airflow"
 	"github.com/apache/airflow/go-sdk/internal/timetabledef"
+	"github.com/apache/airflow/go-sdk/mapper"
 	"github.com/apache/airflow/go-sdk/python"
 	"github.com/apache/airflow/go-sdk/schedule"
 )
@@ -330,5 +331,28 @@ func TestADagReportsAnInvalidAssetInsideItsTimetable(t *testing.T) {
 			"etl",
 			airflow.DagSpec{Timetable: schedule.Asset(airflow.AnyOf(airflow.Asset{}))},
 		)
+	})
+}
+
+func TestADagReportsAFailedMapperInsideItsPartitionedSchedule(t *testing.T) {
+	assert.PanicsWithValue(
+		t,
+		`airflow.Dag: Dag "etl": mapper.FixedKey: downstreamKey cannot be empty`,
+		func() {
+			airflow.Dag("etl", airflow.DagSpec{Timetable: schedule.PartitionedAsset(
+				airflow.Asset{
+					Name: "a",
+				},
+				schedule.PartitionedAssetOptions{DefaultMapper: mapper.FixedKey("")},
+			)})
+		},
+	)
+	assert.NotPanics(t, func() {
+		airflow.Dag("etl", airflow.DagSpec{Timetable: schedule.PartitionedAsset(
+			airflow.Asset{
+				Name: "a",
+			},
+			schedule.PartitionedAssetOptions{DefaultMapper: mapper.StartOfDay()},
+		)})
 	})
 }
