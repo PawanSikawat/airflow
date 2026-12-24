@@ -1,0 +1,129 @@
+{
+  "go_provider_operator": {
+    "__version": 3,
+    "dag": {
+      "allowed_run_types": null,
+      "dag_dependencies": [],
+      "dag_id": "go_provider_operator",
+      "deadline": null,
+      "edge_info": {},
+      "fileloc": "/bundles/app/providers",
+      "params": [],
+      "relative_fileloc": "providers",
+      "task_group": {
+        "_group_id": null,
+        "children": {
+          "bound": [
+            "operator",
+            "bound"
+          ],
+          "produce": [
+            "operator",
+            "produce"
+          ],
+          "shell": [
+            "operator",
+            "shell"
+          ]
+        },
+        "downstream_group_ids": [],
+        "downstream_task_ids": [],
+        "group_display_name": "",
+        "prefix_group_id": true,
+        "tooltip": "",
+        "ui_color": "CornflowerBlue",
+        "ui_fgcolor": "#000",
+        "upstream_group_ids": [],
+        "upstream_task_ids": []
+      },
+      "tasks": [
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "bound",
+              "shell"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "queue": "golang",
+            "task_id": "produce",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_operator_kwargs": [
+              {
+                "kind": "xcom",
+                "name": "bash_command",
+                "task_id": "produce"
+              },
+              {
+                "kind": "literal",
+                "name": "env",
+                "value": {
+                  "STAGE": "{{ ds }}"
+                }
+              },
+              {
+                "kind": "literal",
+                "name": "append_env",
+                "value": true
+              }
+            ],
+            "_task_module": "airflow.providers.standard.operators.bash",
+            "execution_timeout": 90,
+            "is_stub": true,
+            "language": "go",
+            "retries": 1,
+            "task_id": "bound",
+            "task_type": "BashOperator",
+            "template_fields": [
+              "bash_command"
+            ]
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_operator_kwargs": [
+              {
+                "kind": "literal",
+                "name": "append_env",
+                "value": true
+              },
+              {
+                "kind": "literal",
+                "name": "bash_command",
+                "value": "echo {{ ds }}"
+              },
+              {
+                "kind": "literal",
+                "name": "cwd",
+                "value": "/tmp"
+              }
+            ],
+            "_task_module": "airflow.providers.standard.operators.bash",
+            "is_stub": true,
+            "language": "go",
+            "task_id": "shell",
+            "task_type": "BashOperator",
+            "template_fields": []
+          }
+        }
+      ],
+      "timetable": {
+        "__type": "airflow.timetables.simple.NullTimetable",
+        "__var": {}
+      },
+      "timezone": "UTC"
+    }
+  }
+}

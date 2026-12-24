@@ -32,6 +32,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/apache/airflow/go-sdk/airflow"
+	"github.com/apache/airflow/go-sdk/provider"
 	"github.com/apache/airflow/go-sdk/python"
 )
 
@@ -190,7 +191,11 @@ type conformanceTask struct {
 	TriggerDagRun yaml.Node          `yaml:"trigger_dag_run"`
 	// Sensor makes the task a sensor, and its keys are the settings of Python's BaseSensorOperator.
 	Sensor yaml.Node `yaml:"sensor"`
-	Spec   yaml.Node `yaml:"spec"`
+	// ProviderOperator makes the task a binding of a Python operator, and UseOperator an operator that
+	// the SDK adds by its class path.
+	ProviderOperator yaml.Node `yaml:"provider_operator"`
+	UseOperator      yaml.Node `yaml:"use_operator"`
+	Spec             yaml.Node `yaml:"spec"`
 	// IsSetup is set for a task that Setup adds, and IsTeardown for one that Teardown adds.
 	IsSetup    bool `yaml:"is_setup"`
 	IsTeardown bool `yaml:"is_teardown"`
@@ -304,6 +309,19 @@ func buildConformanceDag(t *testing.T, dagCase conformanceDag) *airflow.DagRef {
 				return adder.Teardown(fn, opts...)
 			}
 			return adder.Task(fn, opts...)
+		}
+		if task.ProviderOperator.Kind != 0 || task.UseOperator.Kind != 0 {
+			require.False(
+				t,
+				task.IsSetup || task.IsTeardown || task.Branch != nil || task.Sensor.Kind != 0 ||
+					task.TriggerDagRun.Kind != 0 || len(task.Upstream) > 0 || len(task.Literals) > 0,
+				"%s: a provider operator takes its edges from result_of and order_edges",
+				label,
+			)
+			tasks[fullID] = adder.Task(
+				conformanceProviderOperator(t, task, tasks, label), taskSpec,
+			)
+			continue
 		}
 		if task.Sensor.Kind != 0 {
 			require.False(t, task.IsSetup || task.IsTeardown || task.Branch != nil,
@@ -557,4 +575,121 @@ func setConformanceField(t *testing.T, field reflect.Value, node *yaml.Node, lab
 		// yaml decodes into the Go type of the field, such as a TriggerRule or a []string.
 		require.NoError(t, node.Decode(field.Addr().Interface()), label)
 	}
+}
+
+// conformancePutArgs are the arguments of the binding that test_dags.yaml names
+// example.provider.operators.PutObject, in the order of its params.
+type conformancePutArgs struct {
+	Bucket  string                    `airflow:"bucket,required"`
+	Key     airflow.Templated[string] `airflow:"key,required"`
+	Body    airflow.Templated[any]    `airflow:"body,required"`
+	Size    *int64                    `airflow:"size"`
+	Ratio   *float64                  `airflow:"ratio"`
+	Replace *bool                     `airflow:"replace"`
+	Timeout *time.Duration            `airflow:"timeout"`
+	Tags    map[string]string         `airflow:"tags"`
+	Parts   []int                     `airflow:"parts"`
+}
+
+var conformancePutObject = provider.Define[conformancePutArgs, any](
+	provider.Meta{Module: "example.provider.operators", ClassName: "PutObject"}, nil,
+)
+
+const conformancePutObjectClass = "example.provider.operators.PutObject"
+
+// conformanceProviderOperator builds the `provider_operator` or the `use_operator` of a task of
+// test_dags.yaml. The binding is the one class above, with the params the entry lists; UseOperator
+// takes any class path and its arguments.
+func conformanceProviderOperator(
+	t *testing.T, task conformanceTask, tasks map[string]*airflow.TaskRef, label string,
+) airflow.OperatorTask {
+	t.Helper()
+	node := task.ProviderOperator
+	if task.UseOperator.Kind != 0 {
+		node = task.UseOperator
+	}
+	var entry struct {
+		Class     string    `yaml:"class"`
+		Arguments yaml.Node `yaml:"arguments"`
+	}
+	require.NoError(t, node.Decode(&entry), label)
+	require.Equal(
+		t,
+		yaml.MappingNode,
+		entry.Arguments.Kind,
+		"%s: arguments is not a mapping",
+		label,
+	)
+	arguments := map[string]any{}
+	for i := 0; i < len(entry.Arguments.Content); i += 2 {
+		name, value := entry.Arguments.Content[i].Value, entry.Arguments.Content[i+1]
+		arguments[name] = conformanceArgument(t, value, tasks, label+": "+name)
+	}
+	if task.UseOperator.Kind != 0 {
+		return airflow.UseOperator(entry.Class, arguments)
+	}
+	require.Equal(t, conformancePutObjectClass, entry.Class,
+		"%s: the Go conformance test has one binding", label)
+	var args conformancePutArgs
+	for name, value := range arguments {
+		switch name {
+		case "bucket":
+			args.Bucket = value.(string)
+		case "key":
+			args.Key = conformanceTemplated[string](value)
+		case "body":
+			args.Body = conformanceTemplated[any](value)
+		case "size":
+			args.Size = pointerOf(int64(value.(int)))
+		case "ratio":
+			args.Ratio = pointerOf(value.(float64))
+		case "replace":
+			args.Replace = pointerOf(value.(bool))
+		case "timeout":
+			args.Timeout = pointerOf(value.(time.Duration))
+		case "tags":
+			args.Tags = map[string]string{}
+			for k, v := range value.(map[string]any) {
+				args.Tags[k] = v.(string)
+			}
+		case "parts":
+			for _, v := range value.([]any) {
+				args.Parts = append(args.Parts, v.(int))
+			}
+		default:
+			require.Failf(t, "unknown argument", "%s: the binding has no argument %q", label, name)
+		}
+	}
+	return conformancePutObject(args)
+}
+
+func pointerOf[T any](v T) *T { return &v }
+
+// conformanceArgument reads one argument of a provider operator: `{result_of: <task>}` is the result
+// of an earlier task, `!timedelta` a time.Duration, and anything else a JSON value.
+func conformanceArgument(
+	t *testing.T, node *yaml.Node, tasks map[string]*airflow.TaskRef, label string,
+) any {
+	t.Helper()
+	switch {
+	case node.Tag == "!timedelta":
+		seconds, err := strconv.ParseFloat(node.Value, 64)
+		require.NoError(t, err, label)
+		return time.Duration(seconds * float64(time.Second))
+	case node.Kind == yaml.MappingNode && len(node.Content) == 2 && node.Content[0].Value == "result_of":
+		ref, ok := tasks[node.Content[1].Value]
+		require.True(t, ok, "%s: result_of %q comes after the task", label, node.Content[1].Value)
+		return ref
+	}
+	var value any
+	require.NoError(t, node.Decode(&value), label)
+	return value
+}
+
+// conformanceTemplated makes the template field that conformanceArgument read: a result or a literal.
+func conformanceTemplated[T any](value any) airflow.Templated[T] {
+	if ref, ok := value.(*airflow.TaskRef); ok {
+		return airflow.ResultOf[T](ref)
+	}
+	return airflow.Of(value.(T))
 }

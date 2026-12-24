@@ -2319,6 +2319,314 @@
       "timezone": "UTC"
     }
   },
+  "conformance_provider_operators": {
+    "__version": 3,
+    "dag": {
+      "allowed_run_types": null,
+      "dag_dependencies": [],
+      "dag_id": "conformance_provider_operators",
+      "deadline": null,
+      "edge_info": {},
+      "fileloc": "/bundles/app/etl",
+      "params": [],
+      "relative_fileloc": "etl",
+      "task_group": {
+        "_group_id": null,
+        "children": {
+          "after": [
+            "operator",
+            "after"
+          ],
+          "extract": [
+            "operator",
+            "extract"
+          ],
+          "put_full": [
+            "operator",
+            "put_full"
+          ],
+          "put_required": [
+            "operator",
+            "put_required"
+          ],
+          "shell": [
+            "operator",
+            "shell"
+          ],
+          "stage": [
+            "taskgroup",
+            {
+              "_group_id": "stage",
+              "children": {
+                "stage.put_grouped": [
+                  "operator",
+                  "stage.put_grouped"
+                ]
+              },
+              "downstream_group_ids": [],
+              "downstream_task_ids": [],
+              "group_display_name": "",
+              "prefix_group_id": true,
+              "tooltip": "",
+              "ui_color": "CornflowerBlue",
+              "ui_fgcolor": "#000",
+              "upstream_group_ids": [],
+              "upstream_task_ids": []
+            }
+          ]
+        },
+        "downstream_group_ids": [],
+        "downstream_task_ids": [],
+        "group_display_name": "",
+        "prefix_group_id": true,
+        "tooltip": "",
+        "ui_color": "CornflowerBlue",
+        "ui_fgcolor": "#000",
+        "upstream_group_ids": [],
+        "upstream_task_ids": []
+      },
+      "tasks": [
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "downstream_task_ids": [
+              "put_full"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "task_id": "extract",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_operator_kwargs": [
+              {
+                "kind": "literal",
+                "name": "bucket",
+                "value": "reports"
+              },
+              {
+                "kind": "literal",
+                "name": "key",
+                "value": "out/{{ ds }}.csv"
+              },
+              {
+                "kind": "xcom",
+                "name": "body",
+                "task_id": "extract"
+              },
+              {
+                "kind": "literal",
+                "name": "size",
+                "value": 12345678901
+              },
+              {
+                "kind": "literal",
+                "name": "ratio",
+                "value": 0.5
+              },
+              {
+                "kind": "literal",
+                "name": "replace",
+                "value": false
+              },
+              {
+                "kind": "literal",
+                "name": "timeout",
+                "value": 90.5,
+                "value_schema": {
+                  "format": "duration-seconds",
+                  "type": "number"
+                }
+              },
+              {
+                "kind": "literal",
+                "name": "tags",
+                "value": {
+                  "env": "prod",
+                  "team": "data"
+                }
+              },
+              {
+                "kind": "literal",
+                "name": "parts",
+                "value": [
+                  1,
+                  2,
+                  3
+                ]
+              }
+            ],
+            "_task_module": "example.provider.operators",
+            "downstream_task_ids": [
+              "after"
+            ],
+            "execution_timeout": 600,
+            "is_stub": true,
+            "language": "go",
+            "queue": "python",
+            "retries": 2,
+            "retry_delay": 30,
+            "task_id": "put_full",
+            "task_type": "PutObject",
+            "template_fields": [
+              "key",
+              "body"
+            ]
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_operator_kwargs": [
+              {
+                "kind": "literal",
+                "name": "bucket",
+                "value": "reports"
+              },
+              {
+                "kind": "literal",
+                "name": "key",
+                "value": "plain"
+              },
+              {
+                "kind": "literal",
+                "name": "body",
+                "value": ""
+              }
+            ],
+            "_task_module": "example.provider.operators",
+            "downstream_task_ids": [
+              "stage.put_grouped"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "task_id": "put_required",
+            "task_type": "PutObject",
+            "template_fields": [
+              "key",
+              "body"
+            ]
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_operator_kwargs": [
+              {
+                "kind": "literal",
+                "name": "bucket",
+                "value": "reports"
+              },
+              {
+                "kind": "literal",
+                "name": "key",
+                "value": "from_group"
+              },
+              {
+                "kind": "xcom",
+                "name": "body",
+                "task_id": "put_required"
+              }
+            ],
+            "_task_module": "example.provider.operators",
+            "downstream_task_ids": [
+              "after"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "task_id": "stage.put_grouped",
+            "task_type": "PutObject",
+            "template_fields": [
+              "key",
+              "body"
+            ]
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_needs_expansion": false,
+            "_operator_kwargs": [
+              {
+                "kind": "literal",
+                "name": "append_env",
+                "value": true
+              },
+              {
+                "kind": "literal",
+                "name": "bash_command",
+                "value": "echo {{ ds }}"
+              },
+              {
+                "kind": "literal",
+                "name": "cwd",
+                "value": null
+              },
+              {
+                "kind": "literal",
+                "name": "env",
+                "value": {
+                  "A": "b"
+                }
+              }
+            ],
+            "_task_module": "airflow.providers.standard.operators.bash",
+            "downstream_task_ids": [
+              "after"
+            ],
+            "is_stub": true,
+            "language": "go",
+            "task_id": "shell",
+            "task_type": "BashOperator",
+            "template_fields": []
+          }
+        },
+        {
+          "__type": "operator",
+          "__var": {
+            "_arg_bindings": [
+              {
+                "kind": "xcom",
+                "name": "arg0",
+                "task_id": "put_full"
+              },
+              {
+                "kind": "xcom",
+                "name": "arg1",
+                "task_id": "shell"
+              },
+              {
+                "kind": "xcom",
+                "name": "arg2",
+                "task_id": "stage.put_grouped"
+              }
+            ],
+            "_needs_expansion": false,
+            "_task_module": "airflow.sdk.coordinators.executable",
+            "is_stub": true,
+            "language": "go",
+            "task_id": "after",
+            "task_type": "GoOperator",
+            "template_fields": []
+          }
+        }
+      ],
+      "timetable": {
+        "__type": "airflow.timetables.simple.NullTimetable",
+        "__var": {}
+      },
+      "timezone": "UTC"
+    }
+  },
   "conformance_retry_policy": {
     "__version": 3,
     "dag": {

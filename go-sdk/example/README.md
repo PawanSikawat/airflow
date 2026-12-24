@@ -108,6 +108,8 @@ These Dags are declared entirely in Go:
 | `go_native_operators_errors`                   | `native/operators.go`         | A template that does not render, a retried `PreExecute`, a failing `PostExecute`       |
 | `go_native_operators_timeout`                  | `native/operators.go`         | `OnKill` when `execution_timeout` passes                                               |
 | `go_native_operators_stop`                     | `native/operators.go`         | `OnKill` when the task instance is marked failed while it runs                         |
+| `go_native_providers`                          | `native/providers.go`         | Operators of Airflow providers, run by a Python worker: `UseOperator` and a binding    |
+| `go_native_providers_errors`                   | `native/providers.go`         | A retried failure, a timeout, and tasks the worker cannot build                        |
 | `go_sensors`                                   | `native/sensors.go`           | Sensors: both modes, backoff, timeouts, the three failure flags, and a retry           |
 | `go_sensors_default_timeout`                   | `native/sensors.go`           | A sensor with no timeout, which ends at `[sensors] default_timeout`                    |
 | `go_sensors_class`                             | `native/sensors.go`           | `airflow.BaseSensor` operators: one done with a value, one with a nil value            |

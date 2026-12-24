@@ -57,3 +57,9 @@ func TestWaiterOnKillRunsBesideExecuteWithoutARace(t *testing.T) {
 		wg.Wait()
 	}
 }
+
+func TestTheProviderExampleDagsRegister(t *testing.T) {
+	for _, build := range []func() *airflow.DagRef{newProvidersDag, newProvidersErrorsDag} {
+		assert.NotPanics(t, func() { airflow.Bundle().Register(build()) })
+	}
+}

@@ -67,6 +67,8 @@ func main() {
 		newOperatorsErrorsDag(),
 		newOperatorsTimeoutDag(),
 		newOperatorsStopDag(),
+		newProvidersDag(),
+		newProvidersErrorsDag(),
 		newSensorsDag(),
 		newSensorsDefaultTimeoutDag(),
 		newSensorsClassDag(),

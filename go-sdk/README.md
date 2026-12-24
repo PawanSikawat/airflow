@@ -160,7 +160,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no ReturnsDagResult field in TaskSpec yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.Sensor and BaseSensor; a sensor class takes Python's defaults |
-| capability: `provider-operators` | MAY † | ✗ | – | – | no provider operator API |
+| capability: `provider-operators` | MAY † | ✓ | 3.5.0 | 1.1.0 | UseOperator, UseSensor, and provider.Define with a nil constructor for a Python operator |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |

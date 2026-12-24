@@ -711,7 +711,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
    * - ``provider-operators`` (MAY †)
-     - ✗
+     - ✓ 1.1.0
      - ✗
      - ✗
 
