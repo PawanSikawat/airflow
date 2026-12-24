@@ -31,6 +31,7 @@ import org.apache.airflow.sdk.internal.StorageRegistry
 import org.apache.airflow.sdk.internal.copyJson
 import org.apache.airflow.sdk.internal.failIfStopped
 import org.apache.airflow.sdk.internal.hasLoneSurrogate
+import org.apache.airflow.sdk.internal.streamObject
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -384,6 +385,94 @@ class ObjectStoragePath private constructor(
     client: Client,
     recursive: Boolean,
   ) = fileSystem(client).delete(fsPath(), recursive)
+
+  /**
+   * Copies the object at the path to [dst], which is the exact path of the copy: a path with a slash at the end names
+   * no directory to copy into. It replaces an object that is at [dst], and leaves the source as it is. Only an object
+   * is copied, and what a store does with a directory is its own error.
+   *
+   * When both paths have the same storage backend and the same connection, the backend copies the object itself, as
+   * the file backend does between a file and a local path. Otherwise the bytes are streamed through the task, in
+   * chunks of at most 1 MiB with a check for a stopped task before each, and a copy that fails or is stopped commits
+   * nothing, except onto a target that [openOutputStream] writes in place.
+   *
+   * A copy or a move of an object onto itself is refused and changes nothing. Python's copy raises `SameFileError`
+   * there. Its move on the disk goes through `shutil.move`, which does nothing for the same path or for a hard link,
+   * and replaces a symbolic link with the moved file. This SDK refuses both the copy and the move, because a move that
+   * streamed the file onto itself and then deleted the source would lose it. The two paths are one object when they
+   * are the same path under one connection, when they are two names of one file, such as a link, and, for a backend
+   * that gives every connection the same objects, as the file backend does, when they are the same path under any
+   * two connections. A backend that gives each connection its own storage has two objects there, and the bytes are
+   * streamed from one to the other. Storage options are not compared, as in Python's `samestore`: two paths that
+   * differ only in their options are one object.
+   *
+   * @param context The context of the running task.
+   * @param client The client of the running task.
+   * @param dst The path to copy to.
+   * @throws IOException if the object cannot be copied, the task was asked to stop, or no backend serves a scheme.
+   * @throws IllegalArgumentException if [dst] is `null`.
+   */
+  @Throws(IOException::class)
+  fun copyTo(
+    context: Context,
+    client: Client,
+    dst: ObjectStoragePath?,
+  ) = transfer(context, client, notNull("ObjectStoragePath.copyTo", "dst", dst), false)
+
+  /**
+   * Moves the object at the path to [dst], as [copyTo] copies it, and refuses a move onto the same object as it
+   * refuses a copy, where Python's move on the disk does nothing or replaces a link. A move between two stores
+   * deletes the source only after the destination is committed, so a failure leaves the source. If the delete itself
+   * fails, the object is at both paths and the error says why.
+   *
+   * @param context The context of the running task.
+   * @param client The client of the running task.
+   * @param dst The path to move to.
+   * @throws IOException if the object cannot be moved, the task was asked to stop, or no backend serves a scheme.
+   * @throws IllegalArgumentException if [dst] is `null`.
+   */
+  @Throws(IOException::class)
+  fun moveTo(
+    context: Context,
+    client: Client,
+    dst: ObjectStoragePath?,
+  ) = transfer(context, client, notNull("ObjectStoragePath.moveTo", "dst", dst), true)
+
+  private fun transfer(
+    context: Context,
+    client: Client,
+    dst: ObjectStoragePath,
+    move: Boolean,
+  ) {
+    failIfStopped(context)
+    val srcBackend = registration()
+    val dstBackend = dst.registration()
+    val srcFileSystem = fileSystem(client)
+    // The destination file system is built before the branch is chosen, so that a storage option that its backend
+    // refuses fails a copy by the backend as it fails a stream.
+    val dstFileSystem = dst.fileSystem(client)
+    // No connection and an empty one are one connection for the backend, which is given an empty ID for both.
+    val sameConnection = connId.orEmpty() == dst.connId.orEmpty() || srcBackend.backend.ignoresConnId()
+    if (srcBackend === dstBackend && sameConnection && sameObject(srcFileSystem, fsPath(), dst.fsPath())) {
+      // A source that is not there is not found, as in Python, where the missing file comes before the same one.
+      srcFileSystem.stat(fsPath())
+      throw IOException("Cannot ${if (move) "move" else "copy"} $this to $dst: the source and the destination are the same object")
+    }
+    if (srcBackend === dstBackend && connId.orEmpty() == dst.connId.orEmpty()) {
+      val stopped = { context.stopRequested() }
+      if (move) srcFileSystem.move(fsPath(), dst.fsPath(), stopped) else srcFileSystem.copy(fsPath(), dst.fsPath(), stopped)
+      return
+    }
+    streamObject(context, srcFileSystem, fsPath(), dstFileSystem, dst.fsPath())
+    if (move) srcFileSystem.delete(fsPath(), false)
+  }
+
+  /** Whether two paths of one file system name one object: equal paths do, and a file system that can tell says so. */
+  private fun sameObject(
+    system: FileSystem,
+    src: String,
+    dst: String,
+  ): Boolean = src == dst || system.sameObject(src, dst)
 
   /**
    * The URL of the path: `scheme://[conn_id@]container/key`, with a `/` after the container when the key is empty, as

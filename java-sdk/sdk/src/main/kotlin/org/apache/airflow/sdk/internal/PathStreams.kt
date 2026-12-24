@@ -135,6 +135,13 @@ internal class GuardedOutputStream(
     out.close()
   }
 
+  /** Discards the write. It does nothing for a stream that was closed, and closing the stream afterwards does nothing. */
+  fun abort() {
+    if (closed) return
+    closed = true
+    discard()
+  }
+
   /** Discards the write. The error of discarding it is [reported]'s to carry, and is dropped when there is none. */
   private fun discard(reported: IOException? = null) {
     try {
@@ -142,5 +149,34 @@ internal class GuardedOutputStream(
     } catch (e: IOException) {
       reported?.addSuppressed(e)
     }
+  }
+}
+
+/**
+ * Copies an object between two file systems through the task. Both streams are closed on every path, and the
+ * destination is committed only if every byte arrived. The streams check for a stopped task before each chunk.
+ */
+internal fun streamObject(
+  context: Context,
+  source: FileSystem,
+  src: String,
+  destination: FileSystem,
+  dst: String,
+) {
+  source.openInputStream(src).use { opened ->
+    val input = GuardedInputStream(context, opened)
+    val output = GuardedOutputStream(context, destination.openOutputStream(dst))
+    try {
+      val buffer = ByteArray(TRANSFER_CHUNK)
+      while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        output.write(buffer, 0, read)
+      }
+    } catch (e: Throwable) {
+      output.abort()
+      throw e
+    }
+    output.close()
   }
 }
