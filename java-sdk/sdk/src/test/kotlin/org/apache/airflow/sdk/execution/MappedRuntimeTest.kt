@@ -326,6 +326,11 @@ internal class MappedRuntimeTest {
 
       assertEquals(expected, state(result), "$outcome shouldRetry=$shouldRetry")
       assertEquals(false, ran, "$outcome shouldRetry=$shouldRetry")
+      assertEquals(
+        if (expected == TaskState.State.FAILED) "Failed to resolve the task's arguments: no such file" else null,
+        (result as TaskState).error,
+        "$outcome shouldRetry=$shouldRetry",
+      )
     }
     val retried =
       run(
@@ -334,6 +339,32 @@ internal class MappedRuntimeTest {
         details(shouldRetry = true),
       )
     assertInstanceOf(RetryTask::class.java, retried)
+    assertEquals("Failed to resolve the task's arguments: boom", (retried as RetryTask).error)
+  }
+
+  private fun resolving() = ResolvingTransport { resolved(literal("bucket", "raw"), literal("path", "b")) }
+
+  @Test
+  @DisplayName("Should report a failed argument binding that has no message with the text of the failure it is")
+  fun shouldReportAnEmptyBindingFailureMessage() {
+    val cases =
+      listOf(
+        Triple(ArgBindingsFailed.Outcome.FAIL, false, TaskState.State.FAILED),
+        Triple(ArgBindingsFailed.Outcome.FAIL_WITHOUT_RETRY, false, TaskState.State.FAILED),
+      )
+    for ((outcome, shouldRetry, expected) in cases) {
+      ProbeTask.body = { _, _ -> throw ArgBindingFailure(outcome, "") }
+
+      val result = run(bundleOf(listOf("bucket", "path"), defaultInputs), resolving(), details(shouldRetry = shouldRetry))
+
+      assertEquals(expected, state(result), "$outcome")
+      assertEquals("Failed to resolve the task's arguments", (result as TaskState).error, "$outcome")
+    }
+    ProbeTask.body = { _, _ -> throw ArgBindingFailure(ArgBindingsFailed.Outcome.FAIL, "") }
+
+    val retried = run(bundleOf(listOf("bucket", "path"), defaultInputs), resolving(), details(shouldRetry = true))
+
+    assertEquals("Failed to resolve the task's arguments", (retried as RetryTask).error)
   }
 
   @Test

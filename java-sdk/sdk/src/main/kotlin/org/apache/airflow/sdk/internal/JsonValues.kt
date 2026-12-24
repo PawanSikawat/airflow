@@ -65,6 +65,26 @@ internal fun String.hasLoneSurrogate(): Boolean =
       (c.isLowSurrogate() && (i == 0 || !this[i - 1].isHighSurrogate()))
   }
 
+/** This string with each lone surrogate replaced by U+FFFD, which has a UTF-8 encoding where a lone one has none. */
+internal fun String.replaceLoneSurrogates(): String {
+  if (!hasLoneSurrogate()) return this
+  val replaced = StringBuilder(length)
+  var i = 0
+  while (i < length) {
+    val c = this[i]
+    when {
+      c.isHighSurrogate() && i + 1 < length && this[i + 1].isLowSurrogate() -> {
+        replaced.append(c).append(this[i + 1])
+        i++
+      }
+      c.isSurrogate() -> replaced.append('\uFFFD')
+      else -> replaced.append(c)
+    }
+    i++
+  }
+  return replaced.toString()
+}
+
 /** Refuses a string with a lone surrogate, which MessagePack would write as `?`; [label] says where it is. */
 internal fun requireEncodable(
   label: String,

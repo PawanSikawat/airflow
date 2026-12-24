@@ -42,6 +42,7 @@ import org.apache.airflow.sdk.execution.comm.TaskState
 import org.apache.airflow.sdk.internal.MappedArgs
 import org.apache.airflow.sdk.internal.OperatorSpec
 import org.apache.airflow.sdk.internal.hasLoneSurrogate
+import org.apache.airflow.sdk.internal.replaceLoneSurrogates
 import org.apache.airflow.sdk.provider.BaseSensor
 import org.apache.airflow.sdk.readLoop
 import org.apache.airflow.sdk.readLoopContext
@@ -64,12 +65,15 @@ internal object TaskResult {
     it.renderedMapIndex = renderedMapIndex
   }
 
+  /** A retry that carries [error], the text of the failure. */
   fun retry(
+    error: String,
     endDate: OffsetDateTime = OffsetDateTime.now(),
     renderedMapIndex: String? = null,
   ) = RetryTask().also {
     it.endDate = endDate
     it.renderedMapIndex = renderedMapIndex
+    it.error = error.replaceLoneSurrogates()
   }
 
   /** The run of a sensor that is not done: Airflow runs the task again at [at], and the run ends here. */
@@ -86,14 +90,29 @@ internal object TaskResult {
     state: TaskState.State,
     endDate: OffsetDateTime = OffsetDateTime.now(),
     renderedMapIndex: String? = null,
+    error: String? = null,
   ) = TaskState().also {
     it.state = state
     it.endDate = endDate
     it.renderedMapIndex = renderedMapIndex
+    it.error = error?.replaceLoneSurrogates()
   }
 
-  fun failure(shouldRetry: Boolean) = if (shouldRetry) retry() else of(TaskState.State.FAILED)
+  /** A task that failed, with [error] as the text of the failure. */
+  fun failed(error: String) = of(TaskState.State.FAILED, error = error)
+
+  /**
+   * How a failure ends: a retry when [shouldRetry], else a failed task. The supervisor keeps [error] and does not
+   * send it to Airflow.
+   */
+  fun failure(
+    shouldRetry: Boolean,
+    error: String,
+  ) = if (shouldRetry) retry(error) else failed(error)
 }
+
+/** The text a failure reports as its error: the message of the exception, or its class name when it has none. */
+internal fun Throwable.errorText(): String = message?.takeIf { it.isNotEmpty() } ?: javaClass.name
 
 /**
  * Records what a deciding task chose: the choice is written before the skip so that a cleared case is skipped again,
@@ -130,30 +149,28 @@ private fun runLoopGate(
 ): Any {
   val loop = readLoopContext(request)
   if (loop == null) {
-    TaskRunner.logger.error(
+    val message =
       "Task is the gate of a task loop, but Airflow ran it with no loop context; the Dag version it ran " +
-        "against does not declare the loop",
-      mapOf("ti" to request.ti),
-    )
-    return TaskResult.of(TaskState.State.FAILED)
+        "against does not declare the loop"
+    TaskRunner.logger.error(message, mapOf("ti" to request.ti))
+    return TaskResult.failed(message)
   }
   // A gate written in Java can return null although check() declares a LoopDecision.
   val decision: LoopDecision? =
     if (gate is FixedCountGate) LoopDecision(loop.index >= loop.maxIterations) else gate.check(context, client)
   if (decision == null) {
-    TaskRunner.logger.error("The gate of a task loop returned no LoopDecision", mapOf("ti" to request.ti))
-    return TaskResult.of(TaskState.State.FAILED)
+    val message = "The gate of a task loop returned no LoopDecision"
+    TaskRunner.logger.error(message, mapOf("ti" to request.ti))
+    return TaskResult.failed(message)
   }
   // An empty reason is no reason, as Python's `result.reason or None` makes it.
   val reason = decision.reason?.takeIf { it.isNotEmpty() }
   reason?.let { reason ->
     // A NUL is refused by core, and a lone surrogate has no UTF-8 encoding and would be stored as `?`.
     if ('\u0000' in reason || reason.hasLoneSurrogate()) {
-      TaskRunner.logger.error(
-        "The reason of a loop decision cannot hold a NUL character or a lone surrogate",
-        mapOf("ti" to request.ti),
-      )
-      return TaskResult.of(TaskState.State.FAILED)
+      val message = "The reason of a loop decision cannot hold a NUL character or a lone surrogate"
+      TaskRunner.logger.error(message, mapOf("ti" to request.ti))
+      return TaskResult.failed(message)
     }
   }
   val payload =
@@ -163,11 +180,9 @@ private fun runLoopGate(
     }
   val suffix = reason?.let { ": $it" } ?: ""
   if (!decision.stop && loop.index >= loop.maxIterations) {
-    TaskRunner.logger.error(
-      "Loop condition remained false at max_iterations=${loop.maxIterations}$suffix",
-      mapOf("ti" to request.ti),
-    )
-    return TaskResult.of(TaskState.State.FAILED).also { it.loopDecision = payload }
+    val message = "Loop condition remained false at max_iterations=${loop.maxIterations}$suffix"
+    TaskRunner.logger.error(message, mapOf("ti" to request.ti))
+    return TaskResult.failed(message).also { it.loopDecision = payload }
   }
   TaskRunner.logger.info(
     "Loop iteration ${loop.index}: ${if (decision.stop) "stop" else "continue"}$suffix",
@@ -245,7 +260,7 @@ internal object TaskRunner {
           "Error triggering Dag run",
           mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()),
         )
-        TaskResult.failure(request.tiContext.shouldRetry && e !is NonRetryableException)
+        TaskResult.failure(request.tiContext.shouldRetry && e !is NonRetryableException, e.errorText())
       }
     }
     // Only a TriggerDagRun task defers, so no other task has a deferral to resume from. A next_method on one means Airflow
@@ -255,11 +270,9 @@ internal object TaskRunner {
     // for a retry, so a retry runs the task from the start.
     (request.tiContext?.nextMethod as? String)?.takeIf { it.isNotEmpty() }?.let { nextMethod ->
       val kwargs = request.tiContext?.nextKwargs as? Map<*, *> ?: emptyMap<Any?, Any?>()
-      logger.error(
-        "Task cannot resume a deferral",
-        mapOf("task_id" to request.ti.taskId, "next_method" to nextMethod, "error" to TriggerRunner.resumeFailure(nextMethod, kwargs)),
-      )
-      return TaskResult.failure(request.tiContext?.shouldRetry == true)
+      val error = TriggerRunner.resumeFailure(nextMethod, kwargs)
+      logger.error("Task cannot resume a deferral", mapOf("task_id" to request.ti.taskId, "next_method" to nextMethod, "error" to error))
+      return TaskResult.failure(request.tiContext?.shouldRetry == true, error)
     }
     step(request, Steps.RESOLVE)
     val operatorSpec = taskDef.operatorTask?.spec
@@ -274,20 +287,20 @@ internal object TaskRunner {
           mapOf("ti" to request.ti, "taskClass" to definition.name, "error" to cause, "trace" to cause.stackTraceToString()),
         )
         // Retrying cannot help: instantiation fails the same way on every try.
-        return TaskResult.failure(shouldRetry = false)
+        return TaskResult.failure(shouldRetry = false, cause.errorText())
       } catch (e: ReflectiveOperationException) {
         logger.error(
           "Cannot instantiate task class. A task class must be public, concrete, and declare a public no-argument constructor",
           mapOf("ti" to request.ti, "taskClass" to definition.name, "error" to e, "trace" to e.stackTraceToString()),
         )
-        return TaskResult.failure(shouldRetry = false)
+        return TaskResult.failure(shouldRetry = false, "Cannot instantiate task class ${definition.name}: ${e.errorText()}")
       } catch (e: Throwable) {
         // A valid class can still fail to initialize (static initializer, linkage); a fresh JVM may succeed.
         logger.error(
           "Error initializing task class",
           mapOf("ti" to request.ti, "taskClass" to definition.name, "error" to e, "trace" to e.stackTraceToString()),
         )
-        return TaskResult.failure(request.tiContext.shouldRetry)
+        return TaskResult.failure(request.tiContext.shouldRetry, e.errorText())
       }
     return try {
       lifecycle(request, taskDef, declaredAssets(bundle, request, taskDef), instance, operatorSpec, client, cancellation, env)
@@ -420,12 +433,14 @@ internal object TaskRunner {
             TaskResult.of(TaskState.State.SKIPPED)
           }
           ArgBindingsFailed.Outcome.FAIL -> {
-            logger.error(e.message ?: "Failed to resolve the task's arguments", mapOf("ti" to request.ti))
-            TaskResult.failure(request.tiContext.shouldRetry)
+            val message = e.message?.takeIf { it.isNotEmpty() } ?: "Failed to resolve the task's arguments"
+            logger.error(message, mapOf("ti" to request.ti))
+            TaskResult.failure(request.tiContext.shouldRetry, message)
           }
           ArgBindingsFailed.Outcome.FAIL_WITHOUT_RETRY -> {
-            logger.error(e.message ?: "Failed to resolve the task's arguments", mapOf("ti" to request.ti))
-            TaskResult.failure(shouldRetry = false)
+            val message = e.message?.takeIf { it.isNotEmpty() } ?: "Failed to resolve the task's arguments"
+            logger.error(message, mapOf("ti" to request.ti))
+            TaskResult.failure(shouldRetry = false, message)
           }
         }
       // Not a failure, so nothing is logged as one; Python's task runner logs the same line at info.
@@ -446,7 +461,7 @@ internal object TaskRunner {
         // The serve coroutine's own cancellation cannot reach this blocking call, so the exception comes
         // from the task.
         logger.error("Error executing task", mapOf("ti" to request.ti, "error" to e, "trace" to e.stackTraceToString()))
-        TaskResult.failure(request.tiContext.shouldRetry && e !is NonRetryableException)
+        TaskResult.failure(request.tiContext.shouldRetry && e !is NonRetryableException, e.errorText())
       }
     }
 }

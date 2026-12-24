@@ -283,6 +283,7 @@ internal class TriggerRunnerTest {
     val result = run(TriggerDagRun("downstream"), transport)
 
     assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    assertEquals("Dag Run already exists, marking task as failed.", result.error)
     assertEquals(listOf("_link_TriggerDagRunLink"), transport.xComs.map { it.first })
   }
 
@@ -340,6 +341,7 @@ internal class TriggerRunnerTest {
       )
 
     assertInstanceOf(RetryTask::class.java, result)
+    assertTrue((result as RetryTask).error.toString().isNotEmpty(), "a retry reports why")
   }
 
   @Test
@@ -444,6 +446,7 @@ internal class TriggerRunnerTest {
       )
 
     assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    assertTrue(result.error.toString().isNotEmpty(), "a failure reports why")
   }
 
   @Test
@@ -461,6 +464,7 @@ internal class TriggerRunnerTest {
       )
 
     assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    assertEquals("boom", result.error)
   }
 
   @Test
@@ -469,5 +473,6 @@ internal class TriggerRunnerTest {
     val result = run(TriggerDagRun("downstream"), FakeTrigger(), details = startupDetails(nextMethod = "other"))
 
     assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+    assertEquals("Task cannot resume with next_method \"other\"", result.error)
   }
 }

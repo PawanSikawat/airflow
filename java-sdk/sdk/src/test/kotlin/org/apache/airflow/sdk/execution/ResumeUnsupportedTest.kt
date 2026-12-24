@@ -258,8 +258,10 @@ internal class ResumeUnsupportedTest {
   ) {
     if (shouldRetry) {
       assertInstanceOf(RetryTask::class.java, result)
+      assertTrue((result as RetryTask).error.toString().isNotEmpty(), "a retry reports why")
     } else {
       assertEquals(TaskState.State.FAILED, (result as TaskState).state)
+      assertTrue(result.error.toString().isNotEmpty(), "a failure reports why")
     }
   }
 
@@ -306,6 +308,7 @@ internal class ResumeUnsupportedTest {
           val (result, asked) = kind.run(this, name, null, retry)
 
           failed(result, retry)
+          assertEquals("Task cannot resume with next_method \"$name\"", (result as? TaskState)?.error ?: (result as RetryTask).error)
           assertEquals(0, Ran.constructed.get(), "${kind.name}: constructed")
           assertEquals(0, Ran.executed.get(), "${kind.name} $name")
           assertEquals(emptyList<String>(), asked.requests, "${kind.name}: nothing is asked of Airflow")

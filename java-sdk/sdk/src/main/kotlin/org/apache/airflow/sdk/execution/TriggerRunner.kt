@@ -111,7 +111,7 @@ internal object TriggerRunner {
         return TaskResult.of(TaskState.State.SKIPPED)
       }
       logger.error("Dag Run already exists, marking task as failed.", mapOf("dag_id" to trigger.dagId))
-      return TaskResult.of(TaskState.State.FAILED)
+      return TaskResult.failed("Dag Run already exists, marking task as failed.")
     }
     logger.info("Dag Run triggered successfully.", mapOf("trigger_dag_id" to trigger.dagId))
     client.setXCom(RUN_ID_XCOM_KEY, runId)
@@ -251,7 +251,7 @@ internal object TriggerRunner {
     message: String,
   ): Any {
     logger.error(message)
-    return TaskResult.failure(request.tiContext?.shouldRetry == true)
+    return TaskResult.failure(request.tiContext?.shouldRetry == true, message)
   }
 
   private fun allowedStates(trigger: TriggerDagRun): List<String> =

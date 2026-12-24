@@ -242,17 +242,30 @@ class LoopGateTest {
         Triple(NulReason::class.java, 1, null),
         Triple(LoneSurrogateReason::class.java, 1, null),
       )
-    for ((gate, index, sent) in cases) {
+    val errors =
+      listOf(
+        "Loop condition remained false at max_iterations=3: error 0.5",
+        "Task is the gate of a task loop, but Airflow ran it with no loop context; the Dag version it ran against does not declare the loop",
+        "The gate of a task loop returned no LoopDecision",
+        "The reason of a loop decision cannot hold a NUL character or a lone surrogate",
+        "The reason of a loop decision cannot hold a NUL character or a lone surrogate",
+      )
+    for ((case, error) in cases.zip(errors)) {
+      val (gate, index, sent) = case
       val result = run(gate, index, shouldRetry = true)
       Assertions.assertInstanceOf(TaskState::class.java, result, "${gate.simpleName} at $index")
       Assertions.assertEquals(TaskState.State.FAILED, (result as TaskState).state)
       Assertions.assertEquals(sent, result.loopDecision, "${gate.simpleName} at $index")
+      Assertions.assertEquals(error, result.error, "${gate.simpleName} at $index")
     }
   }
 
   @Test
   fun `a gate whose until task throws retries`() {
-    Assertions.assertInstanceOf(RetryTask::class.java, run(FailingUntil::class.java, 1, shouldRetry = true))
+    val result = run(FailingUntil::class.java, 1, shouldRetry = true)
+
+    Assertions.assertInstanceOf(RetryTask::class.java, result)
+    Assertions.assertNotNull((result as RetryTask).error)
   }
 
   @Test

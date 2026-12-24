@@ -457,6 +457,105 @@ class TaskTest {
   }
 
   @Test
+  @DisplayName("Should report the message of the exception as the error of a failed task, and as that of a retry")
+  fun shouldReportTheErrorOfAFailedOrRetriedTask() {
+    val failed = runTask(bundleWith("failing", FailingTask::class.java), startupDetails(taskId = "failing"), noOpClient())
+    val details = startupDetails(taskId = "failing")
+    details.tiContext?.shouldRetry = true
+    val retried = runTask(bundleWith("failing", FailingTask::class.java), details, noOpClient())
+
+    Assertions.assertEquals("boom", (failed as TaskState).error)
+    Assertions.assertEquals("boom", (retried as RetryTask).error)
+  }
+
+  @Test
+  @DisplayName("Should report the class name when the exception has no message, an empty one included")
+  fun shouldReportTheClassNameWhenThereIsNoMessage() {
+    for ((thrown, expected) in listOf(
+      IllegalStateException() to "java.lang.IllegalStateException",
+      IllegalStateException("") to "java.lang.IllegalStateException",
+      NoClassDefFoundError() to "java.lang.NoClassDefFoundError",
+    )) {
+      val result =
+        runTask(
+          bundleWith("throws", ThrowsTask::class.java),
+          startupDetails(taskId = "throws").also { ThrowsTask.thrown = thrown },
+          noOpClient(),
+        )
+
+      Assertions.assertEquals(expected, (result as TaskState).error, thrown.toString())
+    }
+  }
+
+  @Test
+  @DisplayName("Should report the message of the exception thrown, not that of its cause, and not cut short")
+  fun shouldReportTheOuterMessageInFull() {
+    val long = "x".repeat(100_000)
+    for ((thrown, expected) in listOf(
+      RuntimeException("outer", IllegalStateException("inner")) to "outer",
+      RuntimeException(long) to long,
+    )) {
+      ThrowsTask.thrown = thrown
+      val result = runTask(bundleWith("throws", ThrowsTask::class.java), startupDetails(taskId = "throws"), noOpClient())
+
+      Assertions.assertEquals(expected, (result as TaskState).error)
+    }
+  }
+
+  @Test
+  @DisplayName("Should replace a lone surrogate of the message with U+FFFD, which the supervisor decodes without a guard")
+  fun shouldReplaceALoneSurrogateInTheError() {
+    ThrowsTask.thrown = IllegalStateException("bad \ud800 and \udc00 but \ud83d\ude00 is fine")
+    val failed = runTask(bundleWith("throws", ThrowsTask::class.java), startupDetails(taskId = "throws"), noOpClient())
+    val details = startupDetails(taskId = "throws")
+    details.tiContext?.shouldRetry = true
+    val retried = runTask(bundleWith("throws", ThrowsTask::class.java), details, noOpClient())
+
+    Assertions.assertEquals("bad \ufffd and \ufffd but \ud83d\ude00 is fine", (failed as TaskState).error)
+    Assertions.assertEquals("bad \ufffd and \ufffd but \ud83d\ude00 is fine", (retried as RetryTask).error)
+  }
+
+  @Test
+  @DisplayName("Should report what failed before the task ran: the constructor, the class, an argument binding, a trigger")
+  fun shouldReportTheErrorOfAFailureBeforeTheTaskRan() {
+    fun errorOf(
+      taskId: String,
+      taskClass: Class<out Task>,
+    ) = (runTask(bundleWith(taskId, taskClass), startupDetails(taskId = taskId), noOpClient()) as TaskState).error
+
+    Assertions.assertEquals("constructor boom", errorOf("throwing", ThrowingConstructorTask::class.java))
+    Assertions.assertTrue(
+      errorOf(
+        "uninstantiable",
+        NoDefaultConstructorTask::class.java,
+      ).toString().startsWith("Cannot instantiate task class ${NoDefaultConstructorTask::class.java.name}: "),
+    )
+    Assertions.assertEquals("java.lang.ExceptionInInitializerError", errorOf("static_init", StaticInitFailureTask::class.java))
+
+    val details = startupDetails(taskId = "binds")
+    details.tiContext?.argBindings = listOf(mapOf("kind" to "mystery", "name" to "x"))
+    val binding = runTask(bundleWith("binds", BindsOneArgument::class.java), details, Client(details, RecordingTransport()))
+    Assertions.assertTrue((binding as TaskState).error.toString().contains("mystery"), "${binding.error}")
+
+    val trigger = RecordingTransport().also { it.triggerFailure = IllegalStateException("trigger boom") }
+    val triggered = runTask(triggerBundle(), startupDetails(taskId = "trigger"), Client(startupDetails("trigger"), trigger))
+    Assertions.assertEquals("trigger boom", (triggered as TaskState).error)
+  }
+
+  @Test
+  @DisplayName("Should report no error for a skipped task or a removed one")
+  fun shouldReportNoErrorWhenTheTaskDidNotFail() {
+    ThrowsTask.thrown = AirflowSkipException("skip it")
+    val skipped = runTask(bundleWith("throws", ThrowsTask::class.java), startupDetails(taskId = "throws"), noOpClient())
+    val removed = runTask(bundleWith("other", SuccessTask::class.java), startupDetails(taskId = "missing"), noOpClient())
+
+    Assertions.assertEquals(TaskState.State.SKIPPED, (skipped as TaskState).state)
+    Assertions.assertNull(skipped.error)
+    Assertions.assertEquals(TaskState.State.REMOVED, (removed as TaskState).state)
+    Assertions.assertNull(removed.error)
+  }
+
+  @Test
   @DisplayName("Should call onKill of a StoppableTask on a stop signal during execute, with isCancelled already true")
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
   fun shouldCallOnKillOfAStoppableTaskThroughTheRunner() =
@@ -1073,6 +1172,18 @@ class TaskTest {
       context: Context,
       client: Client,
     ): Unit = throw IllegalStateException("wrapped", AirflowSkipException("not the task's own"))
+  }
+
+  /** Throws [thrown], which a test sets. */
+  class ThrowsTask : Task {
+    override fun execute(
+      context: Context,
+      client: Client,
+    ): Unit = throw thrown
+
+    companion object {
+      var thrown: Throwable = IllegalStateException()
+    }
   }
 
   class FailingTask : Task {
