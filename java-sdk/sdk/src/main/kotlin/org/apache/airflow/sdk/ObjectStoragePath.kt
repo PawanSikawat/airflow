@@ -19,6 +19,10 @@
 
 package org.apache.airflow.sdk
 
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize
+import com.fasterxml.jackson.databind.annotation.JsonSerialize
+import org.apache.airflow.sdk.internal.ObjectStoragePathDeserializer
+import org.apache.airflow.sdk.internal.ObjectStoragePathSerializer
 import org.apache.airflow.sdk.internal.copyJson
 import org.apache.airflow.sdk.internal.hasLoneSurrogate
 
@@ -49,7 +53,18 @@ import org.apache.airflow.sdk.internal.hasLoneSurrogate
  * only the JSON form carries it. A scheme with no storage backend in this SDK builds a path and fails when it is read or written, where
  * Python refuses it when the path is built. The storage options `conn_id` and `protocol` are refused, because Python's
  * `ObjectStoragePath` takes them as arguments of its own and cannot read an envelope that has them.
+ *
+ * Wherever the SDK writes a value as JSON, which includes a task's result and [Client.setXCom], a path is written as
+ * Python's serde writes an `ObjectStoragePath`, so that a task of any language reads it back as a path:
+ * `{"__classname__": "airflow.sdk.io.path.ObjectStoragePath", "__version__": 1, "__data__": {"path": the text of the
+ * path, "conn_id": the connection or `null`, "kwargs": the storage options in key order}}`. `kwargs` is always
+ * written, as Python writes it, so the bytes of a path are the ones Python writes for it. A `float` option is written
+ * as a float, as Python writes it. A path is read back wherever the SDK reads a value as a type: a task parameter, a
+ * field of a bean or a record, [Client.getXCom] with the class, and an element of an [XComSequence]. A value read with
+ * no type is the map, as for any other value.
  */
+@JsonSerialize(using = ObjectStoragePathSerializer::class)
+@JsonDeserialize(using = ObjectStoragePathDeserializer::class)
 class ObjectStoragePath private constructor(
   private val protocol: String,
   private val connId: String?,
@@ -206,6 +221,14 @@ class ObjectStoragePath private constructor(
 
   override fun hashCode(): Int = toString().hashCode()
 
+  /** The Python serde envelope of the path, as the maps and values that [ObjectStoragePathSerializer] writes. */
+  internal fun toEnvelope(): Map<String, Any?> =
+    linkedMapOf(
+      "__classname__" to ENVELOPE_CLASSNAME,
+      "__version__" to ENVELOPE_VERSION,
+      "__data__" to linkedMapOf("path" to toString(), "conn_id" to connId, "kwargs" to options),
+    )
+
   private fun withKey(key: String) = ObjectStoragePath(protocol, connId, container, key, options)
 
   /**
@@ -216,6 +239,10 @@ class ObjectStoragePath private constructor(
   internal fun fsPath(): String = "$container/${key.trimEnd('/')}"
 
   companion object {
+    /** What Python's serde writes for the class of a path, and the version of the layout it writes. */
+    internal const val ENVELOPE_CLASSNAME = "airflow.sdk.io.path.ObjectStoragePath"
+    internal const val ENVELOPE_VERSION = 1
+
     /**
      * The path for [url], which is `scheme://[conn_id@]container/key`, such as `s3://aws_default@bucket/key`, or an
      * absolute file path such as `/tmp/x`. The part before the last `@` of the authority is the connection, and a path
@@ -251,8 +278,21 @@ class ObjectStoragePath private constructor(
       storageOptions: Map<String, @JvmSuppressWildcards Any?>?,
     ): ObjectStoragePath {
       val parsed = parse(notNull("ObjectStoragePath.of", "url", url))
-      connId?.let { checkConnId(OF, it, parsed.path.protocol) }
-      return with(parsed.path) { ObjectStoragePath(protocol, connId ?: this.connId, container, key, copyStorageOptions(storageOptions)) }
+      return assemble(parsed, connId, copyStorageOptions(storageOptions), OF)
+    }
+
+    /**
+     * The path that [parsed] read, with [connId] in place of the connection of the URL unless it is `null`, and
+     * [options]. [connId] gets the checks of a URL, with the errors in the spelling of [type].
+     */
+    internal fun assemble(
+      parsed: Parsed,
+      connId: String?,
+      options: Map<String, Any?>,
+      type: String,
+    ): ObjectStoragePath {
+      connId?.let { checkConnId(type, it, parsed.path.protocol) }
+      return with(parsed.path) { ObjectStoragePath(protocol, connId ?: this.connId, container, key, options) }
     }
 
     private const val OF = "ObjectStoragePath.of"
@@ -439,7 +479,7 @@ class ObjectStoragePath private constructor(
       )
 
     /** The first key of [options] that Python's `ObjectStoragePath` takes as an argument of its own, or `null`. */
-    internal fun reservedOption(options: Map<*, *>): String? = reservedOptions.keys.firstOrNull { it in options }
+    internal fun reservedOption(options: Map<String, Any?>): String? = reservedOptions.keys.firstOrNull { it in options }
 
     internal fun reservedOptionHint(key: String): String = reservedOptions.getValue(key)
 
@@ -449,14 +489,17 @@ class ObjectStoragePath private constructor(
       reservedOption(options)?.let { reserved ->
         throw IllegalArgumentException("$OF: the storage options have \"$reserved\"; ${reservedOptionHint(reserved)}")
       }
-      val copied =
-        try {
-          copyJson("storage options", options)
-        } catch (e: IllegalArgumentException) {
-          throw IllegalArgumentException("$OF: storage options must be JSON: ${e.message}")
-        }
+      return try {
+        copyJsonOptions(options)
+      } catch (e: IllegalArgumentException) {
+        throw IllegalArgumentException("$OF: storage options must be JSON: ${e.message}")
+      }
+    }
+
+    /** [options] copied as JSON and sorted by key. */
+    internal fun copyJsonOptions(options: Map<String, Any?>): Map<String, Any?> {
       @Suppress("UNCHECKED_CAST")
-      return copied as Map<String, Any?>
+      return copyJson("storage options", options) as Map<String, Any?>
     }
   }
 }
