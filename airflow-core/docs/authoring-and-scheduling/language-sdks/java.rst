@@ -403,6 +403,17 @@ name and its URI as Airflow stores it, so the object need not be the one that de
 and another URI is another asset. The SDK asks the supervisor to normalize a URI it does not already have, once for
 each URI.
 
+``Context.triggeringAssetEvents(asset)`` lists the events that caused the Dag run, as a Python task reads
+``triggering_asset_events``. Airflow puts them in the run's start-up details, so an ``AssetAlias`` asks for nothing,
+and an ``Asset`` asks only to normalize a URI the task does not already have. The list is empty for an asset the run
+has no event for, as in Python, and a reference that points at no asset throws ``IllegalStateException``:
+
+.. code-block:: java
+
+    for (TriggeringAssetEvent event : context.triggeringAssetEvents(orders)) {
+      Object rows = event.getExtra().get("rows");
+    }
+
 .. note::
 
    * Python sends the event of an asset that is not an outlet of the task, and Airflow drops it. The SDK logs an
@@ -418,6 +429,11 @@ each URI.
      fails at the last iteration.
    * A task of a Dag that Airflow runs with no ``task_assets`` in the run context, which is an API server older than
      the worker, asks the supervisor to normalize the URIs of the assets its Dag declares.
+   * An event of ``triggeringAssetEvents`` has no ``id``, and its asset has no group, because Airflow reports a run's
+     events without them. It has the names of the aliases it arrived through.
+   * An ``Asset`` matches an event by its name and its URI as Airflow stores it, so one with the name of an event's
+     asset and another URI does not match. A URI that is not one of the task's own, or of the Dag's schedule, is
+     normalized by the supervisor once, so that it matches the events as Python's ``Asset`` does.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -2111,8 +2127,8 @@ Limitations
 
 * **A Dag declared in Java cannot express everything.** Dag params have no Java form. Declare such a Dag
   in Python, and implement its tasks in Java with :func:`@task.stub <airflow.sdk.task.stub>`.
-* **A task cannot use all of its assets at run time.** It cannot read inlet events or the events that triggered the
-  run, or use the asset state store. A Dag cannot define an asset-producing task or a trigger written in Java.
+* **A task cannot use all of its assets at run time.** It cannot read inlet events or use the asset state store. A Dag
+  cannot define an asset-producing task or a trigger written in Java.
 * **Not every task can be mapped.** Mapped task groups, mapped ``TriggerDagRun`` tasks, mapped conditions, switches
   and loop gates, and a mapped task on the interface surface (``DagDef.task``) have no Java form, and neither does
   ``expand_kwargs``: declare a record or class parameter and expand over objects instead.

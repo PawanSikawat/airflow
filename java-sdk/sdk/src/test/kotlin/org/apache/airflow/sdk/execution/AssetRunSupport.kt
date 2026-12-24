@@ -26,10 +26,14 @@ import org.apache.airflow.sdk.Context
 import org.apache.airflow.sdk.DagDef
 import org.apache.airflow.sdk.FakeXComTransport
 import org.apache.airflow.sdk.Task
+import org.apache.airflow.sdk.execution.comm.AssetAliasReferenceAssetEventDagRun
+import org.apache.airflow.sdk.execution.comm.AssetEventDagRunReference
 import org.apache.airflow.sdk.execution.comm.AssetProfile
+import org.apache.airflow.sdk.execution.comm.AssetReferenceAssetEventDagRun
 import org.apache.airflow.sdk.execution.comm.AssetResult
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
+import java.time.OffsetDateTime
 import java.util.UUID
 
 /** A task that records that it ran, and what it was given. */
@@ -82,16 +86,48 @@ internal fun taskAssetsWire(
   schedule: List<Map<String, Any?>> = emptyList(),
 ): Map<String, Any?> = linkedMapOf("inlets" to inlets, "outlets" to outlets, "schedule_assets" to schedule)
 
+/** One of the events that caused the Dag run, as the run context lists it. */
+internal fun consumedEvent(
+  name: String,
+  uri: String,
+  extra: Map<String, Any?> = emptyMap(),
+  aliases: List<String> = emptyList(),
+  timestamp: String = "2026-11-22T10:00:00Z",
+  sourceTaskId: String? = "produce",
+  sourceDagId: String? = "producer",
+  sourceRunId: String? = "run_1",
+  sourceMapIndex: Int? = -1,
+  partitionKey: String? = null,
+): AssetEventDagRunReference =
+  AssetEventDagRunReference().also {
+    it.asset =
+      AssetReferenceAssetEventDagRun().also { asset ->
+        asset.name = name
+        asset.uri = uri
+        asset.extra = extra
+      }
+    it.extra = extra
+    it.sourceTaskId = sourceTaskId
+    it.sourceDagId = sourceDagId
+    it.sourceRunId = sourceRunId
+    it.sourceMapIndex = sourceMapIndex
+    it.sourceAliases = aliases.map { alias -> AssetAliasReferenceAssetEventDagRun().also { ref -> ref.name = alias } }
+    it.timestamp = OffsetDateTime.parse(timestamp)
+    it.partitionKey = partitionKey
+  }
+
 /** The details of a run of [taskId], with the assets [taskAssets] unless it is null, which is a run on an older API server. */
 internal fun assetDetails(
   taskId: String,
   taskAssets: Map<String, Any?>?,
   shouldRetry: Boolean = false,
   dagId: String = "test_dag",
+  consumed: List<AssetEventDagRunReference> = emptyList(),
 ): StartupDetails =
   operatorDetails(taskId, kwargs = null, shouldRetry = shouldRetry).also {
     it.ti.dagId = dagId
     it.tiContext.dagRun.dagId = dagId
+    it.tiContext.dagRun.consumedAssetEvents = consumed
     it.tiContext.taskAssets = taskAssets
   }
 

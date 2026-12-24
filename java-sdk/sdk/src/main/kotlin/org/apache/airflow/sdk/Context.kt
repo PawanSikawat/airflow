@@ -318,6 +318,27 @@ data class Context(
     return assets.outletEvents(notNull("Context.outletEvents", "asset", asset))
   }
 
+  /**
+   * The events that caused this Dag run, for [asset]: those of the asset itself, or, for an [AssetAlias], those that
+   * arrived through it. Airflow lists them in the run's start-up details, so no request is made for an asset or an
+   * alias. An `Asset` matches an event by name and URI, so one of the name of an event's asset and another URI does
+   * not match; a URI that is not one of the task's own, or of the Dag's schedule, is normalized by the supervisor
+   * once. A reference is looked up once and matched with the asset it points at, as in Python.
+   *
+   * @param asset An asset, an alias or a reference. It need not be an inlet or an outlet, nor be in the Dag's
+   *    schedule.
+   * @return The events, in the order Airflow lists them. The list is empty when the run had no event for [asset], as
+   *    for a run that nothing triggered, as Python's accessor, which is a `defaultdict`, answers.
+   * @throws IllegalStateException if [asset] is a reference that points at no asset, or this context was not made by
+   *    the runtime of a task.
+   * @throws IllegalArgumentException if [asset] is `null`.
+   */
+  fun triggeringAssetEvents(asset: AssetLike?): List<TriggeringAssetEvent> {
+    val assets =
+      runAssets ?: throw IllegalStateException("Context.triggeringAssetEvents: this context has no task assets; the runtime sets them")
+    return assets.triggeringEvents(notNull("Context.triggeringAssetEvents", "asset", asset))
+  }
+
   // Set by the runtime for a task that runs in a task loop. A failed read is not kept, so a second call asks again.
   internal var loopReader: Lazy<Loop<Any?>>? = null
 

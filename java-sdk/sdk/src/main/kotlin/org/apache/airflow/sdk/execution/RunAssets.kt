@@ -23,17 +23,21 @@ import org.apache.airflow.sdk.ApiError
 import org.apache.airflow.sdk.Asset
 import org.apache.airflow.sdk.AssetAlias
 import org.apache.airflow.sdk.AssetCondition
+import org.apache.airflow.sdk.AssetEventAsset
 import org.apache.airflow.sdk.AssetExpression
 import org.apache.airflow.sdk.AssetLike
 import org.apache.airflow.sdk.AssetRef
 import org.apache.airflow.sdk.OutletEventAccessor
 import org.apache.airflow.sdk.Timetable
+import org.apache.airflow.sdk.TriggeringAssetEvent
+import org.apache.airflow.sdk.execution.comm.AssetEventDagRunReference
 import org.apache.airflow.sdk.execution.comm.AssetProfile
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.execution.comm.SucceedTask
 import org.apache.airflow.sdk.internal.TimetableImpl
 import org.apache.airflow.sdk.internal.compareByCodePoint
 import org.apache.airflow.sdk.internal.copyJson
+import org.apache.airflow.sdk.internal.frozenJson
 import org.apache.airflow.sdk.internal.isPythonSpace
 import org.apache.airflow.sdk.internal.requireEncodable
 import org.apache.airflow.sdk.labelOf
@@ -229,6 +233,8 @@ internal class RunAssets(
   private val requests: Client,
   /** The task instance's ID, read only when a request needs it. */
   private val tiId: () -> UUID,
+  /** The events that caused the Dag run, as the run context lists them. */
+  private val consumed: List<AssetEventDagRunReference> = emptyList(),
 ) {
   private val lock = Any()
 
@@ -397,6 +403,47 @@ internal class RunAssets(
     message.outletEvents = outletEventsPayload()
   }
 
+  private val triggering: List<TriggeringAssetEvent> by lazy(LazyThreadSafetyMode.NONE) { consumed.map(::triggeringEventOf) }
+
+  /**
+   * The events that caused the Dag run, for [like]: those of the asset, or those that came through the alias. A
+   * reference is looked up once and matched with the name and URI of the asset it points at.
+   *
+   * @throws IllegalStateException if [like] is a reference that points at no asset.
+   */
+  fun triggeringEvents(like: AssetLike): List<TriggeringAssetEvent> =
+    synchronized(lock) {
+      val events = triggering
+      val matching =
+        when (like) {
+          is AssetAlias -> events.filter { like.name in it.sourceAliases }
+          is Asset -> keyOf(like).let { (name, uri) -> events.filter { it.asset.name == name && it.asset.uri == uri } }
+          is AssetRef -> {
+            val found =
+              lookUp(Profile.of(like))
+                ?: throw IllegalStateException("Context.triggeringAssetEvents: ${labelOf(like)} points at no asset")
+            events.filter { it.asset.name == found.name && it.asset.uri == found.uri }
+          }
+        }
+      java.util.Collections.unmodifiableList(matching)
+    }
+
+  private fun triggeringEventOf(event: AssetEventDagRunReference): TriggeringAssetEvent =
+    TriggeringAssetEvent(
+      timestamp = event.timestamp,
+      extra = frozen(event.extra),
+      asset = AssetEventAsset(event.asset.name, event.asset.uri, null, frozen(event.asset.extra)),
+      sourceDagId = event.sourceDagId as? String,
+      sourceTaskId = event.sourceTaskId as? String,
+      sourceRunId = event.sourceRunId as? String,
+      sourceMapIndex = (event.sourceMapIndex as? Number)?.toInt(),
+      partitionKey = event.partitionKey as? String,
+      sourceAliases = java.util.Collections.unmodifiableList(event.sourceAliases.map { it.name }),
+    )
+
+  @Suppress("UNCHECKED_CAST")
+  private fun frozen(extra: Map<String, Any?>?): Map<String, Any?> = frozenJson(extra ?: emptyMap<String, Any?>()) as Map<String, Any?>
+
   /** The `outlet_events` of the final message, as Python's `_serialize_outlet_events` builds them. */
   fun outletEventsPayload(): List<Map<String, Any?>> =
     synchronized(lock) { recorders.values.filter { it.declared }.flatMap { it.events() } }
@@ -536,6 +583,7 @@ internal class RunAssets(
           normalized = true,
           requests,
           { request.ti.id },
+          consumedOf(request),
         )
       } else {
         RunAssets(
@@ -545,9 +593,16 @@ internal class RunAssets(
           normalized = declared == null,
           requests,
           { request.ti.id },
+          consumedOf(request),
         )
       }
     }
+
+    private fun consumedOf(request: StartupDetails): List<AssetEventDagRunReference> =
+      request.tiContext
+        ?.dagRun
+        ?.consumedAssetEvents
+        .orEmpty()
 
     private fun profilesOf(list: Any?): List<Profile> =
       (list as? List<*>).orEmpty().map { item ->

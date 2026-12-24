@@ -42,6 +42,21 @@ internal fun pythonComparable(value: Any?): Any? =
     else -> value
   }
 
+/**
+ * [value], which Airflow sent, as unmodifiable collections all the way down, in the order it came in, so a task that
+ * is handed the same value twice cannot change what the second call sees.
+ */
+internal fun frozenJson(value: Any?): Any? =
+  when (value) {
+    is Map<*, *> -> {
+      val copy = LinkedHashMap<Any?, Any?>()
+      value.forEach { (key, item) -> copy[key] = frozenJson(item) }
+      java.util.Collections.unmodifiableMap(copy)
+    }
+    is List<*> -> java.util.Collections.unmodifiableList(value.map(::frozenJson))
+    else -> value
+  }
+
 /** Whether the string holds a surrogate that is not half of a pair, which has no UTF-8 encoding. */
 internal fun String.hasLoneSurrogate(): Boolean =
   indices.any { i ->
