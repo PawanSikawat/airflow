@@ -81,8 +81,9 @@ type Meta struct {
 // A task of a binding is added to a Dag as any operator task, and Python runs it with these
 // differences. The worker builds the operator from the arguments only, plus the task's
 // execution_timeout, so the method that adds the task panics when the TaskSpec sets a field that
-// the worker would ignore: DoXComPush, MapIndexTemplate, EmailOnFailure, EmailOnRetry, Inlets and
-// Outlets. The task does not take the queue of the Dag, since the Dag's queue routes to the Go
+// the worker would ignore: DoXComPush, MapIndexTemplate, EmailOnFailure, EmailOnRetry, Inlets,
+// Outlets, OnExecuteCallback, OnSuccessCallback, OnFailureCallback, OnRetryCallback and
+// OnSkippedCallback. The task does not take the queue of the Dag, since the Dag's queue routes to the Go
 // coordinator, and it cannot be mapped. A Python worker only takes a task result for a template
 // field, which is a Templated field here; any other argument takes a literal. An argument that is
 // set is written, even when it equals Python's default.

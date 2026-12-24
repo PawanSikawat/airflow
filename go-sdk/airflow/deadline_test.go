@@ -243,7 +243,7 @@ func TestAnAlertRefusesWhatAirflowCannotReadOrRunAndSaysWhatToDo(t *testing.T) {
 		{
 			"a negative interval", with(func(a *airflow.DeadlineAlert) { a.Interval = -30 * time.Minute }),
 			where + ".Interval is -30m0s, which is before the reference. Python allows it, but " +
-				"Airflow's Dag processor does not accept it for a Lang SDK Dag; use a positive Interval",
+				"Airflow's Dag processor does not accept it for a Lang SDK Dag; use an Interval that is not negative",
 		},
 		{
 			"a name that is not UTF-8", with(func(a *airflow.DeadlineAlert) { a.Name = "sla\xff" }),

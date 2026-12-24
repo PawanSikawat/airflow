@@ -252,8 +252,9 @@ type TaskRef struct {
 //     cannot be written as JSON, or a ResultOf argument names a task of another Dag, a mapped task
 //     or a task that returns no result
 //   - fn is an operator task that Python implements (see [UseOperator]) and the TaskSpec sets
-//     DoXComPush, MapIndexTemplate, EmailOnFailure, EmailOnRetry, Inlets or Outlets, which the
-//     Python worker would ignore
+//     DoXComPush, MapIndexTemplate, EmailOnFailure, EmailOnRetry, Inlets, Outlets,
+//     OnExecuteCallback, OnSuccessCallback, OnFailureCallback, OnRetryCallback or OnSkippedCallback,
+//     which the Python worker would ignore
 //   - an option is nil or is not one that package airflow defines
 //   - opts holds more than one TaskSpec or more than one Inputs
 //   - opts holds a [SensorSpec], which only [DagRef.Sensor] and [TaskGroupRef.Sensor] take
@@ -387,6 +388,17 @@ func (d *DagRef) addTask(
 	// is the one the loop below applies; a second one is refused there.
 	assets, assetsErr := freezeTaskAssets(firstTaskSpec(opts))
 
+	// The deprecation warnings are logged once the task is added, after d.mu is released: a log
+	// handler is author code too. This defer is registered first, so it runs last.
+	var warnings []func()
+	added := false
+	defer func() {
+		if added {
+			for _, warn := range warnings {
+				warn()
+			}
+		}
+	}()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -640,14 +652,18 @@ func (d *DagRef) addTask(
 		wrapped = wrapped.(*bundle.SensorFunction).WithSettings(settings)
 	}
 	spec := copySpec(cfg.spec)
-	warnEmailFields(method, taskID, d.dagID, spec)
+	warnings = append(warnings, func() { warnEmailFields(method, taskID, d.dagID, spec) })
 	if spec.MapIndexTemplate != "" {
-		slog.Warn(fmt.Sprintf(
-			"%s: task %q of Dag %q: TaskSpec.MapIndexTemplate is deprecated and ignored, because "+
-				"nothing renders its Jinja template; label an instance with "+
-				"airflow.SetRenderedMapIndex",
-			method, taskID, d.dagID,
-		))
+		warnings = append(warnings, func() {
+			slog.Warn(fmt.Sprintf(
+				"%s: task %q of Dag %q: TaskSpec.MapIndexTemplate is deprecated and ignored, because "+
+					"nothing renders its Jinja template; label an instance with "+
+					"airflow.SetRenderedMapIndex",
+				method,
+				taskID,
+				d.dagID,
+			))
+		})
 		spec.MapIndexTemplate = ""
 	}
 
@@ -697,6 +713,7 @@ func (d *DagRef) addTask(
 			d.addEdgeLocked(input.ref, task, "")
 		}
 	}
+	added = true
 	return task
 }
 

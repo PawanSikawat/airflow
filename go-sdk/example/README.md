@@ -113,6 +113,9 @@ These Dags are declared entirely in Go:
 | `go_sensors`                                   | `native/sensors.go`           | Sensors: both modes, backoff, timeouts, the three failure flags, and a retry           |
 | `go_sensors_default_timeout`                   | `native/sensors.go`           | A sensor with no timeout, which ends at `[sensors] default_timeout`                    |
 | `go_sensors_class`                             | `native/sensors.go`           | `airflow.BaseSensor` operators: one done with a value, one with a nil value            |
+| `go_native_setup_teardown`                     | `native/setup_teardown.go`    | Setup and teardown tasks, and a task group with its own pair                           |
+| `go_native_teardown_after_failure`             | `native/setup_teardown.go`    | A failed work task, whose teardown still runs                                          |
+| `go_callbacks*` (six Dags)                     | `native/callbacks.go`         | Task and Dag run callbacks, a deadline alert, an interrupted task, one that throws     |
 | `go_resumable`                                 | `native/resumable.go`         | `ExecuteResumable`: a retry reconnects to, resumes or replaces a job after a kill      |
 | `go_object_storage`                            | `native/objectstorage.go`     | `ObjectStoragePath`: paths as XComs and literals, file I/O, copy, move, no backend     |
 | `go_object_storage_stop`                       | `native/objectstorage_e2e.go` | A write that a stopped task interrupts commits nothing                                 |

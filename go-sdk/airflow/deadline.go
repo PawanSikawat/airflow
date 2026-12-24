@@ -76,7 +76,7 @@ func checkDeadlineAlert(where string, alert DeadlineAlert) (map[string]any, erro
 	if alert.Interval < 0 {
 		return nil, fmt.Errorf(
 			"%s.Interval is %s, which is before the reference. Python allows it, but Airflow's Dag "+
-				"processor does not accept it for a Lang SDK Dag; use a positive Interval",
+				"processor does not accept it for a Lang SDK Dag; use an Interval that is not negative",
 			where,
 			alert.Interval,
 		)

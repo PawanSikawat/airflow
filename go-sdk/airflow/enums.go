@@ -125,8 +125,8 @@ const (
 )
 
 // triggerRules, weightRules and dagRunStates list the valid values of TriggerRule, WeightRule and
-// DagRunState. Tests in this package check these lists and the constants above against the
-// Python enums for TriggerRule and WeightRule, and against genmodels for DagRunState and DagRunType.
+// DagRunState. Tests in this package check these lists and the constants above against the Python
+// enums for TriggerRule and WeightRule, and against genmodels for DagRunState and DagRunType.
 var (
 	triggerRules = []TriggerRule{
 		TriggerRuleAllSuccess,
@@ -155,7 +155,8 @@ var (
 // checkTaskSpec rejects a TaskSpec whose TriggerRule is not a TriggerRule constant or whose
 // WeightRule is not a WeightRule constant. An empty TriggerRule or WeightRule is valid and leaves
 // that rule unset. checkTaskSpec also rejects a StartDate or an EndDate that a Python datetime
-// cannot hold, a callback list that holds what a list does not take, and a PriorityWeight that the priority_weight column of task_instance cannot hold.
+// cannot hold, a callback list that holds what a list does not take, and a PriorityWeight that the
+// priority_weight column of task_instance cannot hold.
 func checkTaskSpec(spec TaskSpec) error {
 	if err := checkRule("TriggerRule", "trigger rule", spec.TriggerRule, triggerRules); err != nil {
 		return err

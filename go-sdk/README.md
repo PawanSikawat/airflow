@@ -88,15 +88,20 @@ Airflow reads the bundle like any other Dag file: `go_hello` shows up in the UI,
 
 The [Go SDK guide][guide] covers:
 
-| Topic                                                                                            | Guide section                                  |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
-| Task inputs, options, order-only dependencies, task groups, branching, triggering another Dag    | [Declaring a Dag in Go][declaring-a-dag-in-go] |
-| The `airflow.Context`, the `sdk.Client` and the task state store                                 | [Writing tasks][writing-tasks]                 |
-| `ExecuteResumable`, which makes a retry find its external job again                              | [Resumable jobs][resumable-jobs]               |
-| `airflow.ObjectStoragePath`: reading, writing and copying files, and passing paths between tasks | [Object storage][object-storage]               |
-| Building a bundle with `airflow-go-pack`, and cross-platform builds                              | [Building a bundle][building-a-bundle]         |
-| Where to deploy a bundle, and the `ExecutableCoordinator` options                                | [Deploying][deploying]                         |
-| What a Dag declared in Go cannot do                                                              | [Limitations][limitations]                     |
+| Topic                                                                                                 | Guide section                                                  |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Task inputs, options, order-only dependencies, task groups, branching, triggering another Dag         | [Declaring a Dag in Go][declaring-a-dag-in-go]                 |
+| The `airflow.Context`, the `sdk.Client` and the task state store                                      | [Writing tasks][writing-tasks]                                 |
+| `ExecuteResumable`, which makes a retry find its external job again                                   | [Resumable jobs][resumable-jobs]                               |
+| `airflow.ObjectStoragePath`: reading, writing and copying files, and passing paths between tasks      | [Object storage][object-storage]                               |
+| Mapped tasks: `Expand`, `Map`, `Zip`, `Concat` and reading every result with `XComSequence`           | [Mapping a task][mapping-a-task]                               |
+| Operators with templates, steps and `OnKill`, hooks, and Python provider operators with `UseOperator` | [Writing operators][writing-operators]                         |
+| Sensors that poke until a condition holds, in either mode                                             | [Waiting for a condition][waiting-for-a-condition]             |
+| Assets, aliases, asset schedules and timetables, and asset events and state                           | [Assets and schedules][assets-and-schedules]                   |
+| Callbacks of a task and of a Dag run, and deadline alerts                                             | [Callbacks and deadline alerts][callbacks-and-deadline-alerts] |
+| Building a bundle with `airflow-go-pack`, and cross-platform builds                                   | [Building a bundle][building-a-bundle]                         |
+| Where to deploy a bundle, and the `ExecutableCoordinator` options                                     | [Deploying][deploying]                                         |
+| What a Dag declared in Go cannot do                                                                   | [Limitations][limitations]                                     |
 
 See [`example/`](./example) for working projects.
 
@@ -105,6 +110,11 @@ See [`example/`](./example) for working projects.
 [writing-tasks]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#writing-tasks
 [resumable-jobs]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#resumable-jobs
 [object-storage]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#object-storage
+[mapping-a-task]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#mapping-a-task
+[writing-operators]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#writing-operators
+[waiting-for-a-condition]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#waiting-for-a-condition
+[assets-and-schedules]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#assets-and-schedules
+[callbacks-and-deadline-alerts]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#callbacks-and-deadline-alerts
 [building-a-bundle]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#building-a-bundle
 [deploying]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#deploying
 [limitations]: https://airflow.apache.org/docs/apache-airflow/stable/authoring-and-scheduling/language-sdks/go.html#limitations
@@ -135,8 +145,8 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `timetable` | MAY † | ✓ | 3.5.0 | 1.1.0 | package schedule, package mapper and python.TimetableRef |
 | capability: `task-args` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `dag-params` | MUST † | ✗ | – | – |  |
-| capability: `dag-callbacks` | MAY † | ✗ | – | – |  |
-| capability: `deadline-alerts` | MAY † | ✗ | – | – | no deadline alert API |
+| capability: `dag-callbacks` | MAY † | ✓ | 3.5.0 | 1.1.0 | airflow.CallbackFunc and python.CallbackRef on DagSpec.OnSuccessCallback and OnFailureCallback |
+| capability: `deadline-alerts` | MAY † | ✗ | – | – | Python callbacks only; an airflow.CallbackFunc as the alert's callback is refused |
 | capability: `explicit-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 | Before / After |
 | capability: `edge-labels` | MAY † | ✓ | 3.4.0 | 1.0.0 | airflow.Label(text).On(task) |
 | capability: `taskflow-dependencies` | MUST † | ✓ | 3.4.0 | 1.0.0 |  |
@@ -158,7 +168,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.MappedTask / TaskGroupRef.MappedTask |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | TaskGroupRef.Loop |
 | capability: `asset-inlets-outlets` | MAY † | ✓ | 3.5.0 | 1.1.0 | a task that succeeds reports its outlets, which Airflow records as events |
-| capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
+| capability: `task-callbacks` | MAY † | ✓ | 3.5.0 | 1.1.0 | airflow.CallbackFunc and python.CallbackRef on the five On*Callback fields of TaskSpec |
 | capability: `dag-result` | MAY † | ✗ | – | – | no ReturnsDagResult field in TaskSpec yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.Sensor and BaseSensor; a sensor class takes Python's defaults |
 | capability: `provider-operators` | MAY † | ✓ | 3.5.0 | 1.1.0 | UseOperator, UseSensor, and provider.Define with a nil constructor for a Python operator |
@@ -185,7 +195,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Context.OutletEvents: extra, partition keys and alias events |
 | capability: `asset-event-read` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.InletEvents and airflow.Context.TriggeringAssetEvents |
 | capability: `object-store` | MAY | ✗ | – | – | ObjectStoragePath serves the file and local schemes only; no other storage backend |
-| capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |
+| capability: `listeners` | MAY | ✓ | 3.5.0 | 1.1.0 | through Python listeners: a task of a Dag definition fires the registered hooks |
 | **TaskInstance states** |  |  |  |  |  |
 | state: `success` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | state: `failed` | MUST | ✓ | 3.4.0 | 1.0.0 |  |

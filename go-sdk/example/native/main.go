@@ -75,6 +75,12 @@ func main() {
 		newResumableDag(),
 		newObjectStorageDag(),
 		newObjectStorageStopDag(),
+		newCallbacksDag(),
+		newCallbacksDeadlineDag(),
+		newCallbacksThrowDag(),
+		newCallbacksInterruptDag(),
+		newCallbacksWindowDag(),
+		newCallbacksOvertimeDag(),
 	)
 	bundle.Register(newAssetsDags()...)
 	bundle.Register(newAssetEventsDags()...)

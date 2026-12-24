@@ -678,7 +678,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
    * - ``dag-callbacks`` (MAY †)
-     - ✗
+     - ✓ 1.1.0
      - ✗
      - ✗
    * - ``deadline-alerts`` (MAY †)
@@ -770,7 +770,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
    * - ``task-callbacks`` (MAY †)
-     - ✗
+     - ✓ 1.1.0
      - ✗
      - ✗
    * - ``dag-result`` (MAY †)
@@ -892,7 +892,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
    * - ``listeners`` (MAY)
-     - ✗
+     - ✓ 1.1.0
      - ✗
      - ✗
    * - **TaskInstance states**

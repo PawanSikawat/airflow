@@ -22,8 +22,8 @@ import (
 	"log/slog"
 )
 
-// callbackList is one list of callbacks of a Dag or a task. key is the name Airflow gives the type, as
-// has_ and callback_defs use it, and field is the field of the spec that holds the list.
+// callbackList is one list of callbacks of a Dag or a task. key is the name Airflow gives the type,
+// as has_ and callback_defs use it, and field is the field of the spec that holds the list.
 type callbackList struct {
 	key   string
 	field string
@@ -49,8 +49,8 @@ func taskCallbackLists(spec TaskSpec) []callbackList {
 	}
 }
 
-// checkCallbackLists checks every list, and returns the first error. owner is the spec type, such as
-// airflow.DagSpec, which the error names with the field and the position.
+// checkCallbackLists checks every list, and returns the first error. owner is the spec type, such
+// as airflow.DagSpec, which the error names with the field and the position.
 func checkCallbackLists(owner string, lists []callbackList) error {
 	for _, l := range lists {
 		for i, callback := range l.list {
@@ -117,9 +117,9 @@ func checkDeadlineAlerts(alerts []DeadlineAlert) ([]any, error) {
 
 // writeCallbacks writes into data what Airflow reads of the callbacks of a Dag or a task: the
 // has_on_*_callback flag of each type that has a callback, which Airflow checks before it runs one,
-// and callback_defs with the Python references of each type in the order they were listed. A function
-// of this SDK has no form, so its flag is all that is written. Python writes the flag of a Dag for an
-// empty list too, which asks for no callback, so an empty list writes nothing here.
+// and callback_defs with the Python references of each type in the order they were listed. A
+// function of this SDK has no form, so its flag is all that is written. Python writes the flag of a
+// Dag for an empty list too, which asks for no callback, so an empty list writes nothing here.
 func writeCallbacks(data map[string]any, lists []callbackList) {
 	defs := map[string]any{}
 	for _, l := range lists {
@@ -142,8 +142,8 @@ func writeCallbacks(data map[string]any, lists []callbackList) {
 	}
 }
 
-// findGateCallbackField returns the name of the first callback list of spec that is not empty, or ""
-// when it sets none. Airflow's own loop gate carries no callback.
+// findGateCallbackField returns the name of the first callback list of spec that is not empty, or
+// "" when it sets none. Airflow's own loop gate carries no callback.
 func findGateCallbackField(spec *TaskSpec) string {
 	if spec == nil {
 		return ""
@@ -156,8 +156,9 @@ func findGateCallbackField(spec *TaskSpec) string {
 	return ""
 }
 
-// warnEmailFields warns for each of EmailOnFailure and EmailOnRetry that spec sets to true. A task that Go runs sends no email, and Python writes the two flags only for a task with an
-// email recipient, which a TaskSpec cannot set. The warning names the callback that does send one.
+// warnEmailFields warns for each of EmailOnFailure and EmailOnRetry that spec sets to true. A task
+// that Go runs sends no email, and Python writes the two flags only for a task with an email
+// recipient, which a TaskSpec cannot set. The warning names the callback that does send one.
 func warnEmailFields(method, taskID, dagID string, spec TaskSpec) {
 	for _, field := range []struct {
 		name     string

@@ -18,8 +18,11 @@
 package airflow_test
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -325,4 +328,51 @@ func TestDescribeTaskTimetableByScheduleKind(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &asWritten))
 		assert.Equal(t, written, asWritten)
 	})
+}
+
+// reentrantHandler adds a task to the Dag from inside a log call, which deadlocks if the Dag logs
+// while it holds its lock.
+type reentrantHandler struct {
+	dag  *airflow.DagRef
+	once sync.Once
+	seen atomic.Int32
+}
+
+func (h *reentrantHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *reentrantHandler) Handle(context.Context, slog.Record) error {
+	h.seen.Add(1)
+	h.once.Do(func() { h.dag.Task(cbTask, airflow.TaskSpec{TaskID: "from_handler"}) })
+	return nil
+}
+func (h *reentrantHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *reentrantHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestADeprecationWarningIsLoggedAfterTheDagReleasesItsLock(t *testing.T) {
+	yes := true
+	for name, spec := range map[string]airflow.TaskSpec{
+		"an email field":       {TaskID: "a", EmailOnFailure: &yes},
+		"a map index template": {TaskID: "a", MapIndexTemplate: "{{ x }}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dag := airflow.Dag("warn_" + string(rune('a'+len(name))))
+			handler := &reentrantHandler{dag: dag}
+			previous := slog.Default()
+			slog.SetDefault(slog.New(handler))
+			defer slog.SetDefault(previous)
+
+			done := make(chan struct{})
+			go func() { defer close(done); dag.Task(cbTask, spec) }()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal(
+					"the Dag logged while it held its lock, so a log handler that uses the Dag deadlocks",
+				)
+			}
+			assert.EqualValues(t, 1, handler.seen.Load())
+			airflow.Bundle().Register(dag)
+			data := serialized(t, dag)
+			assert.Len(t, data["tasks"], 2, "the task, and the one the handler added")
+		})
+	}
 }

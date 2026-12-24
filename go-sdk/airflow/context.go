@@ -174,7 +174,8 @@ func (c Context) TaskInstance() TaskInstance {
 }
 
 // DagRun identifies the Dag run the task instance belongs to. It is the Dag run of
-// [Context.TaskInstance], as a copy. Its Conf map is shared: do not write to it.
+// [Context.TaskInstance], as a shallow copy: its Conf map and its pointer fields are shared, so do
+// not write through them.
 func (c Context) DagRun() DagRun {
 	if c.values.ti.DagRun == nil {
 		return DagRun{}

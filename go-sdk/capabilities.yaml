@@ -121,8 +121,10 @@ capabilities:
     supported: false
     note: "ObjectStoragePath serves the file and local schemes only; no other storage backend"
   listeners:
-    supported: false
-    note: "no hook into the Python listener API, so a task emits no OpenLineage facets of its own"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "through Python listeners: a task of a Dag definition fires the registered hooks"
   # Dag definition: the whole Dag is declared in the SDK's language.
   dag-definition-authoring:
     supported: true
@@ -145,10 +147,13 @@ capabilities:
   dag-params:
     supported: false
   dag-callbacks:
-    supported: false
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "airflow.CallbackFunc and python.CallbackRef on DagSpec.OnSuccessCallback and OnFailureCallback"
   deadline-alerts:
     supported: false
-    note: "no deadline alert API"
+    note: "Python callbacks only; an airflow.CallbackFunc as the alert's callback is refused"
   explicit-dependencies:
     supported: true
     since: "3.4.0"
@@ -269,8 +274,10 @@ capabilities:
       note: "the inlets and outlets of the @task.stub; the handler reports its outlets"
   task-callbacks:
     dag-definition:
-      supported: false
-      note: "no SDK-defined task callbacks"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "airflow.CallbackFunc and python.CallbackRef on the five On*Callback fields of TaskSpec"
     stub-task-handler:
       supported: false
       note: "a Python-declared task callback does not run for a stub task"

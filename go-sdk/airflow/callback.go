@@ -145,7 +145,8 @@ func (c CallbackContext) Logger() *slog.Logger { return c.values.logger }
 func (c CallbackContext) Source() CallbackSource { return c.values.source }
 
 // TaskInstance returns the task instance a task callback runs for, and false for any other
-// callback. Its DagRun is a copy, and nil for a task that Airflow ended in the triggerer, which has no
+// callback. Its DagRun is a shallow copy: its Conf map and its pointer fields are shared, so do not
+// write through them. The DagRun is nil for a task that Airflow ended in the triggerer, which has no
 // run context.
 func (c CallbackContext) TaskInstance() (TaskInstance, bool) {
 	if !c.values.hasTI {
@@ -156,7 +157,8 @@ func (c CallbackContext) TaskInstance() (TaskInstance, bool) {
 
 // DagRun returns the Dag run a Dag callback or a deadline callback runs for, and false for any other
 // callback, or when Airflow sent none. A task callback reads its Dag run from
-// [CallbackContext.TaskInstance]. Its Conf map is shared: do not write to it.
+// [CallbackContext.TaskInstance]. It is a shallow copy: its Conf map and its pointer fields are
+// shared, so do not write through them.
 func (c CallbackContext) DagRun() (DagRun, bool) {
 	if !c.values.hasDagRun {
 		return DagRun{}, false

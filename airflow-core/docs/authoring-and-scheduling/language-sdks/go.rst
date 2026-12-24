@@ -802,8 +802,9 @@ the same ``dag_id`` panic, and the Dag processor reports an import error.
 A complete example
 ~~~~~~~~~~~~~~~~~~
 
-``go-sdk/example/native`` uses all of the above: a task group, a fan-in, a condition, a multi-way branch,
-order-only dependencies, a triggered Dag run, and setup and teardown tasks.
+``go-sdk/example/native`` has Dags that use the features of the sections above, such as a task group, a condition, a
+multi-way branch, a triggered Dag run, setup and teardown tasks, a sensor, an operator, assets and callbacks.
+``go-sdk/example/README.md`` lists them.
 
 .. _go-sdk/stub-tasks:
 
@@ -1008,8 +1009,9 @@ as Python's ``map_index_template`` does. The server refuses an empty label, and 
 task. Any method that adds a task logs a warning for it and drops the value.
 
 The Context stores the Dag run once, as ``TaskInstance().DagRun``. ``actx.DagRun()`` and ``actx.TaskInstance()``
-return copies, so writing to one changes nothing the other returns, except the shared ``Conf`` map, which a task
-must not write to.
+return shallow copies, so writing to a field of one changes nothing the other returns, except through what they
+share, the ``Conf`` map and the pointer fields such as ``StartDate`` and ``Note``, which a task must not write
+through.
 
 ``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function. Pass the same Dag
 run in the ``DagRun`` field of the task instance and as the last argument, or leave the field ``nil`` as code
@@ -1036,7 +1038,9 @@ Writing operators
 An operator is the Go form of a Python ``BaseOperator``: a struct with an ``Execute`` method, declared under the
 Python class path that Airflow shows as the task type. Use one when a task needs more than a function: arguments
 that Airflow renders as Jinja templates, steps before and after ``Execute``, or cleanup when the task is stopped.
-A task function and a ``TaskHandler`` run through the same steps, and have none of these.
+A task function and a ``TaskHandler`` run through the same steps, the ``assets`` one included, and have no
+``PreExecute``, ``PostExecute`` or ``OnKill``. The ``onExecute`` step runs for a task function; a ``TaskHandler`` of a
+``@task.stub`` task has no task callbacks to run there.
 
 .. code-block:: go
 
@@ -1079,13 +1083,16 @@ name:
    none of the task's assets is inactive (see :ref:`go-sdk/assets-and-schedules`). A task with neither logs no such
    step.
 #. ``preExecute`` calls ``PreExecute``, when the operator has it.
+#. ``onExecute`` runs the task's ``OnExecuteCallback`` functions. It is logged only when the task has one, it is not
+   under ``execution_timeout``, and it fails nothing.
 #. ``execute`` calls ``Execute``. Only this step counts against ``execution_timeout``.
 #. ``postExecute`` calls ``PostExecute`` with the result, when the operator has it.
 #. ``push`` pushes the result as the ``return_value`` XCom.
 
-An error or a panic in a step fails the task, and retries it if the task has retries. No later step runs, and
-nothing is pushed. A result is pushed as a task function's is, a nil pointer included. An operator whose result type
-is ``struct{}`` pushes nothing, and so does a task whose ``TaskSpec`` sets ``DoXComPush`` to false.
+An error or a panic in a step fails the task, and retries it if the task has retries, except that an error that
+wraps ``airflow.SkipTask`` skips the task instead, and an inactive asset fails it without a retry. No later step
+runs, and nothing is pushed. A result is pushed as a task function's is, a nil pointer included. An operator whose
+result type is ``struct{}`` pushes nothing, and so does a task whose ``TaskSpec`` sets ``DoXComPush`` to false.
 
 ``PreExecute``, ``PostExecute`` and ``OnKill`` are optional interfaces, found by their method names. A method with
 the name but another signature is ignored, and the runtime logs a warning. Check it at compile time:
@@ -1190,7 +1197,7 @@ other settings it reads from the Dag, such as ``Retries``, ``Pool``, ``TriggerRu
 cannot be mapped, a condition or a switch, takes no ``airflow.Inputs``, and takes the result of a mapped task, or of
 a loop from outside it, in no argument. ``DagRef.Task`` and ``TaskGroupRef.Task`` panic when the ``TaskSpec`` sets
 a field that the worker would ignore: ``DoXComPush``, ``MapIndexTemplate``, ``EmailOnFailure``, ``EmailOnRetry``,
-``Inlets`` and ``Outlets``.
+``Inlets``, ``Outlets`` and the five ``On*Callback`` fields.
 
 .. note::
 
@@ -1334,6 +1341,135 @@ A refusal by Airflow, or a transport failure, comes back as the error of the cal
 
 ``actx.DagRun().Note`` is the note as the task started. It does not show a note set since, including one the task
 set, so a retry sees the note as it was when the retry started.
+
+.. _go-sdk/callbacks:
+
+Callbacks and deadline alerts
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Dag and a task can name callbacks, which Airflow calls when a Dag run or a task instance ends and, for a task,
+when it starts. Each entry of a callback list is either an ``airflow.CallbackFunc``, a Go function that the Go runtime
+calls, or a ``python.CallbackRef``, which names a Python callback that Airflow calls as it calls one of a Python Dag:
+
+.. code-block:: go
+
+    func page(ctx airflow.CallbackContext) error {
+        ctx.Logger().Info("run failed", "reason", ctx.Reason())
+        return nil
+    }
+
+    dag := airflow.Dag("etl", airflow.DagSpec{
+        OnFailureCallback: []airflow.Callback{
+            airflow.CallbackFunc(page),
+            python.CallbackRef("my_plugin.alerts.notify", python.Kwargs{"channel": "#etl"}),
+        },
+        Deadline: []airflow.DeadlineAlert{{
+            Reference: deadline.DagRunQueuedAt(),
+            Interval:  time.Hour,
+            Callback:  python.CallbackRef("my_plugin.alerts.notify", python.Kwargs{"channel": "#late"}),
+        }},
+    })
+    dag.Task(load, airflow.TaskSpec{
+        OnRetryCallback: []airflow.Callback{airflow.CallbackFunc(page)},
+    })
+
+A Dag takes ``OnSuccessCallback`` and ``OnFailureCallback``. A task takes ``OnExecuteCallback``,
+``OnSuccessCallback``, ``OnFailureCallback``, ``OnRetryCallback`` and ``OnSkippedCallback``. The callbacks of a list
+run in the order listed, and one that returns an error or panics is logged and the next still runs.
+
+Where a function runs depends on what ends:
+
+* A task's own callbacks run in the process of the task. ``OnExecuteCallback`` runs after the task's pre-execute hook
+  and before its function, and again when a deferred task resumes. The callbacks of the state the task ended in run
+  after the Go runtime has sent that state, so a callback cannot change it. ``OnExecuteCallback`` gets the task's
+  own client; the callbacks of a state get a new client without the task's assets.
+  Airflow stops the process once ``[core] task_success_overtime`` has passed, which ends a callback still running.
+  For ``OnExecuteCallback`` the ``python.CallbackRef`` entries of the task run before its Go functions, and for the
+  callbacks of a state they run after them.
+* The callbacks of a Dag run, and of a task that Airflow ended itself, such as one that lost its heartbeat, run in the
+  Dag processor, in a process that the bundle starts just for them. Their client reads Variables, Connections and
+  XComs, and a call that would change something returns an error.
+* A ``python.CallbackRef`` runs in Python, in the process Airflow uses for the callbacks of a Python Dag.
+
+A ``CallbackContext`` is a ``context.Context`` that is cancelled when Airflow asks the process to stop. Its
+``Source`` says what the callback is for, and ``TaskInstance``, ``DagRun``, ``ErrorMessage``, ``Reason`` and
+``MissedDeadline`` return what applies to that source and nothing for any other:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 12 13 12 12 12 14
+
+   * - Callback
+     - ``Source``
+     - ``TaskInstance``
+     - ``DagRun``
+     - ``ErrorMessage``
+     - ``Reason``
+     - ``MissedDeadline``
+   * - A task's own run
+     - ``task``
+     - set
+     - none
+     - the failure of a failed or retried task
+     - empty
+     - none
+   * - A task that Airflow ended
+     - ``task``
+     - set
+     - none
+     - why Airflow ended it
+     - empty
+     - none
+   * - A Dag run that ended
+     - ``dag``
+     - none
+     - set
+     - empty
+     - why the run ended
+     - none
+   * - A missed deadline
+     - ``deadline``
+     - none
+     - set
+     - empty
+     - empty
+     - set
+
+The Dag run of a task callback is ``TaskInstance().DagRun``. Airflow sends none for a task it ended in the triggerer,
+so it is nil there. A Dag callback has the reason Airflow gives, such as ``success``, ``task_failure`` or
+``all_tasks_deadlocked``.
+
+The callbacks of a task's own run run in the task's process after the Go runtime has sent the state. A task that
+failed, is retried or is skipped keeps its state in the supervisor until the process exits, so it stays ``running`` in
+Airflow until its callbacks finish, and they share ``[core] task_success_overtime``. A task that succeeded is already
+recorded as ``success``.
+
+Every task of a Dag declared in Go tells Airflow what it is when it starts, which costs one round trip to the
+supervisor. Python listeners, such as the OpenLineage listener, then see the task as they see a Python task.
+
+.. note::
+
+  * ``ctx.AsContext()`` returns an ``airflow.Context`` on the callback's own client and logger, for what takes one:
+    ``Hook.Connection`` and the methods of an ``airflow.ObjectStoragePath`` that read or write. The rules of the
+    client are unchanged, so a callback that runs outside a task's own run reads only. ``TaskInstance`` of that
+    context is set for a task callback and empty for a Dag or a deadline callback.
+  * A callback has no access to the asset accessors, which are inlet events, the asset state store, outlet events
+    and triggering asset events. They take the assets of a task's run, which a callback does not have. A Python
+    callback gets the whole context of the task and can read them.
+  * A callback that fails never changes the state of a task or a Dag run, and one that is stopped is logged.
+  * ``ErrorMessage`` holds the text of the error that failed or retried the task, and is empty when Airflow sent none.
+  * A Dag callback gets no Dag run when Airflow sent none, and a task that ended in the triggerer gets a task
+    instance whose ``DagRun`` is nil.
+  * ``DagSpec.Deadline`` takes ``python.CallbackRef`` and ``python.AsyncCallbackRef`` callbacks. An
+    ``airflow.CallbackFunc`` is refused, and so is a negative ``Interval``, which Airflow's Dag processor does not
+    accept for a Dag declared in Go.
+  * ``deadline.FixedDatetime`` keeps microseconds, and takes times from the year 1 up to 9999-12-31
+    23:59:59.999984 UTC.
+  * ``EmailOnFailure`` and ``EmailOnRetry`` have no effect. Send the email from a failure callback with
+    ``python.CallbackRef``.
+
+For the fields and the rules for each value, see the
+`API reference <https://pkg.go.dev/github.com/apache/airflow/go-sdk/airflow>`__.
 
 .. _go-sdk/client:
 
@@ -2015,6 +2151,12 @@ Limitations
 * **A Python provider's operator keeps only its arguments.** ``UseOperator`` and a binding apply the arguments and
   ``ExecutionTimeout``; the settings that the worker reads from the operator it builds are refused. Such a task
   cannot be mapped, and has no Go form of the operator's ``ui_color``.
+* **Callbacks have a narrow reach.** A ``@task.stub`` task gets no task callbacks, and the Dag callbacks of a Python
+  Dag stay Python. A deadline alert cannot call an ``airflow.CallbackFunc`` or take a ``VariableInterval``, and an
+  async deadline callback is Python. The functions of a Dag run and of an interrupted task run in the Dag processor.
+  A function that runs outside a task's own run has a client that reads only.
+* **Listeners are Python.** A Go task feeds the listeners that Airflow has registered, and a Go function cannot be
+  one. A task handler of a Python Dag fires no listener hook.
 * **Resumable jobs have no metrics or traces, and a task function written in Go cannot defer.**
   ``ExecuteResumable`` does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for
   the job in the task, which holds its worker slot.
