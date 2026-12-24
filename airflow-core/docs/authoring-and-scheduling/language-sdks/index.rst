@@ -710,6 +710,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.1.0
      - ✗
      - ✗
+   * - ``provider-operators`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
 
 .. list-table:: Python Dag with stub TaskHandler
    :header-rows: 1
@@ -749,6 +753,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
    * - ``sensors`` (MAY)
      - ✓ 1.1.0
+     - ✗
+     - ✗
+   * - ``provider-operators`` (MAY)
+     - ✗
      - ✗
      - ✗
 

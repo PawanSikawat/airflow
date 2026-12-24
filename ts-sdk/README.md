@@ -142,6 +142,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no returnsDagResult task option yet |
 | capability: `sensors` | MAY † | ✗ | – | – | no sensor API yet |
+| capability: `provider-operators` | MAY † | ✗ | – | – | no provider operator API |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 | mapped stubs excluded |
@@ -151,6 +152,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |
 | capability: `sensors` | MAY | ✗ | – | – | no sensor API yet |
+| capability: `provider-operators` | MAY | ✗ | – | – | no provider runner |
 | **Task runtime** |  |  |  |  |  |
 | capability: `task-logging` | MUST | ✓ | 3.4.0 | 1.0.0 | structured records over the log socket |
 | capability: `xcom-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 | getXCom / setXCom |

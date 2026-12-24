@@ -705,6 +705,18 @@ the other, so each one is declared once per mode. In a Dag definition the tier a
     Python writes for a sensor, and none of the settings. A stub task needs none of them, because the scheduler holds
     every task in ``up_for_reschedule`` until its reschedule date.
 
+``provider-operators`` (MAY)
+    A task can run an operator that an Airflow provider defines, under the operator's Python class path.
+    In a Dag definition, the SDK adds such an operator from a generated binding or from its class path and
+    arguments. It writes ``task_type``, ``_task_module``, ``template_fields``, ``_operator_kwargs`` and
+    ``is_stub`` on the task, no ``_arg_bindings``, and no queue of the Dag: a Python worker runs the task,
+    so the task takes the queue of its own settings or ``[operators] default_queue``. The worker builds
+    the operator from ``TIRunContext.provider_operator``, which Airflow derives from ``_operator_kwargs``,
+    and applies the arguments and ``execution_timeout``, so the SDK rejects every other task setting that
+    the worker would ignore. A task that runs a Python provider cannot be mapped. For a stub task, an SDK
+    that implements a provider declares the operators and hooks under their Python class paths, and a
+    Python Dag reaches such an operator through a wrapper class that extends ``LangSdkProviderOperator``.
+
 Compatibility matrix
 ~~~~~~~~~~~~~~~~~~~~
 

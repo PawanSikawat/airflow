@@ -160,6 +160,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no ReturnsDagResult field in TaskSpec yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | DagRef.Sensor and BaseSensor; a sensor class takes Python's defaults |
+| capability: `provider-operators` | MAY † | ✗ | – | – | no provider operator API |
 | **Python Dag with stub TaskHandler** |  |  |  |  |  |
 | capability: `mixed-lang-stub-target` | MUST | ✓ | 3.4.0 | 1.0.0 | @task.stub |
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
@@ -169,6 +170,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |
 | capability: `sensors` | MAY | ✓ | 3.5.0 | 1.1.0 | airflow.Sensor with TaskHandler |
+| capability: `provider-operators` | MAY | ✗ | – | – | no provider runner |
 | **Task runtime** |  |  |  |  |  |
 | capability: `task-logging` | MUST | ✓ | 3.4.0 | 1.0.0 | slog records streamed over the logs socket |
 | capability: `xcom-read-write` | MUST | ✓ | 3.4.0 | 1.0.0 | PushXCom / GetXCom |
