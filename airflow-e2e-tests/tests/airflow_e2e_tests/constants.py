@@ -134,6 +134,10 @@ MOCK_JOB_SERVER_COMPOSE_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker
 MOCK_JOB_SERVER_SCRIPT_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "mock-job-server.mjs"
 MOCK_JOB_SERVER_URL = os.environ.get("MOCK_JOB_SERVER_URL", "http://localhost:8787")
 
+# The go_sdk and java_sdk modes share the marker directory of the callbacks tests and the plugins that write to it.
+CALLBACK_MARKS_COMPOSE_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "callback-marks.yml"
+CALLBACK_PLUGINS_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "plugins"
+
 # YAML Dag E2E test paths
 YAML_DAGS_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "yaml-dags"
 YAML_DAG_COMPOSE_PATH = AIRFLOW_ROOT_PATH / "airflow-e2e-tests" / "docker" / "yaml-dag.yml"

@@ -1858,6 +1858,24 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             id="Run go and java e2e tests when the asset event helpers change",
         ),
         pytest.param(
+            ("airflow-e2e-tests/docker/callback-marks.yml",),
+            {
+                "run-go-sdk-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "true",
+                "prod-image-build": "true",
+            },
+            id="Run go and java e2e tests when the callback marks compose override changes",
+        ),
+        pytest.param(
+            ("airflow-e2e-tests/plugins/callbacks_listener.py",),
+            {
+                "run-go-sdk-e2e-tests": "true",
+                "run-java-sdk-e2e-tests": "true",
+                "prod-image-build": "true",
+            },
+            id="Run go and java e2e tests when a callbacks plugin changes",
+        ),
+        pytest.param(
             ("airflow-e2e-tests/docker/go.yml",),
             {
                 "run-go-sdk-tests": "false",
