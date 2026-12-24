@@ -45,7 +45,8 @@ object ResumableJobs {
    *
    * - a job that is active is reconnected to: the helper waits for it;
    * - a job that has succeeded is not waited for: the helper returns its result;
-   * - any other status means the job failed: the helper submits a new job.
+   * - any other status means the job failed: the helper asks [ResumableJob.resumeFailedJob] to resume it, unless
+   *   [ResumableOptions.resumeOnRetry] is off, and submits a new job when that returns `null`, as the default does.
    *
    * A worker that dies after the external system accepted the job and before the ID is stored leaves a job that no retry
    * finds, so the retry submits a second one. This is also the case in Python.

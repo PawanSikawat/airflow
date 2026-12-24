@@ -49,19 +49,21 @@ class ResumableOptions private constructor(
 
   /**
    * Whether a retry that finds the stored job failed asks [ResumableJob.resumeFailedJob] to resume it. The default is
-   * `true`. The helper does not read it yet: it submits a new job for every failed job.
+   * `true`. When it is `false` the retry submits a new job.
    */
   fun resumeOnRetry(): Boolean = resumeOnRetry
 
   /**
    * How many times the helper reads the status of a failed job whose [ResumableJob.resumeFailedJob] threw, to see whether
-   * the resume went through anyway. The default is 3. The helper does not read it yet.
+   * the resume went through anyway. The default is 3. With 0 or less it reads none, and a resume that went through is
+   * submitted again as a new job.
    */
   fun resumeStatusChecks(): Int = checks
 
   /**
-   * How long the helper waits between the status reads of [resumeStatusChecks]. The default is 10 seconds. The helper does
-   * not read it yet.
+   * How long the helper waits between the status reads of [resumeStatusChecks]. The default is 10 seconds. The engine of a
+   * resume can take a few seconds to show the resumed job as active. The wait does not end when the task is stopped, as
+   * Python's does not, so it adds at most one interval per read to the time a stopped task takes to end.
    */
   fun resumeStatusCheckInterval(): Duration = interval
 

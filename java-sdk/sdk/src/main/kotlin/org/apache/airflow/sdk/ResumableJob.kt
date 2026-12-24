@@ -79,8 +79,18 @@ interface ResumableJob<I : Any, R> {
   fun getJobResult(id: I): R
 
   /**
-   * Resumes the failed job [id], whose status is [status], and returns the ID to wait for, or `null` to submit a new job
-   * instead, which the default does. The helper does not call it yet: it submits a new job for every failed job.
+   * Resumes the failed job [id], whose status is [status], and returns the ID to wait for, which is [id] when the engine
+   * resumed the job under it. It returns `null` to submit a new job instead, and the default does. A retry calls it when the
+   * stored job is neither active nor succeeded, unless [ResumableOptions.resumeOnRetry] is off.
+   *
+   * An exception means the resume may have gone through. The helper then reads the status of [id] up to
+   * [ResumableOptions.resumeStatusChecks] times, [ResumableOptions.resumeStatusCheckInterval] apart: a job that is active
+   * or succeeded is waited for, and one that still reads failed is replaced by a new job. When the status cannot be read,
+   * the try fails with the exception thrown here, because a guess could start a second job.
+   *
+   * A job that resumes under a new ID can be started twice: when the worker dies after the engine started the new job
+   * and before the helper stored its ID, the retry finds the old failed ID and asks again. An engine that resumes under a
+   * new ID must handle a lost reply itself. A resume under the same ID has no such window, so it is the safe form.
    *
    * @throws Exception if the resume failed.
    */

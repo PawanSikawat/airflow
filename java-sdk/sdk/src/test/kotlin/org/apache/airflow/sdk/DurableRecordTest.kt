@@ -261,6 +261,13 @@ class DurableRecordTest {
         rig.transport.values[ID_KEY] = 0L
         rig.run(StatusJob("done") { 0 }, Int::class.javaObjectType, tryNumber = 2)
       }
+      6 -> {
+        rig.transport.values[ID_KEY] = 0L
+        val job = ResumingFakeJob<Any> { 7 }
+        job.statusOf = { "failed" }
+        job.resume = { _, _ -> 7 }
+        rig.run(job, Any::class.java, tryNumber = 2)
+      }
       else -> error("no scenario for $index")
     }
     return rig.tries().last()
@@ -269,7 +276,7 @@ class DurableRecordTest {
   @Test
   @DisplayName("Should write the entries of the fixture, but for the submit time of the clock")
   fun entriesEqualThoseOfTheFixture() {
-    for (index in 0..5) {
+    for (index in fixtureTries.indices) {
       val expected = fixtureTries[index].toMutableMap()
       val actual = scenario(index).toMutableMap()
       // The fixture's numbers come from a JSON reader, as Long or Double, as the wire gives them.

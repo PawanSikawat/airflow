@@ -83,8 +83,105 @@ internal class ResumableEngine<I : Any, R>(
       record.write(DurableDecision.ALREADY_SUCCEEDED, raw, RecordStatus.SUCCESS, null)
       return job.getJobResult(stored)
     }
+    if (options.resumeOnRetry()) {
+      resumeStoredJob(stored, raw, status)?.let { return watch(DurableDecision.RESUMED, it.id, it.json, it.previous) }
+    }
     logger.warning("Prior job in terminal state, resubmitting fresh", attributes(raw, status))
     return submit(Previous(raw))
+  }
+
+  /** The job that a resume returned for a failed one, and the failed job it replaces unless it kept the ID. */
+  private class ResumedJob<I>(
+    val id: I,
+    val json: Any?,
+    val previous: Previous?,
+  )
+
+  /**
+   * Asks the job to resume the failed job [stored], whose JSON is [raw], and returns the job to wait for, or null to submit
+   * a new one. A resume that returned a new ID has the ID stored before it is waited for, so that a retry finds it.
+   *
+   * A resume that threw may have gone through, so [resumedDespiteError] looks. An interrupt or a cancellation is not such
+   * a throw: Python's timeout is not an error that its `_resume_failed_job_safely` catches, so nothing is asked again.
+   */
+  private fun resumeStoredJob(
+    stored: I,
+    raw: Any,
+    status: String,
+  ): ResumedJob<I>? {
+    val id: I
+    try {
+      id = job.resumeFailedJob(stored, status) ?: return null
+    } catch (e: InterruptedException) {
+      throw e
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      logger.warning(
+        "Resume of failed job raised, checking whether it started anyway",
+        attributes(raw, null) + ("error" to e),
+      )
+      if (!resumedDespiteError(stored, raw, e)) return null
+      record.write(DurableDecision.RESUMED, raw, RecordStatus.RUNNING, null)
+      return ResumedJob(stored, raw, null)
+    }
+    logger.info(
+      "Resuming failed job from where it stopped",
+      attributes(raw, status) + mapOf("resumed_id" to (describe(id) ?: "null")),
+    )
+    // The ID that the job returned is the one stored and recorded, whatever the job does to it afterwards.
+    val encoded = runCatching { Frame.encodeStateValue(id) }.getOrNull()
+    var json = raw
+    var previous: Previous? = null
+    if (encoded == null || !sameJson(encoded, raw)) {
+      json =
+        store(
+          id,
+          "Job resumed under a new ID but it could not be stored; a retry cannot reconnect to it",
+          "resumeFailedJob returned a job ID that encodes to null; return null to submit a new job instead",
+        )!!
+      previous = Previous(raw)
+    }
+    record.write(DurableDecision.RESUMED, json, RecordStatus.RUNNING, previous)
+    return ResumedJob(id, json, previous)
+  }
+
+  /**
+   * Reads the status of the stored job after its resume threw, and says whether it is active or succeeded: the resume went
+   * through, and its reply was lost. It throws [resumeError] when the status cannot be read, because guessing could start a
+   * second job.
+   */
+  private fun resumedDespiteError(
+    stored: I,
+    raw: Any,
+    resumeError: Exception,
+  ): Boolean {
+    for (check in 0 until options.resumeStatusChecks()) {
+      // The engine can take a few seconds to show an accepted resume as active.
+      if (check > 0) sleep(options.resumeStatusCheckInterval())
+      val status =
+        try {
+          job.getJobStatus(stored)
+        } catch (e: InterruptedException) {
+          throw e
+        } catch (e: Exception) {
+          logger.error(
+            "Could not read job status after its resume raised, failing this try",
+            attributes(raw, null) + ("error" to e),
+          )
+          resumeError.addSuppressed(e)
+          throw resumeError
+        }
+      if (job.isJobActive(status) || job.isJobSucceeded(status)) {
+        logger.warning(
+          "Resume raised but the job resumed anyway, watching it instead of submitting a new one",
+          attributes(raw, status),
+        )
+        return true
+      }
+    }
+    logger.warning("Job still failed after its resume raised, resubmitting fresh", attributes(raw, null))
+    return false
   }
 
   /** Starts a job, stores its ID, records the try and waits for the job. [replaced] is the failed job that it replaces. */
