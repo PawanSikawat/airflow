@@ -157,6 +157,31 @@ def java_task_context_stub():
 java_task_context_stub()
 
 
+def _notify_stub(context):
+    """Record that the Dag processor ran the Dag's own callback for a failed run."""
+    from callbacks_plugin import notify
+
+    notify("#stub", context)
+
+
+@task.stub(queue="java-test")
+def stub_ok(): ...
+
+
+@task.stub(queue="java-test")
+def stub_fail(): ...
+
+
+@dag(dag_id="java_callbacks_stub", on_failure_callback=_notify_stub)
+def java_callbacks_stub():
+    """Run Java handlers that succeed and fail: a stub task takes no callback, the Dag's own still runs."""
+    stub_ok()
+    stub_fail()
+
+
+java_callbacks_stub()
+
+
 @task.stub(queue="java-test")
 def plain_stub(): ...
 

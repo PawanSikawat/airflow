@@ -25,6 +25,7 @@ import java.util.List;
 import org.apache.airflow.e2e.nativedag.AnnotationDag;
 import org.apache.airflow.e2e.nativedag.AssetEventsDags;
 import org.apache.airflow.e2e.nativedag.AssetsDags;
+import org.apache.airflow.e2e.nativedag.CallbacksDags;
 import org.apache.airflow.e2e.nativedag.CappedLoopDag;
 import org.apache.airflow.e2e.nativedag.DynamicDags;
 import org.apache.airflow.e2e.nativedag.LoopDag;
@@ -180,6 +181,7 @@ public class NativeBundleBuilder {
     SensorDags.build().forEach(bundle::register);
     AssetsDags.build().forEach(bundle::register);
     AssetEventsDags.build().forEach(bundle::register);
+    CallbacksDags.build().forEach(bundle::register);
     bundle.register(ObjectStorageDag.class);
     bundle.register(ObjectStorageStopDag.build());
     bundle.register(SensorAnnotationDag.class);

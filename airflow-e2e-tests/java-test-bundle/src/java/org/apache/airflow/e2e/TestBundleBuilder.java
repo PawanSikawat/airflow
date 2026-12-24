@@ -321,6 +321,19 @@ public class TestBundleBuilder implements BundleBuilder {
     }
   }
 
+  /** The handlers of {@code java_callbacks_stub}: one succeeds and one fails. */
+  public static class CallbacksStubHandlers {
+    @Airflow.TaskHandler(dag = "java_callbacks_stub", task = "stub_ok")
+    public String ok() {
+      return "stub ok";
+    }
+
+    @Airflow.TaskHandler(dag = "java_callbacks_stub", task = "stub_fail")
+    public void fail() {
+      throw new IllegalStateException("stub_fail failed on purpose");
+    }
+  }
+
   /** The handler of {@code java_task_context_stub}: reports the task context as plain values. */
   public static class TaskContextHandlers {
     private static String format(OffsetDateTime time) {
@@ -487,6 +500,7 @@ public class TestBundleBuilder implements BundleBuilder {
             .register(OnKillHandlers.class)
             .register(MappedHandlers.class)
             .register(TaskContextHandlers.class)
+            .register(CallbacksStubHandlers.class)
             .register(OperatorHandlers.class)
             .register(ResumableHandlers.class)
             .register(SensorHandlers.class)
