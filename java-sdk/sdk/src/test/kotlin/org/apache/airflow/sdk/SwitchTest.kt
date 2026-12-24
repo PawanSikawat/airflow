@@ -19,6 +19,7 @@
 
 package org.apache.airflow.sdk
 
+import org.apache.airflow.sdk.internal.OperatorBuilder
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.DisplayName
@@ -104,6 +105,27 @@ internal class SwitchTest {
         "let the switch choose that task, since Airflow skips the downstream of a skipped task",
       error.message,
     )
+  }
+
+  @Test
+  @DisplayName("Should reject a task that runs an operator as a case, from a binding or from useOperator")
+  fun shouldRejectOperatorTaskAsCase() {
+    val dag = DagDef("d")
+    val shell = dag.task("shell", OperatorTask.useOperator("airflow.providers.standard.operators.bash.BashOperator", emptyMap()))
+    val other = dag.task("other", OperatorTask.useOperator("airflow.providers.standard.operators.bash.BashOperator", emptyMap()))
+    val implemented = dag.task("implemented", OperatorBuilder.of<String>(OperatorFixtures.MinimalOperator::class.java, "Minimal").build())
+    val switch = dag.Switch(PickPath::class.java)
+
+    for (case in listOf(shell, other, implemented)) {
+      val error = assertThrows(IllegalArgumentException::class.java) { switch.Case(case) }
+
+      assertEquals(
+        "Switch 'pickPath' cannot choose '${case.def.id}': a switch names its case by a Task class, and a task that runs an " +
+          "operator is not one. Put the operator downstream of an ordinary task and let the switch choose that task, since " +
+          "Airflow skips the downstream of a skipped task",
+        error.message,
+      )
+    }
   }
 
   @Test

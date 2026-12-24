@@ -223,7 +223,7 @@ internal class OperatorRun(
   ) {
     val param = spec.paramByPythonName(name) ?: error("operator ${spec.operatorClass.name} has no template field '$name'")
     try {
-      param.javaField.set(operator, decodeParam(param, rendered))
+      param.field.set(operator, decodeParam(param, rendered))
     } catch (e: IllegalArgumentException) {
       throw IllegalArgumentException(
         "template field \"$name\" (${param.label}): cannot decode the rendered value into ${param.type.typeName}: ${e.message}",
@@ -244,7 +244,7 @@ internal class OperatorRun(
     literal: Boolean,
   ) {
     try {
-      param.javaField.set(operator, decodeParam(param, value))
+      param.field.set(operator, decodeParam(param, value))
     } catch (e: IllegalArgumentException) {
       val message = "argument '${param.pythonName}' (${param.label}): ${e.message}"
       throw if (literal) OperatorShapeException(message) else IllegalArgumentException(message, e)

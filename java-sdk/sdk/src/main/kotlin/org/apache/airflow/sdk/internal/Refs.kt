@@ -182,6 +182,9 @@ object Refs {
     require(names.size == inputs.size) {
       "Task '${def.id}' was wired with ${inputs.size} argument(s) under ${names.size} name(s)"
     }
+    require(def.operatorTask?.implementedInPython != true) {
+      "Task \"${def.id}\" is an operator that Python implements, which cannot be mapped"
+    }
     val active =
       checkNotNull(recording.get()) {
         "Task '${def.id}' was wired outside an @Airflow.Deps class; the wiring view's methods " +

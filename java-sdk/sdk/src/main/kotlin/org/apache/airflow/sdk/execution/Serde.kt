@@ -229,9 +229,16 @@ private fun serializeTask(
   data["_needs_expansion"] = mapped != null
   // Lets NotPreviouslySkippedDep re-skip a cleared downstream, as Python's SkipMixin does.
   if (def.decider != null) data["_can_skip_downstream"] = true
-  // The worker picks a runtime by queue, so a trigger task takes the Dag's queue too.
+  // The worker picks a runtime by queue, so a trigger task takes the Dag's queue too. An operator that Python
+  // implements does not: the Dag's queue is the one of this SDK's coordinator, and a Python worker has to run it.
+  // Unset, the task takes `[operators] default_queue`, as ADR-0025 decision 4 says.
+  val takesDagQueue = def.operatorTask?.implementedInPython != true
   val config =
-    if (dagQueue == null || "queue" in def.configValues) def.configValues else def.configValues + ("queue" to dagQueue)
+    if (dagQueue == null || !takesDagQueue || "queue" in def.configValues) {
+      def.configValues
+    } else {
+      def.configValues + ("queue" to dagQueue)
+    }
   // Emit only config entries that differ from their schema default, mirroring
   // Python BaseSerialization's "omit hard-coded default" behavior, which the Go
   // and TypeScript SDKs mirror too. Operator fields are stored unwrapped, so the
@@ -327,7 +334,7 @@ private const val LOOP_GATE_TASK_TYPE = "LoopGateOperator"
 internal fun taskTypeOf(def: TaskDef): String =
   when {
     def.trigger != null -> TRIGGER_TASK_TYPE
-    def.operatorTask != null -> def.operatorTask!!.spec.pythonClassName
+    def.operatorTask != null -> def.operatorTask!!.pythonClassName
     def.loopGate != null -> LOOP_GATE_TASK_TYPE
     else -> JAVA_TASK_TYPE
   }
@@ -335,16 +342,20 @@ internal fun taskTypeOf(def: TaskDef): String =
 /**
  * What a task that runs an operator writes: the Python class it stands for, its template fields, and its arguments as the
  * bindings of ADR-0007 in `_operator_kwargs`, the key Airflow builds `provider_operator` from. There is no
- * `_arg_bindings`: the runtime reads the same bindings from the run context.
+ * `_arg_bindings`: the runtime reads the same bindings from the run context. An operator that Python implements writes
+ * the same keys, and a Python worker reads them.
  */
 private fun writeOperator(
   data: MutableMap<String, Any?>,
   operator: OperatorTaskImpl<*>,
 ) {
-  data["task_type"] = operator.spec.pythonClassName
-  data["_task_module"] = operator.spec.module
+  data["task_type"] = operator.pythonClassName
+  data["_task_module"] = operator.module
   data["language"] = JAVA_LANGUAGE
-  data["template_fields"] = operator.spec.templatedParams.map { it.pythonName }
+  data["template_fields"] = operator.templateFields
+  // Python's LangSdkProviderOperator writes this for a sensor class and no other sensor key (`reschedule` is not one), and
+  // it makes Airflow add the dependency that holds a rescheduled task until its next poke (serialized_objects.py).
+  if (operator.isSensor) data["_is_sensor"] = true
   data["_operator_kwargs"] =
     operator.args.map { (name, arg) ->
       when (arg) {

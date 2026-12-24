@@ -43,6 +43,7 @@ import org.apache.airflow.sdk.execution.comm.GetXComSequenceSlice
 import org.apache.airflow.sdk.execution.comm.PutVariable
 import org.apache.airflow.sdk.execution.comm.SetTaskStateStore
 import org.apache.airflow.sdk.execution.comm.SetXCom
+import org.apache.airflow.sdk.internal.hasLoneSurrogate
 import org.apache.airflow.sdk.internal.registerDiscoveredModules
 import org.msgpack.core.MessagePack
 import org.msgpack.core.MessageUnpacker
@@ -175,8 +176,9 @@ object Frame {
   }
 
   /**
-   * Refuses what [operatorValueMapper] could not see: bytes that a custom serializer wrote, and a structure nested past
-   * Jackson's own limit for writing JSON, which is 1000 levels. Nothing is left to the stack: the walk keeps its own list.
+   * Refuses what [operatorValueMapper] could not see: bytes that a custom serializer wrote, a string with a lone
+   * surrogate, a `BigDecimal` or a `BigInteger` that MessagePack cannot hold, and a structure nested past Jackson's
+   * own limit for writing JSON, which is 1000 levels. Nothing is left to the stack: the walk keeps its own list.
    */
   private fun checkTree(
     root: Any?,
@@ -190,8 +192,18 @@ object Frame {
         is ByteArray -> throw IllegalArgumentException(
           "holds a byte array, which JSON has no form for; pass a String, or a List of numbers",
         )
+        is String -> require(!node.hasLoneSurrogate()) { LONE_SURROGATE_IN_ARGUMENT }
+        // MessagePack has no decimal, and rounding one to a double would change what the author wrote.
+        is java.math.BigInteger ->
+          require(node.bitLength() < Long.SIZE_BITS || node.signum() > 0 && node.bitLength() == Long.SIZE_BITS) {
+            "holds the integer $node, which MessagePack cannot hold: it takes -2^63 up to 2^64-1"
+          }
+        is java.math.BigDecimal -> throw IllegalArgumentException(
+          "holds a java.math.BigDecimal, which MessagePack cannot hold; pass a Double, or a String to keep every digit",
+        )
         is Map<*, *> -> {
           require(depth <= MAX_ARGUMENT_DEPTH) { "is nested more than $MAX_ARGUMENT_DEPTH levels deep, which JSON cannot carry" }
+          node.keys.forEach { require(it !is String || !it.hasLoneSurrogate()) { LONE_SURROGATE_IN_ARGUMENT } }
           node.values.forEach { pending.addLast(it to depth + 1) }
         }
         is Collection<*> -> {
@@ -201,6 +213,8 @@ object Frame {
       }
     }
   }
+
+  private const val LONE_SURROGATE_IN_ARGUMENT = "holds a string with a lone surrogate, which has no UTF-8 encoding"
 
   fun encodeRequest(
     id: Int,

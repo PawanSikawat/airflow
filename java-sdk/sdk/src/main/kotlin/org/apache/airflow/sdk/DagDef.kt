@@ -22,6 +22,7 @@ package org.apache.airflow.sdk
 import org.apache.airflow.sdk.execution.Logger
 import org.apache.airflow.sdk.internal.DagSource
 import org.apache.airflow.sdk.internal.GROUP_ID
+import org.apache.airflow.sdk.internal.PythonOperatorSettings
 import org.apache.airflow.sdk.internal.SENSOR_CONFIG_KEYS
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
@@ -952,11 +953,13 @@ class TaskDef(
 
   /** Lists [assets] as inlets of this task, after the ones already listed. */
   internal fun addInlets(assets: Array<out AssetLike>) {
+    checkPythonApplies("inlets(...)")
     inlets += checkedAssets("inlets", assets)
   }
 
   /** Lists [assets] as outlets of this task, after the ones already listed. */
   internal fun addOutlets(assets: Array<out AssetLike>) {
+    checkPythonApplies("outlets(...)")
     outlets += checkedAssets("outlets", assets)
   }
 
@@ -1038,6 +1041,8 @@ class TaskDef(
     key: String,
     value: Any?,
   ): TaskDef {
+    val annotation = takeAnnotation()
+    if (key in PythonOperatorSettings.rejected) checkPythonApplies("config(\"$key\")", annotation)
     when {
       // A sensor keeps its settings apart from the schema keys: Python serializes none of them.
       sensorClass != null && key in SENSOR_CONFIG_KEYS -> sensorConfig = applySensorConfig(sensorConfig, key, value)
@@ -1045,6 +1050,41 @@ class TaskDef(
     }
     return this
   }
+
+  /**
+   * Refuses [setting], which is a way to set something that a Python worker never applies, on a task that runs an
+   * operator that Python implements.
+   *
+   * @throws IllegalArgumentException if this task is one.
+   */
+  private fun checkPythonApplies(
+    setting: String,
+    annotation: String? = takeAnnotation(),
+  ) {
+    if (operatorTask?.implementedInPython != true) return
+    val dag = owner?.let { " of Dag \"${it.id}\"" } ?: ""
+    throw IllegalArgumentException(
+      "Task \"$id\"$dag is an operator that Python implements, which does not apply ${annotation ?: setting}: the Python worker " +
+        "builds the operator from its arguments and applies no other task setting",
+    )
+  }
+
+  private var annotation: String? = null
+
+  /**
+   * Names the annotation that declares the setting of the next call, so that a refusal says what the author wrote and not
+   * the method that the generated code calls. Generated code calls it before each setting that an annotation declares,
+   * and the next call of a setting takes the name, so it is not for user code.
+   *
+   * @param annotation How the author spelled the setting, such as `@Airflow.OnFailureCallback`.
+   * @return This task definition, for chaining.
+   */
+  fun viaAnnotation(annotation: String): TaskDef {
+    this.annotation = annotation
+    return this
+  }
+
+  private fun takeAnnotation(): String? = annotation.also { annotation = null }
 
   private fun configSchemaKey(
     key: String,
@@ -1081,51 +1121,61 @@ class TaskDef(
    * @throws IllegalArgumentException if a callback is `null`, or a [PythonCallback] has an executor.
    */
   fun onExecuteCallback(vararg callbacks: Callback?): TaskDef {
+    checkPythonApplies("onExecuteCallback(...)")
     callbackLists.add(CallbackType.ON_EXECUTE, "onExecuteCallback", callbacks)
     return this
   }
 
   fun onExecuteCallback(vararg callbacks: PythonCallback?): TaskDef {
+    checkPythonApplies("onExecuteCallback(...)")
     callbackLists.add(CallbackType.ON_EXECUTE, "onExecuteCallback", callbacks)
     return this
   }
 
   fun onSuccessCallback(vararg callbacks: Callback?): TaskDef {
+    checkPythonApplies("onSuccessCallback(...)")
     callbackLists.add(CallbackType.ON_SUCCESS, "onSuccessCallback", callbacks)
     return this
   }
 
   fun onSuccessCallback(vararg callbacks: PythonCallback?): TaskDef {
+    checkPythonApplies("onSuccessCallback(...)")
     callbackLists.add(CallbackType.ON_SUCCESS, "onSuccessCallback", callbacks)
     return this
   }
 
   fun onFailureCallback(vararg callbacks: Callback?): TaskDef {
+    checkPythonApplies("onFailureCallback(...)")
     callbackLists.add(CallbackType.ON_FAILURE, "onFailureCallback", callbacks)
     return this
   }
 
   fun onFailureCallback(vararg callbacks: PythonCallback?): TaskDef {
+    checkPythonApplies("onFailureCallback(...)")
     callbackLists.add(CallbackType.ON_FAILURE, "onFailureCallback", callbacks)
     return this
   }
 
   fun onRetryCallback(vararg callbacks: Callback?): TaskDef {
+    checkPythonApplies("onRetryCallback(...)")
     callbackLists.add(CallbackType.ON_RETRY, "onRetryCallback", callbacks)
     return this
   }
 
   fun onRetryCallback(vararg callbacks: PythonCallback?): TaskDef {
+    checkPythonApplies("onRetryCallback(...)")
     callbackLists.add(CallbackType.ON_RETRY, "onRetryCallback", callbacks)
     return this
   }
 
   fun onSkippedCallback(vararg callbacks: Callback?): TaskDef {
+    checkPythonApplies("onSkippedCallback(...)")
     callbackLists.add(CallbackType.ON_SKIPPED, "onSkippedCallback", callbacks)
     return this
   }
 
   fun onSkippedCallback(vararg callbacks: PythonCallback?): TaskDef {
+    checkPythonApplies("onSkippedCallback(...)")
     callbackLists.add(CallbackType.ON_SKIPPED, "onSkippedCallback", callbacks)
     return this
   }

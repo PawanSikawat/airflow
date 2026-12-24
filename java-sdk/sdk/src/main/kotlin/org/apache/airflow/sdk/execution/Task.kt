@@ -285,6 +285,15 @@ internal object TaskRunner {
     }
     step(request, Steps.RESOLVE)
     val operatorSpec = taskDef.operatorTask?.spec
+    // A Python worker runs an operator that Python implements, so a task of one that reaches this runtime was routed
+    // to the wrong coordinator. Retrying routes it the same way, and no class here can run it.
+    taskDef.operatorTask?.takeIf { it.implementedInPython }?.let {
+      val message =
+        "Operator ${it.module}.${it.pythonClassName} is implemented in Python, so a Python worker has to run it; " +
+          "do not route its queue to a Java coordinator"
+      logger.error(message, mapOf("ti" to request.ti))
+      return TaskResult.failure(shouldRetry = false, message)
+    }
     val definition: Class<*> = operatorSpec?.operatorClass ?: taskDef.sensorClass ?: taskDef.definition
     val instance =
       try {

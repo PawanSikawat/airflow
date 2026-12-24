@@ -306,7 +306,8 @@ build for an annotation, and the ``config`` call for an object.
 
 A cron ``schedule`` runs in the time zone of ``startDate``, or in UTC without one.
 
-Every task of the Dag runs on the Java coordinator, so it needs a queue that
+Every task of the Dag runs on the Java coordinator, except one that runs an operator that Python implements (see
+:ref:`java-sdk/python-operators`), so it needs a queue that
 :ref:`queue_to_coordinator <java-sdk/coordinator-config>` sends there. Set ``queue`` once on the Dag and each
 task inherits it, including a ``TriggerDagRun`` task. A task's own ``queue`` wins over the Dag's, and the Dag's
 cannot be blank.
@@ -685,7 +686,9 @@ With the interface, implement ``SwitchTask`` and register it with ``dag.Switch``
     dag.Switch(PickReport.class).after(transform).Case(reportLong).Case(reportShort);
 
 Exactly one case runs. A switch that returns a class that is not one of its cases fails, and two cases cannot
-run the same class. A task that runs after several cases needs a trigger rule that accepts a skipped upstream,
+run the same class. A switch names its case by a ``Task`` class, so a task that triggers a Dag, a sensor and a task
+that runs an operator are refused as a case: put one downstream of an ordinary task and let the switch choose that
+task. A task that runs after several cases needs a trigger rule that accepts a skipped upstream,
 such as ``none_failed_min_one_success``.
 
 Edge labels
@@ -865,9 +868,9 @@ instance that throws ``AirflowSkipException`` is skipped, and ``client.setRender
 
    A task that returns ``null`` pushes a null XCom, which is an element of the mapped task's results, unlike in Python,
    where an instance that returns ``None`` pushes nothing. A mapped task cannot be a setup, a teardown, a condition,
-   a switch, a gate or a task that triggers a Dag, and ``triggerRule = "always"`` is refused on a task that expands
-   over an output, as Airflow does. A task or group cannot be named ``expand`` or ``expandEntries``. The Dag read
-   checks the rest of the wiring.
+   a switch, a gate, a sensor, or a task that triggers a Dag or runs an operator, and ``triggerRule = "always"`` is
+   refused on a task that expands over an output, as Airflow does. A task or group cannot be named ``expand`` or
+   ``expandEntries``. The Dag read checks the rest of the wiring.
 
 
 Triggering another Dag
@@ -1154,6 +1157,12 @@ instance: it reads Variables, Connections and XComs, taking the Dag run of the r
 method throws an ``IllegalStateException`` that says so. ``getPreviousSuccessfulDagRun`` and ``updateDagRunNote``
 need a task instance, and so do the accessors of a task's assets.
 
+A function can read a connection with a ``Hook``, and call the methods of an ``ObjectStoragePath`` that take a
+``Client`` and no ``Context`` (``exists``, ``stat``, ``list``, ``mkdir`` and ``delete``), because both go through the
+``Client``.
+The methods that move bytes (``openInputStream``, ``openOutputStream``, ``readBytes``, ``writeBytes``, ``copyTo`` and
+``moveTo``) also take a ``Context``, which a callback does not get.
+
 The functions of a Dag and of a task that Airflow ended run in the Dag processor, which starts the JVM with the
 request. The Dag processor needs the coordinator's ``[sdk]`` configuration for it, as :ref:`for any task
 <java-sdk/coordinator-config>`. A function that throws is logged, and the ones after it still run; the JVM then exits
@@ -1372,6 +1381,8 @@ that instance's arguments already resolved, whatever ``map()``, ``zip()`` or ``e
 that reads every instance of a mapped task, or every iteration of a loop task, arrives in an ``XComSequence``
 parameter. An item of a dict arrives in a ``Map.Entry`` parameter, and a zipped element in a ``List<Object>``.
 
+.. _java-sdk/operators:
+
 Writing operators
 -----------------
 
@@ -1474,6 +1485,110 @@ called, so changing a list later does not change the Dag.
     A method that has the name of an optional method and another signature, such as ``onKill(Context)`` where the
     operator takes ``onKill(Context, Client)``, overrides nothing. The runner logs a warning for it, once for each
     run, and does not call it.
+
+.. _java-sdk/python-operators:
+
+Using a Python operator
+-----------------------
+
+A Dag declared in Java can run any operator of a Python provider on a Python worker, without writing it in Java.
+``OperatorTask.useOperator`` takes the Python class path and the arguments by their Python names, and
+``dag.task`` adds the result as a task:
+
+.. code-block:: java
+
+    var shell = dag.task("shell", OperatorTask.useOperator(
+        "airflow.providers.standard.operators.bash.BashOperator",
+        Map.of("bash_command", "echo {{ ds }}")));
+    dag.task("report", OperatorTask.useOperator(
+        "airflow.providers.standard.operators.bash.BashOperator",
+        Map.of("bash_command", shell)));
+
+A Python worker builds the operator from the class path and the arguments, and runs it as any Python operator.
+Nothing in Java checks the class path or the names, so a wrong one fails the task when it starts, without a retry.
+The worker needs the provider installed.
+
+A value is anything JSON holds. A ``Duration``, an ``Instant`` or an ``OffsetDateTime`` that is the whole argument
+reaches the operator as a ``timedelta`` or a ``datetime``, and an ``Instant`` or an ``OffsetDateTime`` is written in
+UTC. An ``ObjectStoragePath`` is refused at any depth, because the worker would give the operator the dict that the
+path is written as, and not a path: pass its text with ``toString()``. A binding of an operator that this SDK
+implements takes one, which it reads back into a path. A ``TaskRef`` that is the whole argument is
+that task's result, and makes the task an upstream of this one. Only a template field of the operator takes a result,
+which Java does not know, so the task fails at start for any other argument. The task lists no template fields of its
+own, so the UI shows none. The entries are written in the order of the argument names, and the map is copied when
+``useOperator`` is called.
+
+The operator runs on a Python worker, so the task does not take the Dag's queue. Set the queue of such a worker on
+the task with ``config("queue", ...)``; without one, Airflow uses ``[operators] default_queue``. A task whose queue
+routes it to the Java coordinator ends as failed without a retry, with the text ``Operator <class path> is implemented
+in Python, so a Python worker has to run it; do not route its queue to a Java coordinator``.
+
+A Python sensor needs ``OperatorTask.useSensor``, which takes the same arguments. Airflow holds a task that
+reschedules until its next poke only when the Dag says the task is a sensor, and the class path does not say it. The
+Dag then writes ``_is_sensor`` for the task, as Python's own Dag does for a Python-run binding, and nothing else of a
+sensor:
+
+.. code-block:: java
+
+    dag.task("wait", OperatorTask.useSensor(
+        "airflow.providers.standard.sensors.filesystem.FileSensor",
+        Map.of("filepath", "/data/ready", "mode", "reschedule", "poke_interval", Duration.ofMinutes(5))));
+
+The sensor's settings are arguments of the operator, such as ``mode`` and ``poke_interval``, so the worker reads
+them from the arguments above. Without ``useSensor`` a sensor in ``reschedule`` mode runs again at once instead of at
+its next poke. A binding of a sensor passes ``true`` as the last argument of ``OperatorBuilder.python``.
+
+The worker builds the operator from its arguments alone and applies the ``execution_timeout`` of the task. Airflow
+itself applies the other settings that read from the serialized task, such as ``retries``, ``retry_delay``,
+``trigger_rule``, ``pool`` and ``queue``. A setting that the worker would read from the operator it built, or from
+nowhere, is refused where it is set, so it cannot be ignored without a word: the ``config`` keys ``do_xcom_push``,
+``map_index_template``, ``email_on_failure`` and ``email_on_retry``, and ``inlets``, ``outlets`` and the
+callbacks. A task that Python implements cannot be mapped.
+
+.. note::
+
+    A kwarg that is named like a setting of the operator, such as ``do_xcom_push``, reaches the operator's constructor
+    and takes effect on the worker, which the checks above do not see.
+
+.. note::
+
+    A template of the operator renders on the worker, which builds the operator in a Dag of its own. A template that
+    reads an attribute of ``task`` or ``dag`` sees the defaults the Python operator has, and not the settings that the
+    Java Dag gave the task.
+
+.. note::
+
+    A whole-number ``double`` is written as ``1.0``, which Python reads as a float. A ``BigDecimal``, a ``BigInteger``
+    outside -2\ :sup:`63` up to 2\ :sup:`64`-1, a byte array and a string with a lone surrogate are refused when
+    ``useOperator`` is called.
+
+.. _java-sdk/hooks:
+
+Hooks
+-----
+
+A hook turns an Airflow connection into the client of an external system. ``Hook<C>`` reads the connection of its
+``connId`` once through the task's ``Client``, keeps a successful read, and leaves ``getConn`` to the subclass:
+
+.. code-block:: java
+
+    public class JdbcHook extends Hook<java.sql.Connection> {
+      public JdbcHook(Client client, String connId) {
+        super(client, connId, Set.of("jdbc"));
+      }
+
+      @Override
+      public java.sql.Connection getConn() throws SQLException {
+        Connection connection = getConnection();
+        return DriverManager.getConnection(connection.host, connection.login, connection.password);
+      }
+    }
+
+A read that fails is not kept, so the next call reads again, and the failure is the ``ApiError`` of the client.
+Python's ``BaseHook.get_connection`` looks the connection up on each call, so a hook that must see a changed
+connection is built again.
+Airflow masks the connection's password and its ``extra`` as a whole in the task log, and not a value that a hook
+derives from ``extra``.
 
 Writing tasks
 -------------
@@ -1732,8 +1847,8 @@ the same object as the task method:
     }
 
 After starting such a task, the SDK catches the first ``SIGTERM`` or ``SIGINT``, and the JVM keeps running.
-``Context.isCancelled()`` then returns true and the SDK calls ``onKill``. A task that checks for a stop request in a loop
-can leave ``onKill``, or its ``@Airflow.OnKill`` method, empty. In that loop, it can call
+``Context.isCancelled()`` then returns true and the SDK calls ``onKill``. A task that checks for a stop request in a
+loop can leave ``onKill``, or its ``@Airflow.OnKill`` method, empty. In that loop, it can call
 ``Context.awaitCancellation(timeout)`` instead of ``Thread.sleep``. In a task that is not a ``StoppableTask``,
 ``isCancelled`` and ``awaitCancellation`` throw. ``StoppableTask`` in the
 `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__ explains when the SDK calls ``onKill`` and
@@ -2506,7 +2621,8 @@ The ``kwargs`` of a ``coordinators`` entry are passed to
 ``task_handler_bundle_name`` only concerns stub tasks: a Dag declared in Java always runs from the Dag bundle it
 was read from.
 
-``queue_to_coordinator`` maps a queue to a coordinator entry, so every task on that queue runs on the JVM.
+``queue_to_coordinator`` maps a queue to a coordinator entry, so every task on that queue runs on the JVM. Do not route
+the queue of an operator that Python implements there, because the JVM cannot run it.
 
 Set ``java_executable`` to an absolute path in production, so tasks run on a known JDK whatever ``java`` the
 ``PATH`` resolves to:
@@ -2539,6 +2655,8 @@ Limitations
 * **An operator's template fields are rendered in Python.** With the built-in context only, as a string, and without
   ``template_ext`` files, ``user_defined_macros`` or the defaults of the Dag's params, which differs from a Python
   operator.
+* **A Python operator is added by its class path.** ``OperatorTask.useOperator`` takes arguments that nothing checks,
+  and the task applies only ``execution_timeout`` among the settings that a Python worker reads from the operator.
 * **A sensor is a plain task.** It cannot be mapped, a setup, a teardown, a condition or a switch.
 * **One JVM per task instance.** Tasks cannot share in-process state; use XComs or an external store.
 * **Object storage reads and writes only files.** ``ObjectStoragePath`` builds a path for any scheme and carries it

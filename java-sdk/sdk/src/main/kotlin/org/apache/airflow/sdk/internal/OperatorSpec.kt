@@ -44,27 +44,46 @@ internal enum class ParamKind {
 }
 
 /**
- * One `@Airflow.Param` field of an operator class.
+ * One argument of an operator: an `@Airflow.Param` field of an operator class, or a parameter that a binding of a
+ * Python operator names, which has no field.
  *
+ * @property javaName The name a message and a binding's builder call the argument by: the field's name.
+ * @property type The type the argument has in Java.
  * @property pythonName The argument's name in Python: the annotation's `name`, else the field's name in snake_case.
+ * @property javaField The field, for an argument of an operator class; null for one of a binding.
  */
 internal class ParamField(
-  val javaField: Field,
+  val javaName: String,
+  val type: Type,
   val pythonName: String,
   val required: Boolean,
   val templated: Boolean,
+  val javaField: Field?,
 ) {
-  val type: Type get() = javaField.genericType
+  constructor(javaField: Field, pythonName: String, required: Boolean, templated: Boolean) :
+    this(javaField.name, javaField.genericType, pythonName, required, templated, javaField)
+
+  /** The class the argument's type erases to. */
+  val rawType: Class<*> =
+    when (type) {
+      is Class<*> -> type
+      is ParameterizedType -> type.rawType as Class<*>
+      else -> Any::class.java
+    }
+
   val kind: ParamKind =
-    when (javaField.type) {
+    when (rawType) {
       Duration::class.java -> ParamKind.DURATION
       Instant::class.java -> ParamKind.INSTANT
       OffsetDateTime::class.java -> ParamKind.OFFSET_DATE_TIME
       else -> ParamKind.OTHER
     }
 
-  /** How the field is named in a message: `Class.field`. */
-  val label: String get() = "${javaField.declaringClass.simpleName}.${javaField.name}"
+  /** How the argument is named in a message: `Class.field`, or the name alone for a binding's. */
+  val label: String get() = javaField?.let { "${it.declaringClass.simpleName}.${it.name}" } ?: javaName
+
+  /** The field, which only an argument of an operator class has; the runtime sets it. */
+  val field: Field get() = checkNotNull(javaField) { "argument '$javaName' belongs to a binding, which has no field to set" }
 }
 
 /**
@@ -97,7 +116,7 @@ internal class OperatorSpec private constructor(
 
   fun paramByPythonName(name: String): ParamField? = params.firstOrNull { it.pythonName == name }
 
-  fun paramByFieldName(name: String): ParamField? = params.firstOrNull { it.javaField.name == name }
+  fun paramByFieldName(name: String): ParamField? = params.firstOrNull { it.javaName == name }
 
   /**
    * Whether the class overrides the optional method [name] of [Operator]: it declares a method with that signature that
@@ -205,7 +224,7 @@ internal class OperatorSpec private constructor(
         }
       params.groupBy { it.pythonName }.values.firstOrNull { it.size > 1 }?.let { clash ->
         throw IllegalArgumentException(
-          "@Param fields '${clash[0].javaField.name}' and '${clash[1].javaField.name}' of ${operatorClass.name} both take the " +
+          "@Param fields '${clash[0].javaName}' and '${clash[1].javaName}' of ${operatorClass.name} both take the " +
             "Python name '${clash[0].pythonName}'",
         )
       }

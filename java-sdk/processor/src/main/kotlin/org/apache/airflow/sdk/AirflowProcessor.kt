@@ -1062,10 +1062,16 @@ class AirflowProcessor : AbstractProcessor() {
       }
     // A sensor's own settings are not schema keys: Python serializes none of them, and the generated class says them in settings().
     val structural = if (decl.kind == TaskKind.SENSOR) TASK_STRUCTURAL_ATTRIBUTES + SENSOR_ATTRIBUTES else TASK_STRUCTURAL_ATTRIBUTES
+    // A task that runs at build may be an operator that Python implements, which refuses these settings when the Dag is
+    // built. The refusal names the annotation the author wrote, and not the method called here.
     explicitConfig(decl.method, declared.annotation, structural, table).forEach { (key, value) ->
+      if (decl.kind.runsAtBuild && key in PYTHON_REFUSED_SETTINGS) {
+        taskDef.add($$".viaAnnotation($S)", "${declared.spelling}(${table.getValue(key).attribute})")
+      }
       taskDef.add($$".config($S, $L)", key, value)
     }
     callbackCalls(decl.owner, decl.localId, decl.dataParams.mapTo(mutableSetOf()) { it.name }).forEach { (kind, lambda) ->
+      if (decl.kind.runsAtBuild) taskDef.add($$".viaAnnotation($S)", kind.spelling)
       taskDef.add($$".$L($L)", kind.method, lambda)
     }
     var code = taskDef.build()
@@ -2426,6 +2432,13 @@ private val CALLBACK_CONTEXT_TYPE = ClassName.get(CallbackContext::class.java)
 /** The names of the parameters of the lambda that hands a callback method to the SDK, unless a data parameter has one. */
 private const val CALLBACK_CONTEXT_LOCAL = "airflowContext"
 private const val CALLBACK_CLIENT_LOCAL = "airflowClient"
+
+/**
+ * The settings that a task which runs an operator that Python implements refuses when the Dag is built, which the SDK
+ * lists as `PythonOperatorSettings.rejected`. Only the refusal's wording depends on this list, so a key missing here
+ * is refused all the same, naming the method that the generated code calls.
+ */
+private val PYTHON_REFUSED_SETTINGS = setOf("do_xcom_push", "map_index_template", "email_on_failure", "email_on_retry")
 
 private val CALLBACK_ANNOTATION_NAMES =
   setOf("OnSuccessCallback", "OnFailureCallback", "OnExecuteCallback", "OnRetryCallback", "OnSkippedCallback")
