@@ -125,6 +125,19 @@ func newCallbackContext(ctx context.Context, values callbackValues) CallbackCont
 // task can read, and a call that would change something returns an error.
 func (c CallbackContext) Client() sdk.Client { return c.values.client }
 
+// AsContext returns the callback as a [Context], which [Hook.Connection] and the methods of an
+// [ObjectStoragePathRef] that read or write take. It is on the callback's own context, so it stops
+// when the callback does, and it has the callback's client and logger: a client that reads only, for
+// a callback that runs outside the run of a task, and the same rules for whatever the callback does
+// with it. [Context.TaskInstance] is the task instance of a task callback, and the zero value for a
+// Dag or a deadline callback; [Context.DagRun] is the Dag run of either, or the zero value when
+// Airflow sent none. It gives no asset accessor: those need the assets of a run, which a callback
+// does not have.
+func (c CallbackContext) AsContext() Context {
+	ti, _ := c.TaskInstance()
+	return NewContext(c, c.values.logger, c.values.client, ti, c.values.dagRun)
+}
+
 // Logger writes to the log of whatever the callback runs for.
 func (c CallbackContext) Logger() *slog.Logger { return c.values.logger }
 

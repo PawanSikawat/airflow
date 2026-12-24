@@ -1129,6 +1129,45 @@ a Python Dag run by a ``TaskHandler`` has no ``OnKill``.
     An operator task needs an Airflow whose Execution API version is 2027-02-28 or later, because the runtime reads
     its arguments from the ``provider_operator`` of the run context.
 
+.. _go-sdk/hooks:
+
+Hooks
+~~~~~
+
+A hook turns an Airflow connection into a client of a library, as a Python hook's ``get_conn()`` does. Embed
+``airflow.Hook`` in a struct, set its ``ConnID``, and implement ``airflow.ConnHook[C]``, whose ``Conn`` returns the
+client:
+
+.. code-block:: go
+
+    type DBHook struct{ airflow.Hook }
+
+    var _ airflow.ConnHook[*sql.DB] = (*DBHook)(nil)
+
+    func NewDBHook(connID string) *DBHook {
+        return &DBHook{airflow.Hook{ConnID: connID, ConnTypes: []string{"postgres"}}}
+    }
+
+    func (h *DBHook) Conn(actx airflow.Context) (*sql.DB, error) {
+        conn, err := h.Connection(actx)
+        if err != nil {
+            return nil, err
+        }
+        return sql.Open("pgx", conn.GetURI().String())
+    }
+
+``Hook.Connection`` reads the connection with ``actx.Client().GetConnection``, once for each hook: a later call
+returns the same connection, and a failed read is tried again by the next call. It returns a copy, so changing its
+``Login``, ``Password`` or ``Extra`` does not change what the hook returns next. A missing connection returns an
+error that wraps ``sdk.ConnectionNotFound``, and an empty ``ConnID`` is an error. ``ConnTypes`` lists the Python
+``conn_type`` values the hook accepts, and ``Connection`` does not read it. A hook is safe for concurrent use, and
+must not be copied once it has read.
+
+.. note::
+
+    The supervisor masks the password and the ``extra`` field of the connection in the task log, each as one string.
+    A value that a hook derives from ``extra``, such as one key of it, is not masked.
+
 .. _go-sdk/dag-run-conf:
 
 Reading the Dag run conf

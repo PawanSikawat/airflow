@@ -19,6 +19,7 @@ package airflow
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -116,6 +117,63 @@ func TestACallbackContextIsTheContextItWasBuiltOnAndWhatTheSourceGives(t *testin
 			assert.Equal(t, tt.values.deadline, info)
 		})
 	}
+}
+
+func TestACallbackContextGivesAContextForAHookAndAPath(t *testing.T) {
+	logger, client, _, _ := testValues()
+	dagRun := DagRun{DagID: "d", RunID: "r"}
+	ti := TaskInstance{DagID: "d", RunID: "r", TaskID: "t", TryNumber: 2, DagRun: &dagRun}
+	tests := []struct {
+		name   string
+		values callbackValues
+		wantTI string
+	}{
+		{"a task callback", callbackValues{source: SourceTask, ti: ti, hasTI: true}, "t"},
+		{"a Dag callback", callbackValues{source: SourceDag, dagRun: dagRun, hasDagRun: true}, ""},
+		{
+			"a deadline callback",
+			callbackValues{source: SourceDeadline, dagRun: dagRun, hasDagRun: true},
+			"",
+		},
+		{"a Dag callback with no Dag run", callbackValues{source: SourceDag}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.values.logger, tt.values.client = logger, client
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), callbackKey{}, "kept"))
+			cctx := newCallbackContext(ctx, tt.values)
+
+			actx := cctx.AsContext()
+
+			assert.Same(t, logger, actx.Logger())
+			assert.Same(t, client, actx.Client().(*fakeClient))
+			assert.Equal(t, tt.wantTI, actx.TaskInstance().TaskID)
+			assert.Equal(t, "kept", actx.Value(callbackKey{}))
+			if tt.values.hasDagRun || tt.values.hasTI {
+				assert.Equal(t, "r", actx.DagRun().RunID)
+			}
+			found, ok := FromContext(actx)
+			assert.True(t, ok)
+			assert.Same(t, client, found.Client().(*fakeClient))
+			cancel()
+			<-actx.Done()
+		})
+	}
+}
+
+func TestACallbackAsContextReadsAConnectionForAHook(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	client := newConnectionClient()
+	cctx := newCallbackContext(
+		t.Context(),
+		callbackValues{logger: logger, client: client, source: SourceDag},
+	)
+	hook := &Hook{ConnID: "db", ConnTypes: []string{"postgres"}}
+
+	conn, err := hook.Connection(cctx.AsContext())
+
+	require.NoError(t, err)
+	assert.Equal(t, "postgres", conn.Type)
 }
 
 func TestACallbackContextDoesNotStopForWhatItsCallerDoesAfterwards(t *testing.T) {
