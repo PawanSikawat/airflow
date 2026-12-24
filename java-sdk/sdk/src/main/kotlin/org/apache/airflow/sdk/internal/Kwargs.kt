@@ -185,3 +185,15 @@ internal fun checkImportPath(
     "$method: path \"$path\" is not the import path of a Python class, such as \"$example\""
   }
 }
+
+/** A window of a rollup or a fan-out: its form, how an error names it, and whether it reads dates (`null` when unknown). */
+internal class WindowImpl(
+  val form: Map<String, Any?>,
+  val name: String,
+  val readsDates: Boolean,
+) : org.apache.airflow.sdk.schedule.Window
+
+/** A wait policy of a rollup: its form. */
+internal class WaitPolicyImpl(
+  val form: Map<String, Any?>,
+) : org.apache.airflow.sdk.schedule.WaitPolicy

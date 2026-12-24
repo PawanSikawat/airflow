@@ -47,6 +47,7 @@ import org.apache.airflow.sdk.Deps
 import org.apache.airflow.sdk.Label
 import org.apache.airflow.sdk.LoopDecision
 import org.apache.airflow.sdk.LoopRef
+import org.apache.airflow.sdk.PartitionMapper
 import org.apache.airflow.sdk.PokeResult
 import org.apache.airflow.sdk.SensorMode
 import org.apache.airflow.sdk.SwitchRef
@@ -63,10 +64,16 @@ import org.apache.airflow.sdk.internal.FieldType
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.provider.BaseSensor
 import org.apache.airflow.sdk.python.Python
+import org.apache.airflow.sdk.schedule.Direction
+import org.apache.airflow.sdk.schedule.Mappers
 import org.apache.airflow.sdk.schedule.Schedules
+import org.apache.airflow.sdk.schedule.TemporalOptions
+import org.apache.airflow.sdk.schedule.WaitPolicy
+import org.apache.airflow.sdk.schedule.Window
 import java.io.File
 import java.time.Duration
 import java.time.OffsetDateTime
+import java.util.function.Consumer
 
 // A switch names its cases by class, so each task of a Dag runs a class of its own. The pool has
 // room for the largest Dag in test_dags.yaml and a few more; the serialized task type is not compared.
@@ -223,6 +230,8 @@ private fun buildDag(case: JsonNode): DagDef {
   case.path("spec").fields().forEach { (key, value) ->
     if (key == "schedule" && value.isObject) {
       dag.schedule(buildSchedule(value, assets))
+    } else if (key == "schedule" && value.isNull) {
+      dag.schedule(Schedules.none())
     } else {
       dag.config(key, toValue(SchemaFields.DAG, key, value))
     }
@@ -363,14 +372,170 @@ private fun buildDag(case: JsonNode): DagDef {
   return dag
 }
 
-/** Reads a Dag's `schedule` object: `{assets: <condition>}`, which schedules on a condition of the case's assets. */
+/**
+ * Reads a Dag's `schedule` object: `{assets: <condition>}`, which schedules on a condition of the case's assets, or a
+ * `type` that names the Python class of a timetable, with the keywords of its constructor.
+ */
 private fun buildSchedule(
   node: JsonNode,
   assets: Map<String, AssetLike>,
+): Timetable =
+  if (node.has("type")) {
+    buildTimetable(node, assets)
+  } else {
+    require(node.has("assets") && node.size() == 1) { "unknown schedule: $node" }
+    Schedules.asset(buildCondition(node.path("assets"), assets))
+  }
+
+private fun JsonNode.args(): List<JsonNode> = path("args").toList()
+
+private fun JsonNode.kw(key: String): JsonNode? = path("kwargs").path(key).takeIf { !it.isMissingNode }
+
+/** A duration of the YAML: a `!timedelta`, which the tag-blind reader gives as the number of seconds. */
+private fun seconds(node: JsonNode): Duration = Duration.ofNanos((node.asText().toDouble() * 1e9).toLong())
+
+/** `run_immediately` is a bool or a `!timedelta`. */
+private fun runImmediately(node: JsonNode): Any = if (node.isBoolean) node.booleanValue() else seconds(node)
+
+private fun buildTimetable(
+  node: JsonNode,
+  assets: Map<String, AssetLike>,
 ): Timetable {
-  require(node.has("assets") && node.size() == 1) { "unknown schedule: $node" }
-  return Schedules.asset(buildCondition(node.path("assets"), assets))
+  val args = node.args()
+  val timezone = node.kw("timezone")?.asText() ?: ""
+  return when (val type = node.path("type").asText()) {
+    "CronTriggerTimetable" ->
+      Schedules.cron(args[0].asText(), timezone) { o ->
+        node.kw("interval")?.let { o.interval(seconds(it)) }
+        node.kw("run_immediately")?.let {
+          if (runImmediately(it) is Boolean) o.runImmediately(it.booleanValue()) else o.runImmediately(seconds(it))
+        }
+      }
+    "CronDataIntervalTimetable" -> Schedules.cronDataInterval(args[0].asText(), timezone)
+    "MultipleCronTriggerTimetable" ->
+      Schedules.multipleCron(args.map { it.asText() }, timezone) { o ->
+        node.kw("interval")?.let { o.interval(seconds(it)) }
+        node.kw("run_immediately")?.let {
+          if (runImmediately(it) is Boolean) o.runImmediately(it.booleanValue()) else o.runImmediately(seconds(it))
+        }
+      }
+    "CronPartitionTimetable" ->
+      Schedules.cronPartition(args[0].asText(), timezone) { o ->
+        node.kw("run_offset")?.let { o.runOffset(it.asInt()) }
+        node.kw("run_immediately")?.let {
+          if (runImmediately(it) is Boolean) o.runImmediately(it.booleanValue()) else o.runImmediately(seconds(it))
+        }
+        node.kw("key_format")?.let { o.keyFormat(it.asText()) }
+      }
+    "DeltaTriggerTimetable" ->
+      node.kw("interval")?.let { Schedules.delta(seconds(args[0]), seconds(it)) } ?: Schedules.delta(seconds(args[0]))
+    "DeltaDataIntervalTimetable" -> Schedules.deltaDataInterval(seconds(args[0]))
+    "EventsTimetable" ->
+      Schedules.events(args[0].map { OffsetDateTime.parse(it.asText()) }) { o ->
+        node.kw("restrict_to_events")?.let { o.restrictToEvents(it.booleanValue()) }
+        node.kw("description")?.let { o.description(it.asText()) }
+      }
+    "PartitionedAtRuntime" -> Schedules.partitionedAtRuntime()
+    "AssetTriggeredTimetable" ->
+      node.kw("batch_asset_events")?.let { Schedules.asset(buildAssets(node.kw("assets")!!, assets), it.booleanValue()) }
+        ?: Schedules.asset(buildAssets(node.kw("assets")!!, assets))
+    "AssetOrTimeSchedule" -> {
+      val condition = buildAssets(node.kw("assets")!!, assets)
+      val inner = buildTimetable(node.kw("timetable")!!, assets)
+      node.kw("batch_asset_events")?.let { Schedules.assetOrTime(condition, inner, it.booleanValue()) }
+        ?: Schedules.assetOrTime(condition, inner)
+    }
+    "AssetAndTimeSchedule" ->
+      Schedules.assetAndTime(
+        buildAssets(node.kw("assets")!!, assets),
+        buildTimetable(node.kw("timetable")!!, assets),
+      )
+    "PartitionedAssetTimetable" ->
+      Schedules.partitionedAsset(buildAssets(node.kw("assets")!!, assets)) { o ->
+        node.kw("default_partition_mapper")?.let { o.defaultMapper(buildMapper(it, assets)) }
+        node.kw("partition_mapper_config")?.path("asset_map")?.forEach { pair ->
+          o.mapper(assets.getValue(pair[0].asText()), buildMapper(pair[1], assets))
+        }
+        node.kw("batch_asset_events")?.let { o.batchAssetEvents(it.booleanValue()) }
+      }
+    else -> throw IllegalArgumentException("unknown timetable type $type")
+  }
 }
+
+/** `{assets: <condition>}`, the form of a condition inside a timetable's keywords. */
+private fun buildAssets(
+  node: JsonNode,
+  assets: Map<String, AssetLike>,
+): AssetExpression = buildCondition(node.path("assets"), assets)
+
+private fun temporalOptions(node: JsonNode): Consumer<TemporalOptions> =
+  Consumer { o ->
+    node.kw("timezone")?.let { o.timezone(it.asText()) }
+    node.kw("input_format")?.let { o.inputFormat(it.asText()) }
+    node.kw("output_format")?.let { o.outputFormat(it.asText()) }
+    node.kw("max_downstream_keys")?.let { o.maxDownstreamKeys(it.asInt()) }
+  }
+
+private fun buildMapper(
+  node: JsonNode,
+  assets: Map<String, AssetLike>,
+): PartitionMapper {
+  val args = node.args()
+  val max = node.kw("max_downstream_keys")?.asInt()
+  return when (val type = node.path("type").asText()) {
+    "IdentityMapper" -> max?.let { Mappers.identity(it) } ?: Mappers.identity()
+    "FixedKeyMapper" -> max?.let { Mappers.fixedKey(args[0].asText(), it) } ?: Mappers.fixedKey(args[0].asText())
+    "AllowedKeyMapper" ->
+      node.kw("allowed_keys")!!.map { it.asText() }.let { keys -> max?.let { Mappers.allowedKey(keys, it) } ?: Mappers.allowedKey(keys) }
+    "StartOfHourMapper" -> Mappers.startOfHour(temporalOptions(node))
+    "StartOfDayMapper" -> Mappers.startOfDay(temporalOptions(node))
+    "StartOfWeekMapper" -> Mappers.startOfWeek(temporalOptions(node))
+    "StartOfMonthMapper" -> Mappers.startOfMonth(temporalOptions(node))
+    "StartOfQuarterMapper" -> Mappers.startOfQuarter(temporalOptions(node))
+    "StartOfYearMapper" -> Mappers.startOfYear(temporalOptions(node))
+    "ChainMapper" ->
+      args.map { buildMapper(it, assets) }.let { mappers ->
+        max?.let { Mappers.chain(mappers, it) } ?: Mappers.chain(mappers)
+      }
+    "ProductMapper" ->
+      Mappers.product(args.map { buildMapper(it, assets) }) { o ->
+        node.kw("delimiter")?.let { o.delimiter(it.asText()) }
+        max?.let { o.maxDownstreamKeys(it) }
+      }
+    "RollupMapper" ->
+      Mappers.rollup(buildMapper(node.kw("upstream_mapper")!!, assets), buildWindow(node.kw("window")!!)) { o ->
+        node.kw("wait_policy")?.let { o.waitPolicy(buildWaitPolicy(it)) }
+        max?.let { o.maxDownstreamKeys(it) }
+      }
+    "FanOutMapper" ->
+      Mappers.fanOut(buildMapper(node.kw("upstream_mapper")!!, assets), buildWindow(node.kw("window")!!)) { o ->
+        node.kw("downstream_mapper")?.let { o.downstream(buildMapper(it, assets)) }
+        max?.let { o.maxDownstreamKeys(it) }
+      }
+    else -> throw IllegalArgumentException("unknown partition mapper type $type")
+  }
+}
+
+private fun buildWindow(node: JsonNode): Window {
+  val direction = node.kw("direction")?.let { Direction.valueOf(it.asText().uppercase()) }
+  return when (val type = node.path("type").asText()) {
+    "HourWindow" -> direction?.let { Mappers.hourWindow(it) } ?: Mappers.hourWindow()
+    "DayWindow" -> direction?.let { Mappers.dayWindow(it) } ?: Mappers.dayWindow()
+    "WeekWindow" -> direction?.let { Mappers.weekWindow(it) } ?: Mappers.weekWindow()
+    "MonthWindow" -> direction?.let { Mappers.monthWindow(it) } ?: Mappers.monthWindow()
+    "QuarterWindow" -> direction?.let { Mappers.quarterWindow(it) } ?: Mappers.quarterWindow()
+    "YearWindow" -> direction?.let { Mappers.yearWindow(it) } ?: Mappers.yearWindow()
+    "SegmentWindow" -> Mappers.segmentWindow(node.args()[0].map { it.asText() })
+    else -> throw IllegalArgumentException("unknown window type $type")
+  }
+}
+
+private fun buildWaitPolicy(node: JsonNode): WaitPolicy =
+  when (val type = node.path("type").asText()) {
+    "WaitForAll" -> Mappers.waitForAll()
+    "MinimumCount" -> Mappers.minimumCount(node.args()[0].asInt())
+    else -> throw IllegalArgumentException("unknown wait policy type $type")
+  }
 
 /** A condition of a case's assets: the key of an entry of `assets`, or `{all: [...]}` or `{any: [...]}`. */
 private fun buildCondition(

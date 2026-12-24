@@ -22,6 +22,8 @@ package org.apache.airflow.sdk
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.apache.airflow.sdk.internal.TimetableImpl
+import org.apache.airflow.sdk.schedule.Direction
+import org.apache.airflow.sdk.schedule.Mappers
 import org.apache.airflow.sdk.schedule.Schedules
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -42,9 +44,74 @@ class TimetableCoverageTest {
   /** Parameters of a class that no builder sends, and why. */
   private val notSent = mapOf("airflow.timetables.events.EventsTimetable" to setOf("presorted"))
 
-  /** Every form the timetable builders can write, with every option set at least once. */
+  /** Classes that no builder writes as a form: `Schedules.none()` is sent as null, which Airflow reads as a NullTimetable. */
+  private val notWritten = setOf("airflow.timetables.simple.NullTimetable")
+
+  /** Every form the builders can write, nested ones included, with every option set at least once. */
   private fun forms(): List<Map<*, *>> {
     val utc = OffsetDateTime.of(2030, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC)
+    val orders = Asset("orders")
+    val cron = Schedules.cron("@daily", "UTC")
+    val day =
+      Mappers.startOfDay {
+        it
+          .timezone("UTC")
+          .inputFormat("%Y")
+          .outputFormat("%Y")
+          .maxDownstreamKeys(1)
+      }
+    val mappers =
+      listOf(
+        Mappers.identity(1),
+        Mappers.fixedKey("k", 1),
+        Mappers.allowedKey(listOf("a"), 1),
+        Mappers.startOfHour {
+          it
+            .timezone("UTC")
+            .inputFormat("%Y")
+            .outputFormat("%Y")
+            .maxDownstreamKeys(1)
+        },
+        day,
+        Mappers.startOfWeek {
+          it
+            .timezone("UTC")
+            .inputFormat("%Y")
+            .outputFormat("%Y")
+            .maxDownstreamKeys(1)
+        },
+        Mappers.startOfMonth {
+          it
+            .timezone("UTC")
+            .inputFormat("%Y")
+            .outputFormat("%Y")
+            .maxDownstreamKeys(1)
+        },
+        Mappers.startOfQuarter {
+          it
+            .timezone("UTC")
+            .inputFormat("%Y")
+            .outputFormat("%Y")
+            .maxDownstreamKeys(1)
+        },
+        Mappers.startOfYear {
+          it
+            .timezone("UTC")
+            .inputFormat("%Y")
+            .outputFormat("%Y")
+            .maxDownstreamKeys(1)
+        },
+        Mappers.chain(listOf(day, Mappers.identity()), 2),
+        Mappers.product(listOf(day, Mappers.identity())) { it.delimiter("/").maxDownstreamKeys(2) },
+        Mappers.rollup(day, Mappers.dayWindow(Direction.BACKWARD)) { it.waitPolicy(Mappers.minimumCount(2)).maxDownstreamKeys(3) },
+        Mappers.rollup(day, Mappers.hourWindow(Direction.FORWARD)) { it.waitPolicy(Mappers.waitForAll()) },
+        Mappers.rollup(day, Mappers.weekWindow(Direction.FORWARD)),
+        Mappers.rollup(day, Mappers.monthWindow(Direction.FORWARD)),
+        Mappers.rollup(day, Mappers.quarterWindow(Direction.FORWARD)),
+        Mappers.rollup(day, Mappers.yearWindow(Direction.FORWARD)),
+        Mappers.rollup(Mappers.identity(), Mappers.segmentWindow(listOf("eu"))),
+        Mappers.fanOut(day, Mappers.dayWindow()) { it.downstream(Mappers.identity()).maxDownstreamKeys(2) },
+      )
     val timetables =
       listOf(
         Schedules.cron("@daily", "UTC") { it.interval(Duration.ofHours(1)).runImmediately(true) },
@@ -57,9 +124,25 @@ class TimetableCoverageTest {
         Schedules.once(),
         Schedules.continuous(),
         Schedules.partitionedAtRuntime(),
+        Schedules.asset(orders, true),
+        Schedules.assetOrTime(orders, cron, true),
+        Schedules.assetAndTime(orders, cron),
+        Schedules.partitionedAsset(orders) { o ->
+          o.defaultMapper(Mappers.identity()).batchAssetEvents(true)
+          mappers.forEachIndexed { i, mapper -> o.mapper(Asset("a$i"), mapper) }
+        },
       )
-    return timetables.mapNotNull { (it as TimetableImpl).wire as Map<*, *>? }
+    return timetables.mapNotNull { (it as TimetableImpl).wire as Map<*, *>? }.flatMap { nested(it) }
   }
+
+  /** [form] and every form inside it, as a timetable, a mapper, a window or a wait policy. */
+  private fun nested(form: Any?): List<Map<*, *>> =
+    when {
+      form is Map<*, *> && form.containsKey("__type") && form["__kwargs"] is Map<*, *> -> listOf(form) + nested(form["__kwargs"])
+      form is Map<*, *> -> form.values.flatMap { nested(it) }
+      form is List<*> -> form.flatMap { nested(it) }
+      else -> emptyList()
+    }
 
   @Test
   @DisplayName("each form names a class of the snapshot, takes only its parameters and sends the ones it requires")
