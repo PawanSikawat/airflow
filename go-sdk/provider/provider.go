@@ -42,10 +42,18 @@ type Meta struct {
 	Module string
 	// ClassName is the name of the class, such as "BashOperator".
 	ClassName string
+	// IsSensor says that the Python class is a sensor, so Airflow holds a task of it that reschedules
+	// until its next poke, as for a Python sensor. It is only for a binding, which has a nil
+	// constructor: a sensor of Go code is added with [airflow.DagRef.Sensor].
+	IsSensor bool
 }
 
 // Define declares an operator under its Python class path. newOperator runs once for each task
-// run. A is the argument struct: every exported field takes an airflow tag that names the Python
+// run. A nil newOperator binds an operator that Python implements, such as one of an Airflow
+// provider: the task runs on a Python worker, which builds the operator from its class path and
+// the arguments. Go cannot infer A and R from nil, so write them: provider.Define[Args, any](meta,
+// nil), where R is the type of the result that a downstream task reads, any when it is unknown.
+// A is the argument struct: every exported field takes an airflow tag that names the Python
 // argument, as airflow:"bash_command,required". A field of type [airflow.Templated] has to be
 // required. Any other field that is not required has to be a pointer, a slice or a map, and an
 // argument left out leaves it nil. R is the result of the operator.
@@ -70,7 +78,23 @@ type Meta struct {
 // convention of this SDK, since the tag grammar names no embedding. A pointer embedded this way is
 // refused, and so is any other field without a tag.
 //
-// Define panics if newOperator is nil, if Meta has an empty field, if A is not a struct or a
+// A task of a binding is added to a Dag as any operator task, and Python runs it with these
+// differences. The worker builds the operator from the arguments only, plus the task's
+// execution_timeout, so the method that adds the task panics when the TaskSpec sets a field that
+// the worker would ignore: DoXComPush, MapIndexTemplate, EmailOnFailure, EmailOnRetry, Inlets and
+// Outlets. The task does not take the queue of the Dag, since the Dag's queue routes to the Go
+// coordinator, and it cannot be mapped. A Python worker only takes a task result for a template
+// field, which is a Templated field here; any other argument takes a literal. An argument that is
+// set is written, even when it equals Python's default.
+//
+// A binding of a sensor class sets Meta.IsSensor. Airflow then adds the check that holds a task in
+// reschedule mode until its next poke, which it adds for a Python sensor from the same flag. The
+// settings of the sensor are arguments of the binding, and the Python worker applies them.
+//
+// An ObjectStoragePath in an argument of a binding is refused: the worker passes a literal to the
+// operator as JSON, so the operator would get a dict and not a path. Pass the text of the path.
+//
+// Define panics if Meta has an empty field, if A is not a struct or a
 // pointer to one, if a field breaks the rules above or two fields take one name, or if R is a
 // func, a chan or an unsafe pointer. The function it returns does not panic: a task whose
 // arguments cannot be written makes the method that adds it panic, and so does one whose R is or
@@ -80,12 +104,14 @@ func Define[A, R any](
 	newOperator func() airflow.Operator[A, R],
 ) func(args A) airflow.OperatorTask {
 	switch {
-	case newOperator == nil:
-		panic("provider.Define: newOperator is nil")
 	case meta.Module == "":
 		panic("provider.Define: Meta.Module is empty")
 	case meta.ClassName == "":
 		panic("provider.Define: Meta.ClassName is empty")
+	}
+	if meta.IsSensor && newOperator != nil {
+		panic("provider.Define: Meta.IsSensor is for a binding, which has a nil constructor; " +
+			"add a sensor of Go code with DagRef.Sensor")
 	}
 	owner := meta.Module + "." + meta.ClassName
 	schema, err := operatorargs.Analyze(owner, reflect.TypeFor[A]())
@@ -106,11 +132,24 @@ func Define[A, R any](
 		resultType = nil
 	}
 	return func(args A) airflow.OperatorTask {
+		arguments := schema.Snapshot(args)
+		if newOperator == nil {
+			for i, arg := range arguments {
+				if arg.Err == nil && arg.Kind == "literal" &&
+					operatorargs.HoldsObjectStoragePath(arg.Value) {
+					arguments[i].Err = fmt.Errorf(
+						"argument %q %s",
+						arg.Name,
+						operatorargs.ObjectStoragePathMessage,
+					)
+				}
+			}
+		}
 		return &operatorTask[A, R]{
 			meta:        meta,
 			newOperator: newOperator,
 			schema:      schema,
-			arguments:   schema.Snapshot(args),
+			arguments:   arguments,
 			resultType:  resultType,
 		}
 	}
@@ -126,11 +165,12 @@ type operatorTask[A, R any] struct {
 }
 
 var (
-	_ operatorargs.Task   = (*operatorTask[any, any])(nil)
-	_ bundle.KwargsTask   = (*operatorTask[any, any])(nil)
-	_ bundle.PreExecuter  = (*operatorRun[any, any])(nil)
-	_ bundle.PostExecuter = (*operatorRun[any, any])(nil)
-	_ bundle.Operator     = (*operatorRun[any, any])(nil)
+	_ operatorargs.Task       = (*operatorTask[any, any])(nil)
+	_ operatorargs.SensorTask = (*operatorTask[any, any])(nil)
+	_ bundle.KwargsTask       = (*operatorTask[any, any])(nil)
+	_ bundle.PreExecuter      = (*operatorRun[any, any])(nil)
+	_ bundle.PostExecuter     = (*operatorRun[any, any])(nil)
+	_ bundle.Operator         = (*operatorRun[any, any])(nil)
 )
 
 func (t *operatorTask[A, R]) Class() (module, name string) { return t.meta.Module, t.meta.ClassName }
@@ -140,6 +180,12 @@ func (t *operatorTask[A, R]) Arguments() []operatorargs.Argument {
 }
 func (t *operatorTask[A, R]) ResultType() reflect.Type { return t.resultType }
 
+// PythonImplemented is true for a binding, which has no operator to run here.
+func (t *operatorTask[A, R]) PythonImplemented() bool { return t.newOperator == nil }
+
+// IsSensor is Meta.IsSensor, which Define allows for a binding only.
+func (t *operatorTask[A, R]) IsSensor() bool { return t.meta.IsSensor }
+
 // ReadsOperatorKwargs marks a task whose arguments come from ti_context.provider_operator.
 func (t *operatorTask[A, R]) ReadsOperatorKwargs() {}
 
@@ -148,11 +194,22 @@ func (t *operatorTask[A, R]) ReadsOperatorKwargs() {}
 func (t *operatorTask[A, R]) Execute(
 	ctx context.Context, logger *slog.Logger, args []binding.Arg, timeout bundle.ExecutionTimeout,
 ) error {
+	if t.newOperator == nil {
+		_, err := t.NewOperator()
+		return err
+	}
 	return bundle.ExecuteOperatorTask(ctx, logger, t, args, timeout)
 }
 
 // NewOperator creates the operator of one run.
 func (t *operatorTask[A, R]) NewOperator() (bundle.Operator, error) {
+	if t.newOperator == nil {
+		// The task of a binding reaches a Go runtime only through a wrong queue, and every try
+		// reaches it again.
+		return nil, &bundle.PermanentFailure{
+			Message: operatorargs.NotRunnableMessage(t.meta.Module + "." + t.meta.ClassName),
+		}
+	}
 	op := t.newOperator()
 	if op == nil {
 		return nil, fmt.Errorf("newOperator of %s.%s returned nil", t.meta.Module, t.meta.ClassName)

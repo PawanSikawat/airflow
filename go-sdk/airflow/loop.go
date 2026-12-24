@@ -683,6 +683,16 @@ func (d *DagRef) checkLoopReadsLocked() {
 			}
 			if producerLoop := up.group.enclosingLoop(); producerLoop != nil &&
 				producerLoop != readerLoop {
+				if task.operator.PythonImplemented() {
+					panic(fmt.Sprintf(
+						"airflow.BundleRef.Register: task %q of Dag %q: argument %q reads every instance "+
+							"of %q, which Python cannot take as an operator argument",
+						task.taskID,
+						d.dagID,
+						arg.Name,
+						up.taskID,
+					))
+				}
 				panic(fmt.Sprintf(
 					"airflow.BundleRef.Register: task %q of Dag %q: argument %q takes the result of task "+
 						"%q of loop %q, which runs more than once, from outside the loop; read every "+

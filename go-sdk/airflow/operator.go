@@ -141,6 +141,12 @@ func (d *DagRef) operatorUpstreamsLocked(
 				up.taskID,
 				up.dag.dagID,
 			))
+		case up.mapped && operator.PythonImplemented():
+			panic(fmt.Sprintf(
+				"%s: task %q of Dag %q: argument %q reads every instance of %q, "+
+					"which Python cannot take as an operator argument",
+				method, taskID, d.dagID, arg.Name, up.taskID,
+			))
 		case up.mapped:
 			panic(fmt.Sprintf(
 				"%s: task %q of Dag %q: argument %q takes the result of task %q, which is mapped and has "+

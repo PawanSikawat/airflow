@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/apache/airflow/go-sdk/internal/jsonvalue"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
@@ -276,6 +277,19 @@ func encode(v reflect.Value) (any, map[string]any, error) {
 				"pass seconds as a number or a time as an RFC 3339 string",
 			v.Type(), kind)
 	}
+	if hasInvalidUTF8(v, map[visit]bool{}, false, 0) {
+		return nil, nil, fmt.Errorf(
+			"%s holds a string that is not valid UTF-8, which JSON cannot carry", v.Type())
+	}
+	// json.Marshal gets a copy, which is not addressable, so a path held by value meets no
+	// MarshalJSON and is written as {} unless a pointer or a slice sits above it. The check
+	// refuses it wherever it is, as package airflow does, so that a type is no trap in one
+	// place and fine in another.
+	if pathByValue != nil && pathByValue(reflect.ValueOf(v.Interface())) {
+		return nil, nil, fmt.Errorf(
+			"%s holds an airflow.ObjectStoragePathRef by value, which encoding/json writes as {} "+
+				"where it cannot take its address; hold it as a *airflow.ObjectStoragePathRef", v.Type())
+	}
 	data, err := json.Marshal(v.Interface())
 	if err != nil {
 		return nil, nil, err
@@ -288,6 +302,23 @@ func encode(v reflect.Value) (any, map[string]any, error) {
 	}
 	resolved, err := jsonvalue.ResolveNumbers(copied, "value")
 	return resolved, nil, err
+}
+
+// pathByValue reports whether a value holds an airflow.ObjectStoragePathRef by value. Package
+// airflow, which has the type, registers it.
+var pathByValue func(reflect.Value) bool
+
+// RegisterPathByValue sets the test of a path held by value that encode applies to every literal.
+func RegisterPathByValue(test func(reflect.Value) bool) { pathByValue = test }
+
+// Encode writes a literal that a caller passed as an any, as encode writes a field: a nil is
+// JSON null, a time.Duration a number of seconds and a time.Time an RFC 3339 string in UTC, each
+// with its value_schema. Call it outside any lock, as it runs the author's MarshalJSON methods.
+func Encode(value any) (any, map[string]any, error) {
+	if value == nil {
+		return nil, nil, nil
+	}
+	return encode(reflect.ValueOf(value))
 }
 
 func isTimeOrDuration(t reflect.Type) bool { return t == durationType || t == timeType }
@@ -375,6 +406,63 @@ func findTimeValue(v reflect.Value, seen map[visit]bool, addressable bool, depth
 		}
 	}
 	return ""
+}
+
+// hasInvalidUTF8 reports whether v holds a string, or a map key, that is not valid UTF-8, anywhere
+// that encoding/json would write it. encoding/json writes such a string with U+FFFD in place of
+// each bad byte, so the value that reaches Airflow would not be the one the author wrote. It
+// follows the same rules as findTimeValue.
+func hasInvalidUTF8(v reflect.Value, seen map[visit]bool, addressable bool, depth int) bool {
+	if !v.IsValid() || depth > maxTimeWalkDepth {
+		return false
+	}
+	if writesItself(v.Type(), addressable) {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.String:
+		return !utf8.ValidString(v.String())
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return false
+		}
+		if v.Kind() == reflect.Pointer && entered(seen, visit{v.Pointer(), 0, v.Type()}) {
+			return false
+		}
+		return hasInvalidUTF8(v.Elem(), seen, v.Kind() == reflect.Pointer, depth+1)
+	case reflect.Slice, reflect.Array:
+		if v.Kind() == reflect.Slice && v.Pointer() != 0 &&
+			entered(seen, visit{v.Pointer(), v.Len(), v.Type()}) {
+			return false
+		}
+		for i := range v.Len() {
+			if hasInvalidUTF8(v.Index(i), seen, addressable || v.Kind() == reflect.Slice, depth+1) {
+				return true
+			}
+		}
+	case reflect.Map:
+		if entered(seen, visit{v.Pointer(), v.Len(), v.Type()}) {
+			return false
+		}
+		iter := v.MapRange()
+		for iter.Next() {
+			if v.Type().Key().Kind() == reflect.String && !utf8.ValidString(iter.Key().String()) ||
+				hasInvalidUTF8(iter.Value(), seen, false, depth+1) {
+				return true
+			}
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			field := v.Type().Field(i)
+			if !field.IsExported() || field.Tag.Get("json") == "-" {
+				continue
+			}
+			if hasInvalidUTF8(v.Field(i), seen, addressable, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // entered records visit and reports whether it was already recorded.

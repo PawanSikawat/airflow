@@ -115,17 +115,18 @@ func runLifecycle(
 // handles AirflowRescheduleException and AirflowSkipException before it decides on a retry. Any
 // other error fails the run, with a retry when should_retry is set, except a
 // *bundle.SensorFailure and an *inactiveAssetsError, which Python's task runner also fails without
-// asking for a retry.
+// asking for a retry, and a *bundle.PermanentFailure, which every try would meet again.
 func endFailed(ctx context.Context, logger *slog.Logger, shouldRetry bool, err error) any {
 	var reschedule *bundle.RescheduleRequest
 	var failure *bundle.SensorFailure
 	var inactive *inactiveAssetsError
+	var permanent *bundle.PermanentFailure
 	switch {
 	case errors.As(err, &reschedule):
 		return rescheduleTask(ctx, logger, reschedule.At)
 	case errors.Is(err, sdk.SkipTask):
 		return skipTask(ctx, logger, err)
-	case errors.As(err, &failure), errors.As(err, &inactive):
+	case errors.As(err, &failure), errors.As(err, &inactive), errors.As(err, &permanent):
 		shouldRetry = false
 	}
 	return failTaskWithError(ctx, logger, shouldRetry, err)

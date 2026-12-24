@@ -245,6 +245,9 @@ type TaskRef struct {
 //   - fn is an operator task and no TaskSpec sets a TaskID, or opts holds an Inputs, or an argument
 //     cannot be written as JSON, or a ResultOf argument names a task of another Dag, a mapped task
 //     or a task that returns no result
+//   - fn is an operator task that Python implements (see [UseOperator]) and the TaskSpec sets
+//     DoXComPush, MapIndexTemplate, EmailOnFailure, EmailOnRetry, Inlets or Outlets, which the
+//     Python worker would ignore
 //   - an option is nil or is not one that package airflow defines
 //   - opts holds more than one TaskSpec or more than one Inputs
 //   - opts holds a [SensorSpec], which only [DagRef.Sensor] and [TaskGroupRef.Sensor] take
@@ -495,6 +498,9 @@ func (d *DagRef) addTask(
 	if assetsErr != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, assetsErr))
 	}
+	if isOperator && operator.PythonImplemented() {
+		checkPythonOperatorSpec(method, taskID, d.dagID, cfg.spec)
+	}
 	if cfg.hasSensor && !sensor {
 		panic(fmt.Sprintf(
 			"%s: task %q of Dag %q is not a sensor, so it takes no airflow.SensorSpec; "+
@@ -531,11 +537,27 @@ func (d *DagRef) addTask(
 	var taskInputs []taskInput
 	var resultType reflect.Type
 	var operatorUpstreams []*TaskRef
-	if isOperator && mapped {
-		panic(fmt.Sprintf(
-			"%s: task %q of Dag %q is an operator task, which cannot be mapped",
-			method, taskID, d.dagID,
-		))
+	if isOperator {
+		what := "an operator task"
+		if operator.PythonImplemented() {
+			what = "an operator that Python implements"
+		}
+		if mapped {
+			panic(fmt.Sprintf(
+				"%s: task %q of Dag %q is %s, which cannot be mapped",
+				method,
+				taskID,
+				d.dagID,
+				what,
+			))
+		}
+		if decider != nil {
+			// An operator has no condition to decide with, so the task would skip nothing.
+			panic(fmt.Sprintf(
+				"%s: task %q of Dag %q is %s, which cannot be a condition or a switch",
+				method, taskID, d.dagID, what,
+			))
+		}
 	}
 	if isOperator && cfg.hasInputs {
 		panic(fmt.Sprintf(

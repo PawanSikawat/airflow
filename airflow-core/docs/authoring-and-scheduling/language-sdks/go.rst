@@ -191,7 +191,8 @@ Dag and task options
 empty for a Dag that only runs when triggered. A cron schedule runs in UTC. A timetable that a string cannot say is
 set in ``Timetable`` instead, as described in :ref:`go-sdk/assets-and-schedules`.
 
-Every task of the Dag runs in the Go bundle, so it needs a queue that
+Every task of the Dag runs in the Go bundle, except one that runs a Python provider's operator (see
+:ref:`go-sdk/python-operators`), so the Dag needs a queue that
 :ref:`queue_to_coordinator <go-sdk/coordinator-config>` sends to the Go coordinator. Set ``Queue`` once on the
 ``DagSpec`` and each task inherits it. A task's own ``Queue`` wins over the Dag's.
 
@@ -603,7 +604,8 @@ An instance gets one element of a slice, or one ``airflow.Entry[V]`` of a map, w
 ``Value`` is a ``V``. With more than one ``Expand``, the task runs over their cross product and the last one varies
 fastest. A task that takes a mapped task's result without ``Expand`` declares the parameter as
 ``airflow.XComSequence``, which reads every instance's result. ``MappedTask`` is on ``*airflow.TaskGroupRef`` too. A
-mapped task is not a setup, a teardown, a condition, a switch, the gate of a loop or a sensor.
+mapped task is not a setup, a teardown, a condition, a switch, the gate of a loop, a sensor or a task that
+runs a Python provider's operator.
 
 ``Expand(files).Map(f)`` runs ``f``, a ``func(T) (U, error)``, on each element before the instance gets it. Chained
 ``Map`` calls run in order, and a callable that returns ``airflow.SkipTask`` skips the instance. A callable runs in
@@ -1128,6 +1130,81 @@ a Python Dag run by a ``TaskHandler`` has no ``OnKill``.
     ``MarshalJSON`` or ``MarshalText``, are not looked into. A required ``*time.Duration`` must not be nil.
     An operator task needs an Airflow whose Execution API version is 2027-02-28 or later, because the runtime reads
     its arguments from the ``provider_operator`` of the run context.
+
+.. _go-sdk/python-operators:
+
+Running a Python provider's operator
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Go Dag can run an operator that a Python provider defines, such as ``BashOperator``. Add it with
+``airflow.UseOperator``, which takes the Python class path and the arguments under their Python names:
+
+.. code-block:: go
+
+    dag.Task(
+        airflow.UseOperator("airflow.providers.standard.operators.bash.BashOperator", map[string]any{
+            "bash_command": "echo {{ ds }}",
+            "env":          map[string]any{"STAGE": "prod"},
+            "append_env":   true,
+        }),
+        airflow.TaskSpec{TaskID: "shell"},
+    )
+
+An argument is a JSON value, a ``time.Duration`` (written as seconds), a ``time.Time`` (written as an RFC 3339
+string in UTC), or the ``*airflow.TaskRef`` that ``Task`` returned for another task, as the whole argument. That
+task becomes an upstream of this one and its result is the argument. A ``time.Duration`` and a ``time.Time``
+convert only as a whole argument, and a ``*TaskRef`` inside a map, a slice or a struct is refused. So is an
+``airflow.ObjectStoragePath`` at any depth: the worker passes a literal to the operator as JSON, so the operator
+would get a dict and not a path. Pass the text of the path as a string.
+
+If the class is a sensor, add it with ``airflow.UseSensor``, which takes the same arguments, or set
+``IsSensor: true`` in the ``provider.Meta`` of a binding. Airflow then holds a task of it that reschedules until
+its next poke, as it does for a Python sensor; a task added without that has no check that holds it until its next
+poke. The settings of the sensor, such as ``poke_interval`` and ``mode``, are arguments, and the Python worker
+applies them.
+
+To check the arguments when the Dag is built, declare a binding: ``provider.Define`` with a nil constructor takes
+the same argument struct as an operator of your own, and returns the function that makes the task.
+
+.. code-block:: go
+
+    type BashArgs struct {
+        BashCommand airflow.Templated[string] `airflow:"bash_command,required"`
+        AppendEnv   *bool                     `airflow:"append_env"`
+    }
+
+    var Bash = provider.Define[BashArgs, any](
+        provider.Meta{Module: "airflow.providers.standard.operators.bash", ClassName: "BashOperator"}, nil,
+    )
+
+    dag.Task(Bash(BashArgs{BashCommand: airflow.Of("echo {{ ds }}")}), airflow.TaskSpec{TaskID: "shell"})
+
+Airflow runs such a task on a Python worker, not in Go: it builds the operator from its class path and the
+arguments, renders the template fields as for any Python operator, runs it, and pushes its ``return_value`` XCom.
+The provider has to be installed on that worker. The task goes to the queue of its own ``TaskSpec``, or to
+``[operators] default_queue``, and not to the queue of the Dag, which routes to the coordinator of this SDK. A task
+that reaches the Go runtime by mistake fails without a retry.
+
+An operator that Python implements applies the arguments and ``ExecutionTimeout``, and Airflow itself applies the
+other settings it reads from the Dag, such as ``Retries``, ``Pool``, ``TriggerRule`` and ``Queue``. The task
+cannot be mapped, a condition or a switch, takes no ``airflow.Inputs``, and takes the result of a mapped task, or of
+a loop from outside it, in no argument. ``DagRef.Task`` and ``TaskGroupRef.Task`` panic when the ``TaskSpec`` sets
+a field that the worker would ignore: ``DoXComPush``, ``MapIndexTemplate``, ``EmailOnFailure``, ``EmailOnRetry``,
+``Inlets`` and ``Outlets``.
+
+.. note::
+
+    Only a template field of the Python operator takes the result of another task. ``UseOperator`` cannot know which
+    fields those are, and writes none, so a result in another argument fails the task when it starts, without a
+    retry, and so does a wrong class path or argument name. A binding's ``airflow.Templated`` fields are the
+    template fields.
+
+.. note::
+
+    An argument that is set is written, even when it equals the default of the Python operator, and an argument
+    left out takes the Python default. The keyword arguments of ``UseOperator`` reach the constructor as they
+    are, so a ``do_xcom_push`` key takes effect on the worker, and a ``task_id`` key fails the task. They are
+    written in the order of their names.
 
 .. _go-sdk/hooks:
 
@@ -1906,7 +1983,8 @@ The ``kwargs`` of a ``coordinators`` entry are passed to
 ``task_handler_bundle_name`` only concerns stub tasks: a Dag declared in Go always runs from the Dag bundle it was
 read from.
 
-``queue_to_coordinator`` maps a queue to a coordinator entry, so every task on that queue runs in a Go bundle.
+``queue_to_coordinator`` maps a queue to a coordinator entry, so every task on that queue runs in a Go bundle. Do not
+route the queue of a Python provider's operator there.
 
 .. _go-sdk/limitations:
 
@@ -1933,6 +2011,9 @@ Limitations
   carries it between tasks, but a read or a write of an ``s3://``, ``gs://`` or ``abfs://`` path fails with
   ``airflow.ErrNoStorageBackend``. ``sign``, ``checksum``, ``read_block``, ``glob``, ``walk`` and the lineage that
   Python's path emits have no Go form. ``CopyTo`` and ``MoveTo`` take one object, not a directory.
+* **A Python provider's operator keeps only its arguments.** ``UseOperator`` and a binding apply the arguments and
+  ``ExecutionTimeout``; the settings that the worker reads from the operator it builds are refused. Such a task
+  cannot be mapped, and has no Go form of the operator's ``ui_color``.
 * **Resumable jobs have no metrics or traces, and a task function written in Go cannot defer.**
   ``ExecuteResumable`` does not emit the metrics and traces of Python's ``ResumableJobMixin``, and it waits for
   the job in the task, which holds its worker slot.

@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -293,6 +294,31 @@ func TestRunnerEndsEveryFailureThroughOneFunnel(t *testing.T) {
 
 		assertTaskState(t, result, genmodels.TaskStateStateSkipped)
 		assert.Empty(t, supervisor.sent())
+	})
+}
+
+// TestRunnerEndsAPermanentFailureAsFailedEvenWhenARetryIsAllowed pins the branch of endFailed for an
+// error that every try would meet again, such as a binding or UseOperator task that no Go code can
+// run: a retry would repeat it, so the task fails, whether or not the supervisor allows a retry.
+func TestRunnerEndsAPermanentFailureAsFailedEvenWhenARetryIsAllowed(t *testing.T) {
+	permanent := func(contexttest.Context) error {
+		return fmt.Errorf("wrapped: %w", &bundle.PermanentFailure{Message: "cannot run in Go"})
+	}
+	for _, shouldRetry := range []bool{true, false} {
+		t.Run(fmt.Sprintf("shouldRetry=%t", shouldRetry), func(t *testing.T) {
+			supervisor := &lifecycleSupervisor{}
+
+			result, _ := runLifecycleTask(t, newTask(t, permanent), shouldRetry, supervisor)
+
+			assertTaskState(t, result, genmodels.TaskStateStateFailed)
+		})
+	}
+	t.Run("an ordinary error still retries", func(t *testing.T) {
+		ordinary := func(contexttest.Context) error { return errors.New("no") }
+
+		result, _ := runLifecycleTask(t, newTask(t, ordinary), true, &lifecycleSupervisor{})
+
+		assertRetryTask(t, result, "")
 	})
 }
 

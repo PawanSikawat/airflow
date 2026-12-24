@@ -27,6 +27,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/apache/airflow/go-sdk/internal/operatorargs"
 )
 
 const (
@@ -285,6 +287,13 @@ func holdsPathByValue(t reflect.Type, addressable bool, seen map[pathVisit]bool)
 // pathByValueHint is what the error of a path held by value tells the author to do.
 const pathByValueHint = "which encoding/json writes as {} where it cannot take its address, and no error says so; " +
 	"hold it as a *airflow.ObjectStoragePathRef"
+
+func init() {
+	operatorargs.RegisterPathByValue(func(v reflect.Value) bool {
+		_, found := findPathByValue(v, "value", map[uintptr]bool{})
+		return found
+	})
+}
 
 // findPathByValue returns the place of the first ObjectStoragePathRef that v holds by value, as
 // encoding/json would meet it: in an exported struct field, an element or a map value. reflect

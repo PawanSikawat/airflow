@@ -92,6 +92,14 @@ type KwargsTask interface {
 	ReadsOperatorKwargs()
 }
 
+// PermanentFailure is a failure that the same task meets on every try, so the runtime ends the task
+// as failed without a retry, whatever retries it has.
+type PermanentFailure struct {
+	Message string
+}
+
+func (f *PermanentFailure) Error() string { return f.Message }
+
 // OperatorTask is a [Task] that the runtime runs through the lifecycle steps. Its Execute method
 // runs them through [ExecuteOperatorTask], for a caller with no runtime; the runtime does not call
 // it.

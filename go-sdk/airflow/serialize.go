@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
+	"github.com/apache/airflow/go-sdk/internal/operatorargs"
 )
 
 // A serialized Dag is the Dag JSON that Airflow stores for a Dag and that its scheduler reads.
@@ -382,7 +383,10 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 	// terminal task, so a task that leaves it out fails every task of the loop as it starts.
 	data["_needs_expansion"] = task.mapped
 	// The worker picks a runtime by queue, so a task from TriggerDagRun takes the queue of the Dag too.
-	if spec.Queue == "" {
+	// An operator that Python implements runs on a Python worker, and the queue of the Dag routes to
+	// this SDK's coordinator, so such a task keeps its own queue, which unset is [operators]
+	// default_queue.
+	if spec.Queue == "" && (task.operator == nil || !task.operator.PythonImplemented()) {
 		spec.Queue = d.spec.Queue
 	}
 	if task.sensor != nil {
@@ -436,6 +440,12 @@ func writeOperatorTask(data map[string]any, task *TaskRef) {
 		kwargs[i] = entry
 	}
 	data["_operator_kwargs"] = kwargs
+	// Python writes _is_sensor, and only when it is true, for a sensor class (a LangSdkProviderOperator subclass
+	// of one included). Airflow adds ReadyToRescheduleDep to a task that has it, which holds a task in
+	// up_for_reschedule until its reschedule date. It reads no other sensor key of the task.
+	if sensor, ok := task.operator.(operatorargs.SensorTask); ok && sensor.IsSensor() {
+		data["_is_sensor"] = true
+	}
 }
 
 // serializeArgBindings returns the arg bindings for what Inputs passed. When the task runs, the API

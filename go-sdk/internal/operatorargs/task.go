@@ -36,4 +36,54 @@ type Task interface {
 	Arguments() []Argument
 	// ResultType is the type of the result, or nil when the operator returns none.
 	ResultType() reflect.Type
+	// PythonImplemented reports whether Python, or another SDK, runs the operator from its class
+	// path and arguments, so no Go code runs it.
+	PythonImplemented() bool
+}
+
+// SensorTask is implemented by a task of an operator that Python implements, to say that its class
+// is a sensor. Airflow then holds a task of it that reschedules until its next poke, as it does for
+// a Python sensor: the serialized task carries _is_sensor.
+type SensorTask interface {
+	Task
+	// IsSensor reports whether the Python class is a sensor.
+	IsSensor() bool
+}
+
+// ObjectStoragePathMessage is why an operator that Python implements cannot take an
+// ObjectStoragePath: the worker passes a literal to the operator as it is, so the operator would get the
+// dict that the path is written as.
+const ObjectStoragePathMessage = "holds an airflow.ObjectStoragePath, which a Python worker passes to the " +
+	"operator as a dict and not as a path; pass a string, such as the text of the path"
+
+// objectStoragePathClassname is the class that the envelope of an ObjectStoragePath names.
+const objectStoragePathClassname = "airflow.sdk.io.path.ObjectStoragePath"
+
+// HoldsObjectStoragePath reports whether value, which is JSON as Encode writes it, holds the envelope
+// of an ObjectStoragePath at any depth.
+func HoldsObjectStoragePath(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		if name, ok := v["__classname__"].(string); ok && name == objectStoragePathClassname {
+			return true
+		}
+		for _, item := range v {
+			if HoldsObjectStoragePath(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if HoldsObjectStoragePath(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// NotRunnableMessage is why a Go runtime cannot run an operator that Python implements.
+func NotRunnableMessage(classPath string) string {
+	return "operator " + classPath + " is implemented in Python, so a Python worker has to run it; " +
+		"do not route its queue to a Go coordinator"
 }

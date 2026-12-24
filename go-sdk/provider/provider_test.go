@@ -63,10 +63,6 @@ func TestDefinePanics(t *testing.T) {
 		want string
 	}{
 		{
-			"nil newOperator", func() { provider.Define[okArgs, string](meta, nil) },
-			"provider.Define: newOperator is nil",
-		},
-		{
 			"empty module", func() { provider.Define(provider.Meta{ClassName: "Op"}, newOK) },
 			"provider.Define: Meta.Module is empty",
 		},
