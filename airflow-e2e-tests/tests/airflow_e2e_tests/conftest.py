@@ -32,6 +32,8 @@ from airflow_e2e_tests.constants import (
     AIRFLOW_ROOT_PATH,
     AIRFLOW_SERVICES_FOR_PROVIDER_MOUNT,
     AWS_INIT_PATH,
+    CALLBACK_MARKS_COMPOSE_PATH,
+    CALLBACK_PLUGINS_PATH,
     DOCKER_COMPOSE_HOST_PORT,
     DOCKER_COMPOSE_PATH,
     DOCKER_IMAGE,
@@ -96,6 +98,7 @@ class _E2ETestState:
     compose_instance: DockerCompose | None = None
     airflow_logs_path: Path | None = None
     airflow_dags_path: Path | None = None
+    callback_marks_path: Path | None = None
 
 
 def _is_image_present_locally(image: str) -> bool:
@@ -819,6 +822,23 @@ def _setup_mock_job_server(dot_env_file, tmp_dir):
         env.write(f"MOCK_JOB_SERVER_SCRIPT_PATH={MOCK_JOB_SERVER_SCRIPT_PATH}\n")
 
 
+def _setup_callback_marks(dot_env_file, tmp_dir):
+    """
+    Add the marker directory and the plugins of the callbacks e2e tests to the stack.
+
+    The go_sdk and java_sdk modes share them: the Dag processor and the worker append a line to a file in
+    ``callback-marks`` for each callback that runs outside a task's log, and the host reads the files. The
+    plugins register a deadline reference and a listener, and write to ``$CALLBACK_MARK_DIR``. It appends to the
+    ``.env`` file, so call it after the mode's own setup, which writes the file.
+    """
+    copyfile(CALLBACK_MARKS_COMPOSE_PATH, tmp_dir / "callback-marks.yml")
+    (tmp_dir / "callback-marks").mkdir(exist_ok=True)
+    copytree(CALLBACK_PLUGINS_PATH, tmp_dir / "plugins", dirs_exist_ok=True)
+    _E2ETestState.callback_marks_path = tmp_dir / "callback-marks"
+    with dot_env_file.open("a") as env:
+        env.write("CALLBACK_MARK_DIR=/opt/airflow/callback-marks\n")
+
+
 def _setup_yaml_dag_integration(dot_env_file, tmp_dir):
     """Set up the yaml_dag E2E test mode.
 
@@ -1151,8 +1171,9 @@ def spin_up_airflow_environment(tmp_path_factory: pytest.TempPathFactory):
         _setup_lang_sdk_xcom_object_storage_integration(dot_env_file, tmp_dir)
 
     if E2E_TEST_MODE in {"go_sdk", "java_sdk"}:
-        compose_file_names.append("mock-job-server.yml")
+        compose_file_names.extend(["mock-job-server.yml", "callback-marks.yml"])
         _setup_mock_job_server(dot_env_file, tmp_dir)
+        _setup_callback_marks(dot_env_file, tmp_dir)
 
     #
     # Please Do not use this Fernet key in any deployments! Please generate your own key.
@@ -1236,6 +1257,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitC
     generate_test_report(test_results)
     if _E2ETestState.airflow_logs_path is not None:
         copytree(_E2ETestState.airflow_logs_path, LOGS_FOLDER, dirs_exist_ok=True)
+    if _E2ETestState.callback_marks_path is not None:
+        # Keep the marker files next to the task logs, so a failed run leaves them in the uploaded artifacts.
+        copytree(_E2ETestState.callback_marks_path, LOGS_FOLDER / "callback-marks", dirs_exist_ok=True)
 
     if _E2ETestState.compose_instance:
         # If any test failures lets save the services logs next to the uploaded task logs
@@ -1261,6 +1285,12 @@ def airflow_logs_path():
 def airflow_dags_path():
     """Host path of the dags served to the stack."""
     return _E2ETestState.airflow_dags_path
+
+
+@pytest.fixture(scope="session")
+def airflow_callback_marks_path():
+    """Host path of the files that the Dag processor and the workers write when a callback runs."""
+    return _E2ETestState.callback_marks_path
 
 
 def generate_test_report(results):
