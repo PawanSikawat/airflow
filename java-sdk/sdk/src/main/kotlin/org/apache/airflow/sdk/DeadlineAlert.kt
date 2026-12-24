@@ -222,7 +222,7 @@ internal fun sdkFunctionPath(
 }
 
 /** The `SerializedLambda` behind [callback], or `null` for a class that is not a lambda or a method reference. */
-private fun serializedLambda(callback: Callback): SerializedLambda? =
+internal fun serializedLambda(callback: Callback): SerializedLambda? =
   try {
     callback.javaClass.getDeclaredMethod("writeReplace").let {
       it.isAccessible = true

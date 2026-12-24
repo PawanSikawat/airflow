@@ -36,13 +36,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.apache.airflow.sdk.execution.Cancellation
+import org.apache.airflow.sdk.execution.CoordinatorClient
 import org.apache.airflow.sdk.execution.CoordinatorComm
 import org.apache.airflow.sdk.execution.LogSender
 import org.apache.airflow.sdk.execution.Logger
+import org.apache.airflow.sdk.execution.comm.DagCallbackStartupDetails
 import org.apache.airflow.sdk.execution.comm.DagFileParseRequest
+import org.apache.airflow.sdk.execution.comm.DeadlineCallbackStartupDetails
 import org.apache.airflow.sdk.execution.comm.ErrorResponse
 import org.apache.airflow.sdk.execution.comm.StartupDetails
+import org.apache.airflow.sdk.execution.comm.TaskCallbackStartupDetails
 import org.apache.airflow.sdk.execution.parseDags
+import org.apache.airflow.sdk.execution.runCallbacks
 import org.apache.airflow.sdk.execution.runTask
 import java.io.File
 import java.time.Duration
@@ -265,6 +270,10 @@ class CoordinatorServer internal constructor(
         runTaskAndReport(bundle, body, coordinator)
       }
       is DagFileParseRequest -> parseDagsAndReport(bundle, body, coordinator)
+      // No result is sent: the supervisor that hosts the runtime of a callback reads only its exit code, which a run
+      // that did not complete makes a failure by throwing CallbackRunFailed out of here.
+      is TaskCallbackStartupDetails, is DagCallbackStartupDetails, is DeadlineCallbackStartupDetails ->
+        runCallbacks(bundle, body, CoordinatorClient(coordinator))
       is ErrorResponse -> throw ApiError("[${body.error}] ${body.detail}")
       else -> throw ApiError("Unexpected initial frame (id=${frame.id})")
     }

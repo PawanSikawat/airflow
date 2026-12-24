@@ -93,12 +93,41 @@ private fun Any?.toResultDate(field: String): OffsetDateTime? =
  * An instance is provided when a task is being executed. All reads and writes
  * are automatically scoped to the current Dag run and task instance unless you
  * pass explicit IDs.
+ *
+ * A [Callback] that Airflow runs outside a task's own run, for a Dag run that ended, a task that Airflow ended or
+ * a missed deadline, gets a client that has no task instance. It reads Variables, Connections and XComs, taking the
+ * Dag run of the request as the default, since those are all the supervisor that hosts it serves. Every other
+ * method throws an [IllegalStateException] that says so, and sends nothing. A callback that runs for the task's
+ * own run, after its state was sent, gets the task's own client.
  */
-class Client internal constructor(
-  internal val details: StartupDetails,
+class Client private constructor(
+  private val taskDetails: StartupDetails?,
+  private val callbackScope: CallbackScope?,
   internal val impl: Client,
-  env: (String) -> String? = System::getenv,
+  env: (String) -> String?,
 ) {
+  /** A client of the run of a task: every call is scoped to the task instance that [details] describes. */
+  internal constructor(
+    details: StartupDetails,
+    impl: Client,
+    env: (String) -> String? = System::getenv,
+  ) : this(details, null, impl, env)
+
+  /**
+   * A client of a callback that runs outside a task's own run, which has no task instance: it reads Variables,
+   * Connections and XComs, since those are all the supervisor that hosts it serves, and everything else throws.
+   */
+  internal constructor(scope: CallbackScope, impl: Client) : this(null, scope, impl, System::getenv)
+
+  // What an XCom read takes as its Dag and its run when the call names none: those of the task instance, or of the
+  // callback's request.
+  private val defaultDagId: String get() = callbackScope?.dagId ?: details.ti.dagId
+  private val defaultRunId: String get() = callbackScope?.runId ?: details.ti.runId
+
+  /** The start-up details of the task this client belongs to; a client of a callback has none. */
+  internal val details: StartupDetails
+    get() = checkNotNull(taskDetails) { "This client belongs to a callback, which has no task instance" }
+
   internal companion object {
     /**
      * Default XCom key used for a task's return value ({@value}).
@@ -109,6 +138,19 @@ class Client internal constructor(
   // Set by the runtime for every run, and read by the accessors of the task's assets. A client built in any other way
   // has none.
   internal var runAssets: RunAssets? = null
+
+  /** Whether this client belongs to a callback that runs outside a task's own run. */
+  private val isCallbackClient: Boolean get() = taskDetails == null
+
+  /** Refuses a call that needs a task instance when this client belongs to a callback with none. */
+  private fun requireTask(method: String) {
+    check(!isCallbackClient) { "$method is not available in a callback: it has no task instance" }
+  }
+
+  /** Refuses a call that the supervisor hosting a callback does not serve, which is any that is not a read. */
+  private fun requireServed(method: String) {
+    check(!isCallbackClient) { callbackUnavailable(method) }
+  }
 
   /**
    * The events of [asset], an inlet of this task, which Airflow has recorded: the oldest or the newest one, or those
@@ -124,6 +166,7 @@ class Client internal constructor(
    * @throws IllegalArgumentException if [asset] is `null`.
    */
   fun inletEvents(asset: AssetLike?): InletEventAccessor {
+    requireTask("inletEvents")
     val assets = runAssets ?: throw IllegalStateException("Client.inletEvents: this client has no task assets; the runtime sets them")
     return InletEvents(assets.inletTarget(notNull("Client.inletEvents", "asset", asset)), impl)
   }
@@ -150,6 +193,7 @@ class Client internal constructor(
   fun assetStateStore(asset: AssetRef?): AssetStateStore = assetStateStoreOf(notNull("Client.assetStateStore", "asset", asset))
 
   private fun assetStateStoreOf(asset: AssetLike): AssetStateStore {
+    requireTask("assetStateStore")
     val assets = runAssets ?: throw IllegalStateException("Client.assetStateStore: this client has no task assets; the runtime sets them")
     return AssetStateStoreImpl(assets.stateTarget(asset), impl)
   }
@@ -160,7 +204,7 @@ class Client internal constructor(
    * Entries survive retries of the task instance within the same Dag run, so
    * they can carry things like an external job ID across attempts.
    */
-  val taskStateStore: TaskStateStore = TaskStateStore(details, impl, env)
+  val taskStateStore: TaskStateStore = TaskStateStore(taskDetails, impl, env)
 
   /**
    * Retrieves a connection from the Airflow connection store.
@@ -209,7 +253,10 @@ class Client internal constructor(
     key: String,
     value: String,
     description: String? = null,
-  ) = impl.setVariable(key = key, value = value, description = description)
+  ) {
+    requireServed("setVariable")
+    impl.setVariable(key = key, value = value, description = description)
+  }
 
   /**
    * Deletes an Airflow variable.
@@ -217,7 +264,10 @@ class Client internal constructor(
    * @param key Variable key.
    * @throws ApiError if the API call fails.
    */
-  fun deleteVariable(key: String) = impl.deleteVariable(key)
+  fun deleteVariable(key: String) {
+    requireServed("deleteVariable")
+    impl.deleteVariable(key)
+  }
 
   /**
    * Reads an XCom value pushed by another task.
@@ -251,9 +301,9 @@ class Client internal constructor(
    */
   @JvmOverloads fun getXCom(
     key: String = XCOM_RETURN_KEY,
-    dagId: String = details.ti.dagId,
+    dagId: String = defaultDagId,
     taskId: String,
-    runId: String = details.ti.runId,
+    runId: String = defaultRunId,
     mapIndex: Int? = null,
     includePriorDates: Boolean = false,
   ): Any? =
@@ -285,9 +335,9 @@ class Client internal constructor(
   @JvmOverloads fun <T> getXCom(
     type: Class<T>,
     key: String = XCOM_RETURN_KEY,
-    dagId: String = details.ti.dagId,
+    dagId: String = defaultDagId,
     taskId: String,
-    runId: String = details.ti.runId,
+    runId: String = defaultRunId,
     mapIndex: Int? = null,
     includePriorDates: Boolean = false,
   ): T? {
@@ -315,11 +365,12 @@ class Client internal constructor(
   @JvmOverloads fun <E> getXComSequence(
     elementType: Class<E>,
     key: String = XCOM_RETURN_KEY,
-    dagId: String = details.ti.dagId,
+    dagId: String = defaultDagId,
     taskId: String,
-    runId: String = details.ti.runId,
-  ): XComSequence<E> =
-    LazyXComSequence(
+    runId: String = defaultRunId,
+  ): XComSequence<E> {
+    requireServed("getXComSequence")
+    return LazyXComSequence(
       impl,
       dagId,
       runId,
@@ -328,6 +379,7 @@ class Client internal constructor(
       previousIteration = false,
       elementType = elementType,
     )
+  }
 
   /**
    * Pushes an XCom value for downstream tasks to read.
@@ -351,14 +403,17 @@ class Client internal constructor(
   @JvmOverloads fun setXCom(
     key: String = XCOM_RETURN_KEY,
     value: Any?,
-  ) = impl.setXCom(
-    key = key,
-    value = value,
-    dagId = details.ti.dagId,
-    taskId = details.ti.taskId,
-    runId = details.ti.runId,
-    mapIndex = details.ti.mapIndex ?: -1,
-  )
+  ) {
+    requireServed("setXCom")
+    impl.setXCom(
+      key = key,
+      value = value,
+      dagId = details.ti.dagId,
+      taskId = details.ti.taskId,
+      runId = details.ti.runId,
+      mapIndex = details.ti.mapIndex ?: -1,
+    )
+  }
 
   /**
    * Labels this task instance in the UI, as `map_index_template` does for a Python
@@ -372,7 +427,10 @@ class Client internal constructor(
    * @param label The label. An empty one is refused by Airflow.
    * @throws ApiError if Airflow refuses the label or the call fails.
    */
-  fun setRenderedMapIndex(label: String) = impl.setRenderedMapIndex(label)
+  fun setRenderedMapIndex(label: String) {
+    requireTask("setRenderedMapIndex")
+    impl.setRenderedMapIndex(label)
+  }
 
   /**
    * Reads the previous successful run of this task's Dag, as Python's `prev_start_date_success`,
@@ -388,6 +446,7 @@ class Client internal constructor(
    * @throws ApiError if the API call fails, or Airflow answers with a value that is not a date-time.
    */
   fun getPreviousSuccessfulDagRun(): PreviousSuccessfulDagRun? {
+    requireTask("getPreviousSuccessfulDagRun")
     val result = impl.getPreviousSuccessfulDagRun(details.ti.id)
     val previous =
       PreviousSuccessfulDagRun(
@@ -412,7 +471,10 @@ class Client internal constructor(
    *    encoding and would be stored as `?`. Nothing is sent then.
    * @throws ApiError if Airflow refuses the note, or the call fails, for example for a Dag run cleared while the task runs.
    */
-  fun updateDagRunNote(note: String) = impl.updateDagRunNote(details.ti.id, note)
+  fun updateDagRunNote(note: String) {
+    requireTask("updateDagRunNote")
+    impl.updateDagRunNote(details.ti.id, note)
+  }
 
   /** The bindings as `ti_run` stored them: for a mapped task, the `param` entries Airflow resolves per instance. */
   internal val storedBindings: List<ArgBinding> by lazy {
@@ -463,10 +525,13 @@ class Client internal constructor(
  * state_store_backend` used by Python tasks is not applied here.
  */
 class TaskStateStore internal constructor(
-  private val details: StartupDetails,
+  private val taskDetails: StartupDetails?,
   private val impl: Client,
   private val env: (String) -> String?,
 ) {
+  /** The task instance this store belongs to; a store of a callback outside a task's own run has none and refuses. */
+  private fun details(method: String): StartupDetails = taskDetails ?: throw IllegalStateException(callbackUnavailable(method))
+
   companion object {
     /**
      * Pass as the retention of [set] to store a key that never expires and is
@@ -483,7 +548,7 @@ class TaskStateStore internal constructor(
    * @return The stored value, or `null` if the key is not set.
    * @throws ApiError if the API call fails.
    */
-  fun get(key: String): Any? = impl.getTaskStateStore(details.ti.id, key)?.value
+  fun get(key: String): Any? = impl.getTaskStateStore(details("taskStateStore.get").ti.id, key)?.value
 
   /**
    * Stores [value] under [key], replacing any existing value.
@@ -504,6 +569,7 @@ class TaskStateStore internal constructor(
     value: Any,
     retention: Duration? = null,
   ) {
+    val tiId = details("taskStateStore.set").ti.id
     val now = OffsetDateTime.now(ZoneOffset.UTC)
     val expiresAt =
       when {
@@ -515,7 +581,7 @@ class TaskStateStore internal constructor(
           )
         else -> now.plus(retention)
       }
-    impl.setTaskStateStore(tiId = details.ti.id, key = key, value = value, expiresAt = expiresAt)
+    impl.setTaskStateStore(tiId = tiId, key = key, value = value, expiresAt = expiresAt)
   }
 
   /**
@@ -523,14 +589,14 @@ class TaskStateStore internal constructor(
    *
    * @throws ApiError if the API call fails.
    */
-  fun delete(key: String) = impl.deleteTaskStateStore(details.ti.id, key)
+  fun delete(key: String) = impl.deleteTaskStateStore(details("taskStateStore.delete").ti.id, key)
 
   /**
    * Deletes every key stored for this task instance.
    *
    * @throws ApiError if the API call fails.
    */
-  fun clear() = impl.clearTaskStateStore(details.ti.id)
+  fun clear() = impl.clearTaskStateStore(details("taskStateStore.clear").ti.id)
 
   private fun resolveDefaultExpiry(now: OffsetDateTime): OffsetDateTime? {
     val raw =
@@ -578,3 +644,17 @@ class MissingXComException(
       "(e.g. Integer instead of int) to receive null.",
   )
 }
+
+/**
+ * What a call says that a callback outside a task's own run cannot make: the supervisor that hosts it serves reads of
+ * Variables, Connections and XComs only.
+ */
+internal fun callbackUnavailable(method: String): String =
+  "$method is not available in a callback that runs outside a task's own run, because the supervisor that hosts it " +
+    "serves reads of Variables, Connections and XComs only"
+
+/** The Dag run that a callback outside a task's own run is about, which an XCom read takes its defaults from. */
+internal class CallbackScope(
+  val dagId: String,
+  val runId: String,
+)

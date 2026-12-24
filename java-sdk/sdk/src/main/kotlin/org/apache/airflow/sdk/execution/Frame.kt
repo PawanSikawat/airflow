@@ -89,6 +89,17 @@ object Frame {
     }
 
   /**
+   * Reads [value], a map that the decoder left in a field the schema types as an object, as a [type] of the schema, as
+   * the decoder reads a whole body.
+   *
+   * @throws IllegalArgumentException if [value] is not the shape of [type].
+   */
+  internal fun <T> convert(
+    value: Any?,
+    type: Class<T>,
+  ): T = mapper.convertValue(value, type)
+
+  /**
    * Encodes values that task code hands to Airflow, using every Jackson module
    * on the classpath and rejecting objects that have no properties to encode.
    */

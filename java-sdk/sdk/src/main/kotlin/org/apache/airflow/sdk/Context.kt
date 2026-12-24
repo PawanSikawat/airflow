@@ -29,6 +29,7 @@ import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.concurrent.TimeUnit
+import org.apache.airflow.sdk.execution.comm.DagRun as CommDagRun
 import org.apache.airflow.sdk.execution.comm.DagRun.DagRunType as CommDagRunType
 
 private val logger = Logger(Context::class)
@@ -79,6 +80,26 @@ private fun CommDagRunType?.toDagRunType(): DagRunType? =
     CommDagRunType.OPERATOR_TRIGGERED -> DagRunType.OPERATOR_TRIGGERED
     CommDagRunType.ASSET_TRIGGERED -> DagRunType.ASSET_TRIGGERED
     CommDagRunType.ASSET_MATERIALIZATION -> DagRunType.ASSET_MATERIALIZATION
+  }
+
+/** The [DagRun] that a Dag run of the supervisor's schema describes. */
+internal fun CommDagRun.toDagRun(): DagRun =
+  DagRun(
+    dagId = dagId,
+    runId = runId,
+    logicalDate = logicalDate.toDateTime(),
+    dataIntervalStart = dataIntervalStart.toDateTime(),
+    dataIntervalEnd = dataIntervalEnd.toDateTime(),
+    runAfter = runAfter.toDateTime(),
+    runType = runType.toDagRunType(),
+    conf = conf.toConf(),
+  ).also {
+    it.startDate = startDate.toDateTime()?.toUtc()
+    it.clearNumber = clearNumber ?: 0
+    it.partitionKey = partitionKey.toNullableString("partition_key")
+    it.partitionDate = partitionDate.toDateTime()?.toUtc()
+    it.triggeringUserName = triggeringUserName.toNullableString("triggering_user_name")
+    it.note = note.toNullableString("note")
   }
 
 enum class DagRunType {
@@ -427,26 +448,7 @@ data class Context(
       // by hand gets here without one.
       val startDate = checkNotNull(request.startDate) { "StartupDetails has no start_date" }
       return Context(
-        dagRun =
-          with(request.tiContext.dagRun) {
-            DagRun(
-              dagId = dagId,
-              runId = runId,
-              logicalDate = logicalDate.toDateTime(),
-              dataIntervalStart = dataIntervalStart.toDateTime(),
-              dataIntervalEnd = dataIntervalEnd.toDateTime(),
-              runAfter = runAfter.toDateTime(),
-              runType = runType.toDagRunType(),
-              conf = conf.toConf(),
-            ).also {
-              it.startDate = this.startDate.toDateTime()?.toUtc()
-              it.clearNumber = clearNumber ?: 0
-              it.partitionKey = partitionKey.toNullableString("partition_key")
-              it.partitionDate = this.partitionDate.toDateTime()?.toUtc()
-              it.triggeringUserName = triggeringUserName.toNullableString("triggering_user_name")
-              it.note = note.toNullableString("note")
-            }
-          },
+        dagRun = request.tiContext.dagRun.toDagRun(),
         ti =
           with(request.ti) { TaskInstance(dagId, runId, taskId, mapIndex, tryNumber) }
             .also {

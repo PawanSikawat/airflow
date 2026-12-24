@@ -32,9 +32,22 @@ public final class CallbackFixtures {
 
   public void instance(CallbackContext context, Client client) {}
 
+  /** What {@link #record} was last called with, for a test that runs a deadline alert's function. */
+  public static volatile CallbackContext recorded;
+
+  /** A static method with a name of its own that keeps its context, which an alert's callback can name. */
+  public static void record(CallbackContext context, Client client) {
+    recorded = context;
+  }
+
   /** A reference to {@link #escalate}, made in Java, as an author declares an alert's callback. */
   public static Callback staticReference() {
     return CallbackFixtures::escalate;
+  }
+
+  /** A reference to {@link #record}, made in Java. */
+  public static Callback recording() {
+    return CallbackFixtures::record;
   }
 
   public static Callback lambda() {

@@ -57,6 +57,9 @@ internal class CallbackLists(
   /** Types that have at least one callback, in the order of [CallbackType]. */
   val types: List<CallbackType> get() = CallbackType.entries.filter { lists[it].orEmpty().isNotEmpty() }
 
+  /** The functions of this SDK in the list of [type], in the order they were added. */
+  fun functions(type: CallbackType): List<Callback> = lists[type].orEmpty().filterIsInstance<CallbackEntry.Function>().map { it.callback }
+
   fun references(type: CallbackType): List<PythonCallback> =
     lists[type].orEmpty().filterIsInstance<CallbackEntry.Reference>().map { it.callback }
 
