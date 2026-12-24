@@ -24,6 +24,7 @@ import (
 	"github.com/apache/airflow/go-sdk/internal/assetkey"
 	"github.com/apache/airflow/go-sdk/internal/timetabledef"
 	"github.com/apache/airflow/go-sdk/pkg/sdkcontext"
+	"github.com/apache/airflow/go-sdk/sdk"
 )
 
 // assetRefOf reads an asset, a reference or an alias that the author passed to a method of the
@@ -179,4 +180,33 @@ func (a *OutletEventAccessor) Add(asset AssetLike, extra AssetExtra) error {
 		)
 	}
 	return a.recorder.Add(ref, extra)
+}
+
+// TriggeringAssetEvents returns the events that caused the Dag run of the task, for an asset or an
+// alias, as Python's triggering_asset_events does. An [Asset] is matched by its name and its URI as
+// Airflow stores it, an [AssetAlias] by the aliases the events came through, and an [AssetRef] by the
+// asset it points at, which the runtime looks up once. An asset or an alias with no events, a run that
+// no asset event caused and a context that no runtime made return nil, as Python returns an empty
+// list. The events are the task's own copies, at every depth.
+//
+// The method has no error to return, and Python raises for what it cannot answer, so it panics, which
+// ends the task as failed, for a nil or invalid asset, for a reference that points at no asset and
+// when Airflow cannot be asked.
+func (c Context) TriggeringAssetEvents(asset AssetLike) []sdk.TriggeringAssetEvent {
+	ref, err := assetRefOf("airflow.TriggeringAssetEvents", asset)
+	if err != nil {
+		panic(err.Error())
+	}
+	var assets sdkcontext.TaskAssets
+	if c.Context != nil {
+		assets, _ = c.Value(sdkcontext.TaskAssetsKey).(sdkcontext.TaskAssets)
+	}
+	if assets == nil {
+		return nil
+	}
+	events, err := assets.TriggeringEvents(c, ref)
+	if err != nil {
+		panic("airflow.TriggeringAssetEvents: " + err.Error())
+	}
+	return events
 }

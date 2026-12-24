@@ -252,6 +252,15 @@ the task made events for:
         return actx.OutletEvents(exports).Add(export, airflow.AssetExtra{"rows": 42})
     }
 
+``actx.TriggeringAssetEvents`` returns the events that caused the Dag run of a task that an asset schedule started, for
+an asset, an alias or a reference, as Python's ``triggering_asset_events`` does:
+
+.. code-block:: go
+
+    for _, event := range actx.TriggeringAssetEvents(orders) {
+        actx.Logger().Info("triggered by", "run", event.SourceRunID, "extra", event.Extra)
+    }
+
 .. note::
 
    * The SDK sends asset names and URIs as typed. Airflow normalizes a URI with the handler of its scheme when it
@@ -295,6 +304,13 @@ the task made events for:
    * A partition key is not empty, not only white space, valid UTF-8 and at most 250 characters. A key given twice is
      one event, and the events are sent in code point order of the keys. An alias takes no partition key, and
      ``SetExtra`` on an alias has no effect. ``Extra`` takes the values that an asset's ``Extra`` takes.
+   * ``actx.TriggeringAssetEvents`` returns nil for an asset or an alias with no events, as Python returns an empty
+     list, and the events are copies the task may change. An asset is matched by its name and its URI as Airflow
+     stores it, an alias by the aliases an event came through, and a reference by the asset it points at, which the
+     runtime looks up once. The method has no error to return, so a reference that points at no asset, an invalid
+     asset and a failed request panic, which ends the task as failed. On a context that no runtime made, such as the
+     one ``airflow.NewContext`` builds, it returns nil, where ``actx.OutletEvents`` returns an accessor that fails.
+     ``SourceMapIndex`` is -1 for an event made by a task that is not mapped, and nil for an event that no task made.
    * A task that fails, retries or is skipped reports no event. A loop gate and a task from ``airflow.TriggerDagRun``
      report their outlets when they succeed. A reference that points at no asset makes the accessor return an error
      from every method, and ``actx.OutletEvents`` returns one from a context that no runtime made, such as the one
@@ -886,6 +902,15 @@ Its first parameter is an ``airflow.Context``, which gives it what Airflow provi
        ``TriggeringUserName`` and ``Note`` are ``*string`` fields, ``nil`` when the run has none. ``Note`` is the
        note as the task started: it does not show a note set since, by anyone, so a retry sees the note as it was
        when the retry started.
+   * - ``actx.Loop()``
+     - The iteration of a task in a loop and the previous iteration's result. See :ref:`loops-and-mapped-tasks`
+       and the loop section above.
+   * - ``actx.OutletEvents(asset)``
+     - The accessor that attaches an extra, partition keys or alias events to an outlet of the task. See
+       :ref:`go-sdk/assets-and-schedules`.
+   * - ``actx.TriggeringAssetEvents(asset)``
+     - The events that caused the Dag run of a task that an asset schedule started. See
+       :ref:`go-sdk/assets-and-schedules`.
 
 ``airflow.Context`` is a ``context.Context``, so pass it to a client call or to ``http.NewRequestWithContext``. Its
 ``Done()`` fires when Airflow stops the task, so long-running work can stop cleanly. Cleanup that must outlive
@@ -1793,9 +1818,9 @@ Limitations
 
 * **A Dag declared in Go does not cover everything.** Dag params and human-in-the-loop tasks have no Go form.
   Declare such a Dag in Python, and implement its tasks in Go with :func:`@task.stub <airflow.sdk.task.stub>`.
-* **A task cannot use all of its assets at run time.** It cannot read inlet events or the events that triggered the
-  run, or use the asset state store. A Dag has no Go form of Python's ``@asset`` decorator, which defines an asset
-  together with the task that produces it, and a trigger cannot be written in Go.
+* **A task cannot use all of its assets at run time.** It cannot read inlet events or use the asset state store. A
+  Dag has no Go form of Python's ``@asset`` decorator, which defines an asset together with the task that produces
+  it, and a trigger cannot be written in Go.
 * **Template fields differ from Python's.** An operator's template fields are rendered with the built-in macros
   only: no ``user_defined_macros``, no ``template_ext`` files and no Dag ``params`` defaults, and the result is a
   string.

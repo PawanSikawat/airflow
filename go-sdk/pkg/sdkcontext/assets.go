@@ -48,6 +48,11 @@ type TaskAssets interface {
 	// asset. An asset or an alias that is not an outlet gets a recorder that drops what it records,
 	// after one error in the task log. It returns an error for a reference that points at no asset.
 	OutletEvents(ctx context.Context, asset AssetRef) (OutletRecorder, error)
+	// TriggeringEvents returns the events that caused the Dag run, for an asset or an alias, as copies
+	// the caller may change. An asset is matched by its name and its normalized URI, an alias by the
+	// names of the aliases an event came through, and a reference by the asset it points at, which
+	// the runtime looks up once. It returns an error for a reference that points at no asset.
+	TriggeringEvents(ctx context.Context, asset AssetRef) ([]sdk.TriggeringAssetEvent, error)
 }
 
 // OutletRecorder records what a task says about one of its outlets. Nothing is sent before the task

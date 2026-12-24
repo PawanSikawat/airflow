@@ -68,6 +68,8 @@ type runAssets struct {
 	// recorders holds the accessor of each outlet that the task touched, in the order it did.
 	recorders map[outletKey]*outletRecorder
 	order     []outletKey
+	// consumed are the events that caused the Dag run, as the run context lists them.
+	consumed []sdk.TriggeringAssetEvent
 }
 
 // newRunAssets returns the assets of the run that details starts. The run context's task_assets
@@ -85,6 +87,7 @@ func newRunAssets(
 		lookups:        map[string]*foundAsset{},
 		normalizedURIs: map[string]string{},
 		recorders:      map[outletKey]*outletRecorder{},
+		consumed:       consumedEvents(details.TIContext.DagRun.ConsumedAssetEvents),
 	}
 	if wire := details.TIContext.TaskAssets; wire != nil {
 		var err error

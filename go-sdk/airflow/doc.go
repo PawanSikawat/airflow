@@ -16,11 +16,14 @@
 // under the License.
 
 /*
-Package airflow is what a Dag author imports to write the Go body of a task.
+Package airflow is what a Dag author imports to write the Go body of a task, and the Dag that
+holds it: its tasks, loops, mapped tasks, sensors, operators, assets, schedules and callbacks.
 
 Every task handler takes a [Context] first.
 Everything Airflow gives the task arrives as a method on it: the logger, the client for
-Variables, Connections and XCom, and the identity of the task instance and its Dag run.
+Variables, Connections, XCom and the task state store, the identity of the task instance and its
+Dag run, the iteration of a task in a loop, and the events of the assets that the task reads and
+writes.
 
 	func transform(actx airflow.Context, country string) error {
 		actx.Logger().InfoContext(actx, "transforming", "country", country)

@@ -70,7 +70,8 @@ func SetRenderedMapIndex(actx Context, label string) error {
 // It is a context.Context bound to the running task, so actx.Done() fires when the supervisor
 // asks the task to stop, and it exposes what Airflow gives the task: [Context.Logger],
 // [Context.Client], [Context.TaskInstance], [Context.DagRun] and, for a task in a loop,
-// [Context.Loop].
+// [Context.Loop]. For the assets of a task it has [Context.OutletEvents] and
+// [Context.TriggeringAssetEvents].
 //
 // [NewContext] builds one. The zero Context is not usable.
 type Context struct {

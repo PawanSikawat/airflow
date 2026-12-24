@@ -17,6 +17,8 @@
 
 package sdk
 
+import "time"
+
 // AssetExtra is the extra of an asset or of an asset event: a JSON object. It is an alias of
 // map[string]any, so a plain map literal fits.
 type AssetExtra = map[string]any
@@ -29,3 +31,29 @@ type AssetKey struct{ Name, URI, AliasName string }
 // AssetKeyer is implemented by every asset type of package airflow. It exists because package sdk
 // cannot import package airflow.
 type AssetKeyer interface{ AssetKey() AssetKey }
+
+// AssetInfo is an asset as an event names it. Group is empty for an event that triggered a Dag run,
+// which carries no group.
+type AssetInfo struct {
+	Name, URI, Group string
+	Extra            AssetExtra
+}
+
+// TriggeringAssetEvent is an event that caused the Dag run of the running task, as Airflow lists it
+// in the run context. Its maps and slices are the task's own copies.
+type TriggeringAssetEvent struct {
+	Timestamp time.Time
+	// Extra is the extra of the event, empty when it has none.
+	Extra AssetExtra
+	Asset AssetInfo
+	// SourceDagID, SourceTaskID and SourceRunID name the task instance that made the event, and are
+	// empty for an event no task made.
+	SourceDagID, SourceTaskID, SourceRunID string
+	// SourceMapIndex is the map index of that task instance, which is -1 for a task that is not mapped,
+	// and nil for an event no task made.
+	SourceMapIndex *int
+	// SourceAliases are the names of the aliases the event came through.
+	SourceAliases []string
+	// PartitionKey is the partition key of the event, empty when it has none.
+	PartitionKey string
+}

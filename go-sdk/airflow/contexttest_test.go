@@ -47,7 +47,7 @@ func methodSet(typ reflect.Type) map[string]string {
 
 // airflowOnlyMethods are the methods of Context that take or return a type of package airflow, which
 // contexttest cannot import. The tests of the lower packages cannot call them, so contexttest has none.
-var airflowOnlyMethods = []string{"OutletEvents"}
+var airflowOnlyMethods = []string{"OutletEvents", "TriggeringAssetEvents"}
 
 // The tests of pkg/binding, pkg/execution and internal/bundle declare contexttest.Context where
 // a handler takes a Context. Those tests stop proving anything about Context when the two types
