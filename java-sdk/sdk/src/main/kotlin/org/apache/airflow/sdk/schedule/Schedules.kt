@@ -19,9 +19,13 @@
 
 package org.apache.airflow.sdk.schedule
 
+import org.apache.airflow.sdk.AssetCondition
+import org.apache.airflow.sdk.AssetExpression
 import org.apache.airflow.sdk.Timetable
 import org.apache.airflow.sdk.execution.CRON_PRESET_NAMES
 import org.apache.airflow.sdk.execution.isCronExpression
+import org.apache.airflow.sdk.formOf
+import org.apache.airflow.sdk.internal.MapperImpl
 import org.apache.airflow.sdk.internal.TimetableImpl
 import org.apache.airflow.sdk.internal.sortedByCodePoint
 import java.time.Duration
@@ -240,6 +244,151 @@ object Schedules {
   @JvmStatic
   fun partitionedAtRuntime(): Timetable =
     build(SIMPLE + "PartitionedAtRuntime", emptyMap(), "Schedules.partitionedAtRuntime()", canBeScheduled = false)
+
+  /**
+   * Runs when [condition] holds, as Python's `AssetTriggeredTimetable` does for `schedule=<asset condition>`.
+   *
+   * @throws IllegalArgumentException as [asset] with a batching setting.
+   */
+  @JvmStatic
+  fun asset(condition: AssetExpression): Timetable = assetTimetable("Schedules.asset", condition, null)
+
+  /**
+   * As [asset], and [batchAssetEvents] says whether the Dag consumes queued events together in one run. Leaving it out takes
+   * Airflow's default, which is `true` for an AND condition.
+   *
+   * @throws IllegalArgumentException if [batchAssetEvents] is `false` and [condition] has an AND of two or more assets.
+   */
+  @JvmStatic
+  fun asset(
+    condition: AssetExpression,
+    batchAssetEvents: Boolean,
+  ): Timetable = assetTimetable("Schedules.asset", condition, batchAssetEvents)
+
+  /**
+   * Runs when [condition] holds, and also on [timetable]; Python's `AssetOrTimeSchedule`.
+   *
+   * @param timetable Any timetable but [none] and one that takes assets.
+   * @throws IllegalArgumentException if [timetable] is one of those.
+   */
+  @JvmStatic
+  fun assetOrTime(
+    condition: AssetExpression,
+    timetable: Timetable,
+  ): Timetable = assetAndTime("Schedules.assetOrTime", "AssetOrTimeSchedule", condition, timetable, null)
+
+  /** As [assetOrTime], with a batching setting as [asset] takes it. */
+  @JvmStatic
+  fun assetOrTime(
+    condition: AssetExpression,
+    timetable: Timetable,
+    batchAssetEvents: Boolean,
+  ): Timetable = assetAndTime("Schedules.assetOrTime", "AssetOrTimeSchedule", condition, timetable, batchAssetEvents)
+
+  /**
+   * Runs on [timetable] only once [condition] holds; Python's `AssetAndTimeSchedule`.
+   *
+   * @param timetable Any timetable but [none] and one that takes assets.
+   * @throws IllegalArgumentException if [timetable] is one of those.
+   */
+  @JvmStatic
+  fun assetAndTime(
+    condition: AssetExpression,
+    timetable: Timetable,
+  ): Timetable = assetAndTime("Schedules.assetAndTime", "AssetAndTimeSchedule", condition, timetable, null)
+
+  /**
+   * Runs when [condition] holds, with the Dag run's partition key mapped from the events' with the identity mapper;
+   * Python's `PartitionedAssetTimetable`.
+   */
+  @JvmStatic
+  fun partitionedAsset(condition: AssetExpression): Timetable = partitionedAsset(condition, Consumer { })
+
+  /** As [partitionedAsset], with the mappers and the batching setting [options] makes. */
+  @JvmStatic
+  fun partitionedAsset(
+    condition: AssetExpression,
+    options: Consumer<PartitionedAssetOptions>,
+  ): Timetable {
+    val settings = PartitionedAssetOptions().also { options.accept(it) }
+    val rollup = listOfNotNull(settings.defaultMapper).plus(settings.mappers.values).any { mapperOf(it).isRollup }
+    checkBatching(
+      "Schedules.partitionedAsset",
+      settings.batchAssetEvents,
+      if (rollup) "Partition rollups require batching" else batchingReason(condition),
+    )
+    val kwargs = linkedMapOf<String, Any?>("assets" to formOf(condition))
+    settings.defaultMapper?.let { kwargs["default_mapper"] = mapperOf(it).form }
+    if (settings.mappers.isNotEmpty()) {
+      kwargs["mappers"] =
+        settings.mappers.map { (asset, mapper) -> listOf(formOf(asset), mapperOf(mapper).form) }
+    }
+    settings.batchAssetEvents?.let { kwargs["batch_asset_events"] = it }
+    return build(
+      SIMPLE + "PartitionedAssetTimetable",
+      kwargs,
+      "Schedules.partitionedAsset(${labelOfCondition(condition)})",
+      takesAssets = true,
+    )
+  }
+
+  private fun assetTimetable(
+    method: String,
+    condition: AssetExpression,
+    batchAssetEvents: Boolean?,
+  ): Timetable {
+    checkBatching(method, batchAssetEvents, batchingReason(condition))
+    val kwargs = linkedMapOf<String, Any?>("assets" to formOf(condition))
+    batchAssetEvents?.let { kwargs["batch_asset_events"] = it }
+    return build(SIMPLE + "AssetTriggeredTimetable", kwargs, "$method(${labelOfCondition(condition)})", takesAssets = true)
+  }
+
+  private fun assetAndTime(
+    method: String,
+    className: String,
+    condition: AssetExpression,
+    timetable: Timetable,
+    batchAssetEvents: Boolean?,
+  ): Timetable {
+    val inner =
+      timetable as? TimetableImpl
+        ?: throw IllegalArgumentException("$method: ${timetable.javaClass.name} is not a Timetable that Schedules built")
+    require(!inner.isNone) { "$method: the timetable cannot be Schedules.none()" }
+    require(!inner.takesAssets) { "$method: the timetable cannot be a timetable that takes assets" }
+    checkBatching(method, batchAssetEvents, batchingReason(condition))
+    val kwargs = linkedMapOf<String, Any?>("assets" to formOf(condition), "timetable" to inner.wire)
+    batchAssetEvents?.let { kwargs["batch_asset_events"] = it }
+    return build(
+      "airflow.timetables.assets.$className",
+      kwargs,
+      "$method(${labelOfCondition(condition)}, ${inner.name})",
+      canBeScheduled = inner.canBeScheduled,
+      activeRunsLimit = inner.activeRunsLimit,
+      takesAssets = true,
+    )
+  }
+
+  /** Why [condition] cannot be consumed without batching, as Python's `get_batching_requirement` says, or null. */
+  private fun batchingReason(condition: AssetExpression): String? =
+    if ((condition as? AssetCondition)?.requiresBatching == true) "Asset AND conditions require batching" else null
+
+  private fun checkBatching(
+    method: String,
+    batchAssetEvents: Boolean?,
+    reason: String?,
+  ) {
+    require(batchAssetEvents != false || reason == null) { "$method: batchAssetEvents cannot be false: $reason" }
+  }
+
+  private fun mapperOf(mapper: org.apache.airflow.sdk.PartitionMapper): MapperImpl =
+    mapper as? MapperImpl
+      ?: throw IllegalArgumentException(
+        "Schedules.partitionedAsset: ${mapper.javaClass.name} is not a PartitionMapper that Mappers or Python built",
+      )
+
+  private fun labelOfCondition(condition: AssetExpression): String =
+    org.apache.airflow.sdk
+      .labelOf(condition)
 
   internal fun build(
     path: String,

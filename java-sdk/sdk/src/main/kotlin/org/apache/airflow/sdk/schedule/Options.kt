@@ -19,6 +19,8 @@
 
 package org.apache.airflow.sdk.schedule
 
+import org.apache.airflow.sdk.AssetLike
+import org.apache.airflow.sdk.PartitionMapper
 import java.time.Duration
 
 /**
@@ -99,6 +101,40 @@ class EventsOptions internal constructor() {
   /** A name for the timetable in the Airflow UI. Airflow's default says how many events there are. */
   fun description(description: String): EventsOptions {
     this.description = description
+    return this
+  }
+}
+
+/** What [Schedules.partitionedAsset] takes besides the condition. */
+class PartitionedAssetOptions internal constructor() {
+  internal var defaultMapper: PartitionMapper? = null
+  internal val mappers = LinkedHashMap<AssetLike, PartitionMapper>()
+  internal var batchAssetEvents: Boolean? = null
+
+  /** The mapper of every asset that has none of its own. Airflow's default is the identity mapper. */
+  fun defaultMapper(defaultMapper: PartitionMapper): PartitionedAssetOptions {
+    this.defaultMapper = defaultMapper
+    return this
+  }
+
+  /**
+   * The mapper of one asset of the condition. Setting an asset a second time replaces its mapper, as a Python dict
+   * does. Airflow refuses an asset that is not in the condition.
+   */
+  fun mapper(
+    asset: AssetLike,
+    mapper: PartitionMapper,
+  ): PartitionedAssetOptions {
+    mappers[asset] = mapper
+    return this
+  }
+
+  /**
+   * Whether the Dag consumes queued events together in one run. Leaving it unset takes Airflow's default, which is `true`
+   * when the condition or a mapper needs batching, and `false` is refused for those.
+   */
+  fun batchAssetEvents(batchAssetEvents: Boolean): PartitionedAssetOptions {
+    this.batchAssetEvents = batchAssetEvents
     return this
   }
 }

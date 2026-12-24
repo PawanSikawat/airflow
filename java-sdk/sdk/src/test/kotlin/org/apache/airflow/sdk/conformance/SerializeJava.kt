@@ -34,6 +34,7 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLMapper
 import org.apache.airflow.sdk.Arg
 import org.apache.airflow.sdk.Asset
 import org.apache.airflow.sdk.AssetAlias
+import org.apache.airflow.sdk.AssetExpression
 import org.apache.airflow.sdk.AssetLike
 import org.apache.airflow.sdk.AssetWatcher
 import org.apache.airflow.sdk.Bundle
@@ -53,6 +54,7 @@ import org.apache.airflow.sdk.SwitchTask
 import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.TaskGroupRef
 import org.apache.airflow.sdk.TaskRef
+import org.apache.airflow.sdk.Timetable
 import org.apache.airflow.sdk.TriggerDagRun
 import org.apache.airflow.sdk.UntilTask
 import org.apache.airflow.sdk.execution.serializeDag
@@ -61,6 +63,7 @@ import org.apache.airflow.sdk.internal.FieldType
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.provider.BaseSensor
 import org.apache.airflow.sdk.python.Python
+import org.apache.airflow.sdk.schedule.Schedules
 import java.io.File
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -217,7 +220,13 @@ private fun buildDag(case: JsonNode): DagDef {
       .fields()
       .asSequence()
       .associate { (key, entry) -> key to buildAsset(entry) }
-  case.path("spec").fields().forEach { (key, value) -> dag.config(key, toValue(SchemaFields.DAG, key, value)) }
+  case.path("spec").fields().forEach { (key, value) ->
+    if (key == "schedule" && value.isObject) {
+      dag.schedule(buildSchedule(value, assets))
+    } else {
+      dag.config(key, toValue(SchemaFields.DAG, key, value))
+    }
+  }
 
   // A group ID is fully qualified, so its parent is whatever comes before the last dot.
   // A loop is a group with a bound, so the group of each entry of `loops` is made as a loop.
@@ -352,6 +361,26 @@ private fun buildDag(case: JsonNode): DagDef {
     node(edge[0].asText()).before(labeled)
   }
   return dag
+}
+
+/** Reads a Dag's `schedule` object: `{assets: <condition>}`, which schedules on a condition of the case's assets. */
+private fun buildSchedule(
+  node: JsonNode,
+  assets: Map<String, AssetLike>,
+): Timetable {
+  require(node.has("assets") && node.size() == 1) { "unknown schedule: $node" }
+  return Schedules.asset(buildCondition(node.path("assets"), assets))
+}
+
+/** A condition of a case's assets: the key of an entry of `assets`, or `{all: [...]}` or `{any: [...]}`. */
+private fun buildCondition(
+  node: JsonNode,
+  assets: Map<String, AssetLike>,
+): AssetExpression {
+  if (node.isTextual) return assets.getValue(node.asText())
+  val (kind, items) = node.fields().next()
+  val conditions = items.map { buildCondition(it, assets) }.toTypedArray()
+  return if (kind == "all") Asset.all(*conditions) else Asset.any(*conditions)
 }
 
 /** Reads an entry of a Dag's `assets`: an alias, or an asset with the keywords of Python's `Asset` and its watchers. */
