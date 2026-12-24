@@ -47,7 +47,7 @@ private val logger = Logger(TaskDef::class)
  * class directly if you need to do low-level plumbing:
  *
  * ```java
- * var dag = new DagDef("java_etl").config("schedule", "@daily");
+ * var dag = new DagDef("java_etl").schedule("@daily");
  * var extract = dag.task("extract", Extract.class).config("retries", 2);
  * extract.before(dag.task("load", Load.class));
  * ```

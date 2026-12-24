@@ -67,9 +67,11 @@ import javax.lang.model.element.NestingKind
 import javax.lang.model.element.TypeElement
 import javax.lang.model.element.VariableElement
 import javax.lang.model.type.DeclaredType
+import javax.lang.model.type.IntersectionType
 import javax.lang.model.type.PrimitiveType
 import javax.lang.model.type.TypeKind
 import javax.lang.model.type.TypeMirror
+import javax.lang.model.type.TypeVariable
 import javax.lang.model.type.WildcardType
 import javax.tools.Diagnostic
 import java.lang.reflect.Modifier as ReflectModifier
@@ -89,8 +91,8 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
  * - A `*Builder` class containing one inner class per [Airflow.Task]-annotated
  *   method (implementing [ValueTask]), and a static `build()` that constructs the
  *   [DagDef], lowers every explicitly-written `@Airflow.Dag` attribute into a
- *   `DagDef.config` call, then runs the class's [Airflow.Deps] class and
- *   verifies it registered every task.
+ *   `DagDef.config` call, calls the class's [Airflow.Schedule] method, if it has one, to set the
+ *   Dag's timetable, then runs the class's [Airflow.Deps] class and verifies it registered every task.
  * - A `*Deps` wiring-view interface whose methods mirror the task methods:
  *   injectable parameters ([Client],
  *   [Context]) are dropped, data parameters become [Arg]-typed inputs, and the
@@ -111,6 +113,7 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
  */
 @SupportedAnnotationTypes(
   "org.apache.airflow.sdk.Airflow.Dag",
+  "org.apache.airflow.sdk.Airflow.Schedule",
   "org.apache.airflow.sdk.Airflow.Task",
   "org.apache.airflow.sdk.Airflow.Setup",
   "org.apache.airflow.sdk.Airflow.Teardown",
@@ -146,6 +149,9 @@ class AirflowProcessor : AbstractProcessor() {
           el,
         )
       }
+    }
+    roundEnv.getElementsAnnotatedWith(Airflow.Schedule::class.java).forEach { el ->
+      scheduleProblem(el)?.let { processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, it, el) }
     }
     for ((annotation, spelling) in listOf(
       Airflow.TaskGroup::class.java to "@Airflow.TaskGroup",
@@ -637,6 +643,83 @@ class AirflowProcessor : AbstractProcessor() {
       else -> false
     }
 
+  /**
+   * Why [el], a method marked [Airflow.Schedule], cannot be called from the generated builder, or null when it can.
+   * The error is reported on the method, so it does not surface as a compile error in the generated file.
+   */
+  private fun scheduleProblem(el: Element): String? {
+    val method = el as ExecutableElement
+    val owner = method.enclosingElement as TypeElement
+    if (owner.getAnnotation(Airflow.Dag::class.java) == null) {
+      return "@Airflow.Schedule method '${method.simpleName}' must be in an @Airflow.Dag class"
+    }
+    // A schedule method runs when the Dag is built and returns the timetable, so it is no task: the task annotation beside
+    // it would generate a task for the method and a call of it from the builder, which does not compile or runs it twice.
+    declaredTaskAnnotation(method)?.let {
+      return "@Airflow.Schedule method '${method.simpleName}' of ${owner.simpleName} also carries $it, which declares a task; " +
+        "a schedule method only returns the Dag's timetable, so move the task to another method"
+    }
+    val reasons = mutableListOf<String>()
+    if (Modifier.STATIC !in method.modifiers) reasons += "it is not static"
+    if (Modifier.PRIVATE in method.modifiers) reasons += "it is private"
+    if (method.parameters.isNotEmpty()) reasons += "it takes arguments"
+    // A type variable that only a throws clause names is inferred as unchecked at the call, so it compiles.
+    val thrownVariables =
+      method.thrownTypes
+        .filter { it.kind == TypeKind.TYPEVAR }
+        .map { it.toString() }
+        .toSet()
+    if (method.typeParameters.any { it.simpleName.toString() !in thrownVariables }) reasons += "it is generic"
+    val checked = method.thrownTypes.filter { it.kind != TypeKind.TYPEVAR }.filterNot { isUnchecked(it) }
+    if (checked.isNotEmpty()) reasons += "it declares a checked exception: ${checked.joinToString()}"
+    method.thrownTypes
+      .filter { it.kind == TypeKind.TYPEVAR }
+      .mapNotNull { checkedInference(it as TypeVariable) }
+      .forEach { reasons += "it declares a checked exception: $it" }
+    if (method.returnType.toString() != TIMETABLE_TYPE_NAME) reasons += "it returns ${method.returnType}"
+    if (reasons.isNotEmpty()) {
+      return "@Airflow.Schedule method '${method.simpleName}' of ${owner.simpleName} must be static, take no arguments and " +
+        "return $TIMETABLE_TYPE_NAME; ${reasons.joinToString(", ")}"
+    }
+    if (scheduleMethods(owner).size > 1) return "${owner.simpleName} has more than one @Airflow.Schedule method"
+    return null
+  }
+
+  /**
+   * What javac infers for a type variable that only a throws clause names, when that is a checked exception, as a
+   * description of the variable; otherwise null. javac infers `RuntimeException` when that satisfies every bound
+   * (`Object`, `Throwable`, `Exception`, `Serializable`), which compiles, and the bound itself otherwise, so
+   * `<E extends IOException>` does not.
+   */
+  private fun checkedInference(variable: TypeVariable): String? {
+    val bounds = boundsOf(variable)
+    val runtime = processingEnv.elementUtils.getTypeElement(RuntimeException::class.java.canonicalName).asType()
+    if (bounds.all { processingEnv.typeUtils.isAssignable(runtime, it) } || bounds.any { isUnchecked(it) }) return null
+    return "$variable is inferred as ${bounds.joinToString(" & ")}"
+  }
+
+  private fun boundsOf(type: TypeMirror): List<TypeMirror> =
+    when (type) {
+      is TypeVariable -> boundsOf(type.upperBound)
+      is IntersectionType -> type.bounds.flatMap { boundsOf(it) }
+      else -> listOf(type)
+    }
+
+  private fun scheduleMethods(owner: TypeElement): List<ExecutableElement> =
+    owner.enclosedElements.filterIsInstance<ExecutableElement>().filter { it.getAnnotation(Airflow.Schedule::class.java) != null }
+
+  /** The method that gives the Dag [el] its timetable, or null when it has none. */
+  private fun scheduleMethod(
+    el: TypeElement,
+    setsAttribute: Boolean,
+  ): ExecutableElement? {
+    val methods = scheduleMethods(el)
+    if (methods.isEmpty()) return null
+    require(!setsAttribute) { "${el.simpleName} sets both @Airflow.Dag(schedule) and an @Airflow.Schedule method; set one" }
+    require(methods.size == 1) { "${el.simpleName} has more than one @Airflow.Schedule method" }
+    return methods.single().takeIf { scheduleProblem(it) == null }
+  }
+
   private fun dagAnnotation(el: TypeElement): Airflow.Dag = el.getAnnotation(Airflow.Dag::class.java)!!
 
   private fun buildBuilder(
@@ -665,8 +748,12 @@ class AirflowProcessor : AbstractProcessor() {
           ann.id.ifBlank { el.simpleName },
           ClassName.get(el),
         )
-    explicitConfig(el, DAG_ANNOTATION, DAG_STRUCTURAL_ATTRIBUTES, SchemaFields.DAG).forEach { (key, value) ->
+    val explicit = explicitConfig(el, DAG_ANNOTATION, DAG_STRUCTURAL_ATTRIBUTES, SchemaFields.DAG)
+    explicit.forEach { (key, value) ->
       buildMethod.addStatement($$"dag.config($S, $L)", key, value)
+    }
+    scheduleMethod(el, explicit.any { it.first == "schedule" })?.let { method ->
+      buildMethod.addStatement($$"dag.schedule($T.$L())", ClassName.get(el), method.simpleName.toString())
     }
     val taskIds = CodeBlock.join(declarations.map { CodeBlock.of($$"$S", it.id) }, ", ")
     val groupIds = CodeBlock.join(scope.allGroups().map { CodeBlock.of($$"$S", it.fullId) }, ", ")
@@ -1748,6 +1835,19 @@ class AirflowProcessor : AbstractProcessor() {
     return task.build()
   }
 
+  /** The spelling of the annotation that makes [method] a task, or null when it carries none. */
+  private fun declaredTaskAnnotation(method: ExecutableElement): String? {
+    val handlers =
+      mapOf(
+        "org.apache.airflow.sdk.Airflow.TaskHandler" to "@Airflow.TaskHandler",
+        "org.apache.airflow.sdk.Airflow.TaskHandler.Sensor" to "@Airflow.TaskHandler.Sensor",
+      )
+    return method.annotationMirrors.firstNotNullOfOrNull { mirror ->
+      TaskKind.declaring.firstOrNull { mirror.names(it.annotation) }?.spelling
+        ?: handlers.entries.firstOrNull { mirror.names(it.key) }?.value
+    }
+  }
+
   /** The sensor annotation a method carries, which is the declaring one for `@Airflow.Task.Sensor` and the handler's for a stub. */
   private fun sensorMirror(method: ExecutableElement): AnnotationMirror =
     method.annotationMirrors.first {
@@ -2206,6 +2306,7 @@ private fun getSequenceElement(t: TypeMirror): TypeName =
   (t as? DeclaredType)?.typeArguments?.singleOrNull()?.let { TypeName.get(it).boxIfPossible() } ?: TypeName.OBJECT
 
 private const val DAG_ANNOTATION = "org.apache.airflow.sdk.Airflow.Dag"
+private const val TIMETABLE_TYPE_NAME = "org.apache.airflow.sdk.Timetable"
 
 /**
  * What a declared task is, and the annotation that declares it. A decider

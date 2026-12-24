@@ -910,6 +910,28 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks the static method of a [Dag] class that returns the Dag's [Timetable]. An annotation
+            |   * attribute takes only a constant, so a timetable, which has arguments, is built in a method:
+            |   *
+            |   * ```java
+            |   * @Airflow.Dag(id = "reports")
+            |   * public class Reports {
+            |   *   @Airflow.Schedule
+            |   *   static Timetable schedule() {
+            |   *     return Schedules.cron("0 3 * * *", "Europe/Amsterdam");
+            |   *   }
+            |   * }
+            |   * ```
+            |   *
+            |   * The method has to be static, take no arguments, return [Timetable] and not declare a checked
+            |   * exception. A [Dag] class that sets the `schedule` attribute cannot also have one, and a class has
+            |   * at most one. The `schedule` attribute keeps taking a cron expression or a preset.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @MustBeDocumented
+            |  annotation class Schedule
+            |
+            |  /**
             |   * Marks the nested class that declares this Dag's task graph.
             |   *
             |   * Declare it as a `static` nested class that implements the generated
