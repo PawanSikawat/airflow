@@ -31,6 +31,7 @@ import org.apache.airflow.sdk.LoopRef
 import org.apache.airflow.sdk.MappedInput
 import org.apache.airflow.sdk.MappedSpec
 import org.apache.airflow.sdk.MappedTaskRef
+import org.apache.airflow.sdk.ObjectStoragePath
 import org.apache.airflow.sdk.OperatorArg
 import org.apache.airflow.sdk.OperatorTaskImpl
 import org.apache.airflow.sdk.SensorMode
@@ -475,6 +476,8 @@ private fun plainJson(
     is BooleanArray -> value.toList()
     is DoubleArray -> value.map { plainJson(it, name, taskId) }
     is FloatArray -> value.map { plainJson(it, name, taskId) }
+    // A path is the envelope that Python's serde writes for it, which Airflow reads back as the literal's JSON value.
+    is ObjectStoragePath -> value.toEnvelope()
     // Sorted, because Map.of, a HashMap and a wrapper such as Collections.unmodifiableMap do not tell the SDK an order
     // worth keeping, and each JVM would write a different Dag.
     is Map<*, *> ->
