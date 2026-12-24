@@ -74,10 +74,11 @@ The Go side of the protocol is implemented in `pkg/execution/`. On the Python si
 ## The vendored schemas
 
 `schema/dag-schema.json` and `schema/supervisor-schema.json` are byte-for-byte copies of schemas
-airflow-core and task-sdk own. The generators read the copies, not the originals, so a generated file
-is explainable from a file inside this module and a standalone checkout — a published Go module, an
-ASF source release — can regenerate and test without the monorepo around it. `ts-sdk` and `java-sdk`
-vendor theirs the same way.
+airflow-core and task-sdk own, and `schema/timetable-params.json` is the copy of the parameters of
+every built-in timetable and partition mapper that the builder tests read. The generators read the
+copies, not the originals, so a generated file is explainable from a file inside this module and a
+standalone checkout — a published Go module, an ASF source release — can regenerate and test without
+the monorepo around it. `ts-sdk` and `java-sdk` vendor theirs the same way.
 
 Two prek hooks split the work that keeps the copies honest, and both run on every commit.
 `sync-go-sdk-schemas` copies an original over its copy when the two differ and fails, since copying

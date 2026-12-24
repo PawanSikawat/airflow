@@ -19,12 +19,12 @@ from __future__ import annotations
 import pytest
 import sync_go_sdk_schemas as syncer
 
-DAG_SCHEMA, SUPERVISOR_SCHEMA = syncer.VENDORED_SCHEMAS
+DAG_SCHEMA, SUPERVISOR_SCHEMA, TIMETABLE_PARAMS = syncer.VENDORED_SCHEMAS
 
 
 @pytest.fixture
 def repo(tmp_path):
-    """A checkout holding both sources and both vendored copies, all in step."""
+    """A checkout holding every source and vendored copy, all in step."""
     for schema in syncer.VENDORED_SCHEMAS:
         for relative_path in (schema.source, schema.vendored):
             path = tmp_path / relative_path
@@ -33,7 +33,7 @@ def repo(tmp_path):
     return tmp_path
 
 
-def test_both_schemas_are_vendored_inside_the_go_module():
+def test_every_schema_is_vendored_inside_the_go_module():
     # A copy outside go-sdk/ would leave `go generate` reaching across the monorepo,
     # which is the coupling vendoring removes.
     for schema in syncer.VENDORED_SCHEMAS:
@@ -96,13 +96,20 @@ When api_version moved, SupervisorSchemaVersion in go-sdk/pkg/execution/messages
 move with it; TestSupervisorSchemaVersionMatchesSnapshot fails until it does."""
 
 
+TIMETABLE_PARAMS_REPORT = """\
+Refreshed go-sdk/schema/timetable-params.json from \
+airflow-core/src/airflow/serialization/lang_sdk_timetable_params.json.
+
+Review the diff and commit it."""
+
+
 def test_copies_in_step_pass_and_name_what_was_compared():
     exit_code, report = syncer.format_report(())
 
     assert exit_code == 0
     assert report == (
-        "go-sdk/schema/dag-schema.json, go-sdk/schema/supervisor-schema.json "
-        "match the schemas they are vendored from."
+        "go-sdk/schema/dag-schema.json, go-sdk/schema/supervisor-schema.json, "
+        "go-sdk/schema/timetable-params.json match the schemas they are vendored from."
     )
 
 
@@ -120,8 +127,16 @@ def test_a_refreshed_supervisor_schema_points_at_the_version_constant():
     assert report == SUPERVISOR_SCHEMA_REPORT
 
 
-def test_both_refreshed_reports_each_one_separately():
+def test_a_refreshed_timetable_snapshot_asks_only_for_a_commit():
+    # Nothing is generated from it, so there is no recipe to run.
+    exit_code, report = syncer.format_report((TIMETABLE_PARAMS,))
+
+    assert exit_code == 1
+    assert report == TIMETABLE_PARAMS_REPORT
+
+
+def test_every_refreshed_report_comes_out_separately():
     exit_code, report = syncer.format_report(syncer.VENDORED_SCHEMAS)
 
     assert exit_code == 1
-    assert report == f"{DAG_SCHEMA_REPORT}\n\n{SUPERVISOR_SCHEMA_REPORT}"
+    assert report == f"{DAG_SCHEMA_REPORT}\n\n{SUPERVISOR_SCHEMA_REPORT}\n\n{TIMETABLE_PARAMS_REPORT}"

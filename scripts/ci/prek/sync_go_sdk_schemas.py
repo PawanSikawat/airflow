@@ -26,6 +26,10 @@ contain, and made every change to a Python schema a change that has to carry reg
 Go with it. It now vendors them under ``go-sdk/schema/``, the way ``ts-sdk`` and
 ``java-sdk`` already vendor theirs.
 
+It also vendors the snapshot of built-in timetable and partition mapper parameters
+(``go-sdk/schema/timetable-params.json``) that the tests of every schedule and mapper builder
+read. Nothing is generated from it, so refreshing it only asks for a review and a commit.
+
 Vendoring splits the one question ("is the Go behind Python?") into two, and both now
 run on every commit that touches either side:
 
@@ -67,11 +71,12 @@ class VendoredSchema(NamedTuple):
 
     source: pathlib.Path
     vendored: pathlib.Path
-    # generated is what the copy feeds, and regenerate the recipe that rewrites it.
-    generated: str
-    regenerate: str
+    # generated is what the copy feeds, and regenerate the recipe that rewrites it. A copy that
+    # nothing is generated from, such as the one the builder tests read, has neither.
+    generated: str = ""
+    regenerate: str = ""
     # also is what else has to move when this schema does, or "" when nothing does.
-    also: str
+    also: str = ""
 
 
 VENDORED_SCHEMAS = (
@@ -96,6 +101,10 @@ VENDORED_SCHEMAS = (
             "TestSupervisorSchemaVersionMatchesSnapshot fails until it does."
         ),
     ),
+    VendoredSchema(
+        source=pathlib.Path("airflow-core/src/airflow/serialization/lang_sdk_timetable_params.json"),
+        vendored=pathlib.Path("go-sdk/schema/timetable-params.json"),
+    ),
 )
 
 
@@ -119,16 +128,18 @@ def format_report(refreshed: tuple[VendoredSchema, ...]) -> tuple[int, str]:
         return 0, f"{copies} match the schemas they are vendored from."
     lines = []
     for schema in refreshed:
-        lines.extend(
-            [
-                f"Refreshed {schema.vendored} from {schema.source}.",
-                "",
-                f"Review the diff, regenerate what it feeds, and commit both it and {schema.generated}:",
-                "",
-                f"    (cd go-sdk && {schema.regenerate})",
-                "",
-            ]
-        )
+        lines.extend([f"Refreshed {schema.vendored} from {schema.source}.", ""])
+        if schema.generated:
+            lines.extend(
+                [
+                    f"Review the diff, regenerate what it feeds, and commit both it and {schema.generated}:",
+                    "",
+                    f"    (cd go-sdk && {schema.regenerate})",
+                    "",
+                ]
+            )
+        else:
+            lines.extend(["Review the diff and commit it.", ""])
         if schema.also:
             lines.extend([schema.also, ""])
     return 1, "\n".join(lines).rstrip()

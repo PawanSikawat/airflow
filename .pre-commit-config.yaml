@@ -471,7 +471,7 @@ repos:
         name: Sync Go SDK vendored schemas with the distributions that own them
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
-        description: "Copy airflow-core's Dag schema and task-sdk's supervisor schema when go-sdk's vendored copies drift"
+        description: "Copy the owners' schemas and timetable params when go-sdk's vendored copies drift"
         entry: ./scripts/ci/prek/sync_go_sdk_schemas.py
         language: python
         pass_filenames: false
@@ -484,7 +484,7 @@ repos:
         # needs regenerating from the refreshed copy.
         files: >
           (?x)
-          ^airflow-core/src/airflow/serialization/schema\.json$|
+          ^airflow-core/src/airflow/serialization/(schema|lang_sdk_timetable_params)\.json$|
           ^task-sdk/src/airflow/sdk/execution_time/schema/schema\.json$|
           ^go-sdk/schema/.*\.json$|
           ^scripts/ci/prek/sync_go_sdk_schemas\.py$
