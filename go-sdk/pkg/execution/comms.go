@@ -44,14 +44,22 @@ import (
 // ReadMessage; ReadMessage must not be called after the dispatcher has been
 // started.
 type CoordinatorComm struct {
+	*commCore
+
+	// closed is true after SendFinal, and wmu guards it. A handle from AfterFinal has its own.
+	closed bool
+}
+
+// commCore is what every handle on one comm socket shares: the socket, the write lock and the
+// dispatcher.
+type commCore struct {
 	reader io.Reader
 	writer io.Writer
 	nextID atomic.Int64
 	logger *slog.Logger
 
-	// wmu serialises writes and guards closed.
-	wmu    sync.Mutex
-	closed bool
+	// wmu serialises writes and guards the closed flag of every handle.
+	wmu sync.Mutex
 
 	// Multiplexer state. mu protects every field below.
 	mu      sync.Mutex
@@ -76,13 +84,27 @@ var ErrCommClosed = errors.New("coordinator comm: closed after the final frame")
 
 // NewCoordinatorComm creates a new communication channel.
 func NewCoordinatorComm(reader io.Reader, writer io.Writer, logger *slog.Logger) *CoordinatorComm {
-	return &CoordinatorComm{
+	return &CoordinatorComm{commCore: &commCore{
 		reader:  reader,
 		writer:  writer,
 		logger:  logger,
 		pending: make(map[int64]chan frameResult),
-	}
+	}}
 }
+
+// AfterFinal returns a second handle on the same socket, for what runs after SendFinal. It shares
+// the socket, the write lock, the frame ids and the dispatcher, and has its own closed flag, so
+// requests through it are sent while the first handle still answers ErrCommClosed. A task that
+// outlived its execution_timeout holds the first handle and cannot send after the final frame, and a
+// callback, which runs after the state was sent, uses this one.
+func (c *CoordinatorComm) AfterFinal() *CoordinatorComm {
+	return &CoordinatorComm{commCore: c.commCore}
+}
+
+// NextID returns a frame id that no request has used, and that no later one will. The final frame
+// takes one, so that the supervisor's acknowledgement of it cannot be taken for the reply to the
+// first request that follows.
+func (c *CoordinatorComm) NextID() int64 { return c.nextID.Add(1) - 1 }
 
 // ReadMessage reads and decodes one frame directly from the comm socket.
 // It is used to read the supervisor's initial frame before any request/response
@@ -154,7 +176,7 @@ func (c *CoordinatorComm) Communicate(
 		return nil, err
 	}
 
-	id := c.nextID.Add(1) - 1
+	id := c.NextID()
 	ch := make(chan frameResult, 1)
 
 	// Register the waiter under the same lock the dispatcher uses, and before

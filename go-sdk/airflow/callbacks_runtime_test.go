@@ -18,6 +18,7 @@
 package airflow_test
 
 import (
+	"encoding/json"
 	"log/slog"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/apache/airflow/go-sdk/airflow"
 	"github.com/apache/airflow/go-sdk/internal/bundle"
 	"github.com/apache/airflow/go-sdk/python"
+	"github.com/apache/airflow/go-sdk/schedule"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
 
@@ -204,3 +206,123 @@ func TestWrappedCallbackBuildsTheContextOfItsSource(t *testing.T) {
 
 // nilClient is a client with no behaviour, for a context that is never used to call it.
 type nilClient struct{ sdk.Client }
+
+func describer(t *testing.T, dags ...*airflow.DagRef) bundle.CallbackLookup {
+	t.Helper()
+	b := airflow.Bundle()
+	b.Register(dags[0], airflow.TaskHandler("py_etl", "load", cbTask))
+	for _, dag := range dags[1:] {
+		b.Register(dag)
+	}
+	return airflow.Source(b).(bundle.CallbackLookup)
+}
+
+func TestDescribeTaskReportsWhatAListenerReads(t *testing.T) {
+	dag := airflow.Dag("etl", airflow.DagSpec{Tags: []string{"b", "a", "b"}, Schedule: "0 3 * * *"})
+	dag.Task(cbTask, airflow.TaskSpec{TaskID: "extract", Owner: "etl"})
+	dag.Task(cbTask, airflow.TaskSpec{TaskID: "load", Owner: "ops"})
+	dag.Task(cbTask, airflow.TaskSpec{TaskID: "audit", Owner: "etl"})
+	dag.Task(cbTask, airflow.TaskSpec{TaskID: "plain"})
+	dag.Task(
+		airflow.TriggerDagRun(airflow.TriggerDagRunSpec{DagID: "down"}),
+		airflow.TaskSpec{TaskID: "trigger"},
+	)
+	lookup := describer(t, dag)
+
+	got, ok := lookup.DescribeTask("etl", "extract")
+	require.True(t, ok)
+	assert.Equal(t, bundle.TaskInfo{
+		TaskType: "GoOperator",
+		Owner:    "etl",
+		DagOwner: "airflow, etl, ops",
+		Tags:     []string{"a", "b"},
+		Timetable: map[string]any{
+			"__type": "airflow.timetables.trigger.CronTriggerTimetable",
+			"__var": map[string]any{
+				"expression": "0 3 * * *", "timezone": "UTC", "interval": 0.0, "run_immediately": false,
+			},
+		},
+	}, got)
+
+	plain, _ := lookup.DescribeTask("etl", "plain")
+	assert.Equal(t, "airflow", plain.Owner, "a task with no owner has Python's default")
+	trigger, _ := lookup.DescribeTask("etl", "trigger")
+	assert.Equal(t, "TriggerDagRunOperator", trigger.TaskType)
+
+	for _, id := range [][2]string{{"etl", "gone"}, {"py_etl", "load"}, {"unknown", "extract"}} {
+		_, ok := lookup.DescribeTask(id[0], id[1])
+		assert.False(t, ok, "%s.%s", id[0], id[1])
+	}
+}
+
+func TestDescribeTaskTypeIsTheTaskTypeTheSerializerWrites(t *testing.T) {
+	dag := airflow.Dag("etl")
+	dag.Task(cbTask, airflow.TaskSpec{TaskID: "plain"})
+	dag.Task(
+		airflow.TriggerDagRun(airflow.TriggerDagRunSpec{DagID: "down"}),
+		airflow.TaskSpec{TaskID: "trigger"},
+	)
+	lookup := describer(t, dag)
+	wire := serializedOf
+	data := serialized(t, dag)
+	for _, id := range []string{"plain", "trigger"} {
+		info, ok := lookup.DescribeTask("etl", id)
+		require.True(t, ok)
+		assert.Equal(t, wire(t, data, id)["task_type"], info.TaskType, id)
+	}
+}
+
+func TestDescribeTaskTimetableByScheduleKind(t *testing.T) {
+	stored := func(class string, data map[string]any) map[string]any {
+		return map[string]any{"__type": "airflow.timetables." + class, "__var": data}
+	}
+	cron := func(expression string) map[string]any {
+		return stored("trigger.CronTriggerTimetable", map[string]any{
+			"expression": expression, "timezone": "UTC", "interval": 0.0, "run_immediately": false,
+		})
+	}
+	tests := []struct {
+		name string
+		spec airflow.DagSpec
+		want map[string]any
+	}{
+		{"no schedule", airflow.DagSpec{}, stored("simple.NullTimetable", map[string]any{})},
+		{
+			"@once",
+			airflow.DagSpec{Schedule: "@once"},
+			stored("simple.OnceTimetable", map[string]any{}),
+		},
+		{
+			"@continuous",
+			airflow.DagSpec{Schedule: "@continuous"},
+			stored("simple.ContinuousTimetable", map[string]any{}),
+		},
+		{"@daily", airflow.DagSpec{Schedule: "@daily"}, cron("@daily")},
+		{"a cron expression", airflow.DagSpec{Schedule: "*/5 * * * *"}, cron("*/5 * * * *")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dag := airflow.Dag("etl", tc.spec)
+			dag.Task(cbTask)
+			info, ok := describer(t, dag).DescribeTask("etl", "cbTask")
+			require.True(t, ok)
+			assert.Equal(t, tc.want, info.Timetable)
+		})
+	}
+
+	t.Run("a timetable the author built goes as the Dag writes it", func(t *testing.T) {
+		dag := airflow.Dag(
+			"etl",
+			airflow.DagSpec{Timetable: schedule.Cron("0 3 * * *", "Europe/Paris")},
+		)
+		dag.Task(cbTask)
+		info, ok := describer(t, dag).DescribeTask("etl", "cbTask")
+		require.True(t, ok)
+		written := serialized(t, dag)["timetable"]
+		raw, err := json.Marshal(info.Timetable)
+		require.NoError(t, err)
+		var asWritten any
+		require.NoError(t, json.Unmarshal(raw, &asWritten))
+		assert.Equal(t, written, asWritten)
+	})
+}

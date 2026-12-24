@@ -440,6 +440,23 @@ func (d *DagRef) serializeTaskLocked(task *TaskRef) map[string]any {
 	return map[string]any{"__type": "operator", "__var": data}
 }
 
+// taskTypeOf is the task_type that the serialized Dag carries for task: TriggerDagRunOperator for a task
+// from TriggerDagRun, the class name of an operator, LoopGateOperator for a loop's gate and GoOperator for
+// any other task of a Dag from [Dag].
+func taskTypeOf(task *TaskRef) string {
+	switch {
+	case task.triggerDagRun != nil:
+		return triggerDagRunTaskType
+	case task.operator != nil:
+		_, name := task.operator.Class()
+		return name
+	}
+	if _, ok := task.decider.(*LoopRef); ok {
+		return loopGateTaskType
+	}
+	return goTaskType
+}
+
 // writeOperatorTask writes a task from provider.Define as Python writes the operator of that class:
 // its class path, its template fields, and its arguments in _operator_kwargs, as the argument
 // bindings that every language SDK writes for an operator. It writes no _arg_bindings and no

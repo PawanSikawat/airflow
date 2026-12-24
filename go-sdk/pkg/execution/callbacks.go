@@ -59,7 +59,7 @@ func runCallbackRequest(
 		logger.Info("No callback function to run")
 		return nil
 	}
-	outcome := runCallbackList(ctx, logger, list, env)
+	outcome := runCallbackList(ctx, logger, "", list, env)
 	if err := outcome.err(); err != nil {
 		return err
 	}
@@ -182,6 +182,7 @@ func (o callbackOutcome) err() error {
 func runCallbackList(
 	ctx context.Context,
 	logger *slog.Logger,
+	kind string,
 	list []bundle.Callback,
 	env bundle.CallbackEnv,
 ) callbackOutcome {
@@ -197,11 +198,17 @@ func runCallbackList(
 		outcome.ran++
 		if err, stack := callOne(ctx, callback, env); err != nil {
 			outcome.failed++
-			attrs := []any{"callback", callback.Name, "error", validText(err.Error())}
+			message, attrs := "Callback failed", []any{"callback", callback.Name}
+			if env.Source == bundle.CallbackSourceTask {
+				// The text and the fields of Python's _run_task_state_change_callbacks.
+				message = "Failed to run task callback"
+				attrs = []any{"callback", kind, "name", callback.Name}
+			}
+			attrs = append(attrs, "error", validText(err.Error()))
 			if stack != "" {
 				attrs = append(attrs, "stack", stack)
 			}
-			logger.Error("Callback failed", attrs...)
+			logger.Error(message, attrs...)
 		}
 	}
 	return outcome

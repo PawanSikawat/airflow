@@ -92,6 +92,7 @@ func runLifecycle(
 		Assets: func(ctx context.Context) error {
 			return prepareAssets(ctx, logger, details, client.assets)
 		},
+		OnExecute: runOnExecute,
 		NotPushed: func() {
 			logger.InfoContext(ctx, "Not pushing the return value: do_xcom_push is false")
 		},

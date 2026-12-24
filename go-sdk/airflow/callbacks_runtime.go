@@ -19,6 +19,9 @@ package airflow
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/apache/airflow/go-sdk/internal/bundle"
 )
@@ -137,4 +140,78 @@ func (s coordinatorSource) LookupTaskCallbacks(
 		OnRetry:   callbackFuncs(spec.OnRetryCallback),
 		OnSkipped: callbackFuncs(spec.OnSkippedCallback),
 	}, true
+}
+
+// defaultOwner is the owner of a task that sets none, as Python's DEFAULT_OWNER.
+const defaultOwner = "airflow"
+
+// DescribeTask returns what the runtime tells the supervisor about the task of a Dag from airflow.Dag
+// in TaskStarted, so that listeners read it as they read a Python task. It returns false for a task
+// handler, whose Dag Python owns, and for an unknown task.
+func (s coordinatorSource) DescribeTask(dagID, taskID string) (bundle.TaskInfo, bool) {
+	s.dags.mu.Lock()
+	dag, ok := s.dags.dags[dagID]
+	s.dags.mu.Unlock()
+	if !ok {
+		return bundle.TaskInfo{}, false
+	}
+	dag.mu.Lock()
+	defer dag.mu.Unlock()
+	task, ok := dag.tasksByID[taskID]
+	if !ok {
+		return bundle.TaskInfo{}, false
+	}
+	owners := map[string]bool{}
+	for _, each := range dag.tasks {
+		owners[ownerOf(each.spec)] = true
+	}
+	return bundle.TaskInfo{
+		TaskType:  taskTypeOf(task),
+		Owner:     ownerOf(task.spec),
+		DagOwner:  strings.Join(slices.Sorted(maps.Keys(owners)), ", "),
+		Tags:      sortedUnique(dag.spec.Tags),
+		Timetable: placeholderTimetable(dag.timetable),
+	}, true
+}
+
+func ownerOf(spec TaskSpec) string {
+	if spec.Owner == "" {
+		return defaultOwner
+	}
+	return spec.Owner
+}
+
+// sortedUnique returns the values sorted and without repeats, as Python's serializer writes the
+// tags that a Dag keeps in a set.
+func sortedUnique(values []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(values)))
+}
+
+// placeholderTimetable is the stored form {__type, __var} of the Dag's timetable that a listener
+// reads of a placeholder Dag, as it reads that of a Python Dag. Airflow builds the timetable of a
+// schedule string itself, so a string becomes the class Airflow builds for it, a cron string
+// the trigger timetable, which Airflow builds unless [scheduler] create_cron_data_intervals is set.
+// The interval is a float because Python writes the total_seconds() of the timedelta. A timetable
+// that the author built goes as it is written to the Dag.
+func placeholderTimetable(timetable resolvedTimetable) map[string]any {
+	stored := func(class string, data map[string]any) map[string]any {
+		return map[string]any{"__type": "airflow.timetables." + class, "__var": data}
+	}
+	switch wire := timetable.wire.(type) {
+	case nil:
+		return copyJSON(noTimetable).(map[string]any)
+	case string:
+		switch wire {
+		case "@once":
+			return stored("simple.OnceTimetable", map[string]any{})
+		case "@continuous":
+			return stored("simple.ContinuousTimetable", map[string]any{})
+		}
+		return stored("trigger.CronTriggerTimetable", map[string]any{
+			"expression": wire, "timezone": "UTC", "interval": 0.0, "run_immediately": false,
+		})
+	case map[string]any:
+		return copyJSON(wire).(map[string]any)
+	}
+	return copyJSON(noTimetable).(map[string]any)
 }

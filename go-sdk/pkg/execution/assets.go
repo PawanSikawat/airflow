@@ -116,6 +116,17 @@ func newRunAssets(
 	return assets, nil
 }
 
+// declaredRunAssets holds only what the author declared, for the TaskStarted of a run whose
+// task_assets cannot be read. It is not for a client, which has no requests to make with it.
+func declaredRunAssets(declared *bundle.DeclaredAssets) *runAssets {
+	assets := &runAssets{}
+	if declared != nil {
+		assets.inlets = declaredProfiles(declared.Inlets)
+		assets.outlets = declaredProfiles(declared.Outlets)
+	}
+	return assets
+}
+
 // declaredProfiles copies what the author declared. The URI is as typed, and an asset that left out
 // its name or its URI has taken the other, as Python's Asset does.
 func declaredProfiles(keys []sdk.AssetKey) []profile { return slices.Clone(keys) }

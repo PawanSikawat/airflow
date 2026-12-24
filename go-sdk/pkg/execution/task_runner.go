@@ -81,6 +81,27 @@ func RunTask(
 		}
 	}
 
+	client := NewCoordinatorClient(comm, details.TI.ID)
+	var declared *bundle.DeclaredAssets
+	if lookup, ok := b.(bundle.AssetLookup); ok {
+		if assets, ok := lookup.DeclaredAssets(details.TI.DagID, details.TI.TaskID); ok {
+			declared = &assets
+		}
+	}
+	assets, err := newRunAssets(details, declared, client, logger)
+	// TaskStarted is the first message of the run, before any request: the supervisor builds the
+	// placeholder task that listeners read from it, and fires the listener hooks only for a run that
+	// sent it. So every return below it, a failure before the task's code included, comes after it.
+	// A run context whose task_assets cannot be read has no assets to send but the declared ones.
+	run := ownRunOf(ctx)
+	if run != nil && run.info != nil {
+		started := assets
+		if err != nil {
+			started = declaredRunAssets(declared)
+		}
+		sendTaskStarted(ctx, comm, logger, buildTaskStarted(*run.info, started))
+	}
+
 	if _, isTrigger := task.(*bundle.TriggerTask); !isTrigger {
 		// Only a TriggerDagRun task defers, so no other task has a deferral to resume from. A
 		// next_method on one means Airflow resumed a task instance that deferred under code that has
@@ -92,15 +113,6 @@ func RunTask(
 			return failUnresumableTask(ctx, logger, details, nextMethod)
 		}
 	}
-
-	client := NewCoordinatorClient(comm, details.TI.ID)
-	var declared *bundle.DeclaredAssets
-	if lookup, ok := b.(bundle.AssetLookup); ok {
-		if assets, ok := lookup.DeclaredAssets(details.TI.DagID, details.TI.TaskID); ok {
-			declared = &assets
-		}
-	}
-	assets, err := newRunAssets(details, declared, client, logger)
 	if err != nil {
 		// Airflow sends the same run context on every try, so a retry fails the same way.
 		return failTaskWithError(ctx, logger, false, err)
@@ -117,6 +129,11 @@ func RunTask(
 	sdkDagRun := dagRunOf(details, logger)
 	ti.DagRun = &sdkDagRun
 	runtimeContext := sdk.NewTIRunContext(context.Background(), ti, sdkDagRun)
+	if run != nil && len(run.callbacks.OnExecute) > 0 {
+		ctx = withOnExecute(ctx, func(ctx context.Context) {
+			onExecute(ctx, logger, run.callbacks.OnExecute, ti, client)
+		})
+	}
 
 	ctx = context.WithValue(ctx, sdkcontext.SdkClientContextKey, sdk.Client(client))
 	ctx = context.WithValue(ctx, sdkcontext.TaskAssetsKey, sdkcontext.TaskAssets(assets))
@@ -199,6 +216,9 @@ func runTask(
 		if err := prepareAssets(ctx, logger, details, client.assets); err != nil {
 			return endFailed(ctx, logger, details.TIContext.ShouldRetry, err)
 		}
+		// The task has no pre_execute, so its on-execute callbacks follow the assets step and come
+		// before the deferral or the run it triggers, as Python's _run_pre_execute puts them.
+		runOnExecute(ctx)
 		var result any
 		err := timeout.Run(func() {
 			result = runTriggerDagRun(ctx, details, trigger.Spec, client, logger, defaultTriggerEnv)

@@ -43,6 +43,8 @@ type callbackBundle struct {
 	testBundle
 	dags  map[string]bundle.DagCallbacks
 	tasks map[[2]string]bundle.TaskCallbacks
+	// infos describes the tasks that send TaskStarted.
+	infos map[[2]string]bundle.TaskInfo
 }
 
 var _ bundle.CallbackLookup = callbackBundle{}
@@ -55,6 +57,11 @@ func (b callbackBundle) LookupDagCallbacks(dagID string) (bundle.DagCallbacks, b
 func (b callbackBundle) LookupTaskCallbacks(dagID, taskID string) (bundle.TaskCallbacks, bool) {
 	callbacks, ok := b.tasks[[2]string{dagID, taskID}]
 	return callbacks, ok
+}
+
+func (b callbackBundle) DescribeTask(dagID, taskID string) (bundle.TaskInfo, bool) {
+	info, ok := b.infos[[2]string{dagID, taskID}]
+	return info, ok
 }
 
 // callRecorder records the calls of the callback functions it makes, in order.

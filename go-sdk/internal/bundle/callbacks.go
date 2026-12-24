@@ -86,9 +86,24 @@ type TaskCallbacks struct {
 	OnExecute, OnSuccess, OnFailure, OnRetry, OnSkipped []Callback
 }
 
+// TaskInfo is what a listener reads of a task of a Dag from airflow.Dag, which the runtime reports
+// in TaskStarted. The assets of the task come from its run context.
+type TaskInfo struct {
+	// TaskType is the task_type that the serialized Dag carries for the task.
+	TaskType string
+	// Owner is the owner of the task.
+	Owner string
+	// DagOwner is the owners of the tasks of the Dag, de-duplicated, sorted and joined by ", ".
+	DagOwner string
+	// Tags are the tags of the Dag, sorted, without repeats.
+	Tags []string
+	// Timetable is the stored form of the Dag's timetable.
+	Timetable map[string]any
+}
+
 // CallbackLookup is an optional interface of a [Bundle]. A bundle that holds Dags from airflow.Dag
 // implements it, and the runtime asks it for the callbacks to run. A bundle without it answers every
-// callback request with an error.
+// callback request with an error and sends no TaskStarted.
 type CallbackLookup interface {
 	// LookupDagCallbacks returns the callbacks of the Dag, and false for a Dag the bundle does not
 	// hold from airflow.Dag.
@@ -96,4 +111,7 @@ type CallbackLookup interface {
 	// LookupTaskCallbacks returns the callbacks of the task, and false for an unknown task and for
 	// a task handler.
 	LookupTaskCallbacks(dagID, taskID string) (TaskCallbacks, bool)
+	// DescribeTask describes the task for TaskStarted, and false for a task handler, which sends
+	// none, and for an unknown task.
+	DescribeTask(dagID, taskID string) (TaskInfo, bool)
 }

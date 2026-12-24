@@ -54,7 +54,7 @@ const dialTimeout = 30 * time.Second
 // half-open connection (the supervisor gone without a clean close) could
 // otherwise wedge the runtime on a blocked write; the deadline turns that
 // into a fast failure -- and thus a non-zero exit -- instead of a hang.
-const terminalSendTimeout = 30 * time.Second
+var terminalSendTimeout = 30 * time.Second
 
 // Serve runs the bundle binary in coordinator mode. It dials the supervisor's
 // comm and logs sockets, installs an slog handler that writes JSON-line
@@ -161,13 +161,19 @@ func Serve(b bundle.Bundle, commAddr, logsAddr string) error {
 			"dag_id", msg.TI.DagID,
 			"task_id", msg.TI.TaskID,
 		)
-		result := RunTask(ctx, b, msg, comm, logger)
-		// Bound the terminal write so a wedged socket cannot hang shutdown.
+		result, afterFinal := runTaskWithCallbacks(ctx, b, msg, comm, logger)
+		// Bound the terminal write so a wedged socket cannot hang shutdown. The final frame takes a
+		// fresh id, so that the supervisor's acknowledgement of it cannot be taken for the reply to
+		// the first request a callback makes after it.
 		_ = commConn.SetWriteDeadline(time.Now().Add(terminalSendTimeout))
-		if err := comm.SendFinal(frame.ID, result); err != nil {
+		if err := comm.SendFinal(comm.NextID(), result); err != nil {
 			return fmt.Errorf("sending task result: %w", err)
 		}
+		// A callback request may come long after the final frame, within [core] task_success_overtime,
+		// so the deadline that bounded the final write must not apply to it.
+		_ = commConn.SetWriteDeadline(time.Time{})
 		logger.Debug("Task execution complete")
+		afterFinal()
 
 	case *genmodels.TaskCallbackStartupDetails, *genmodels.DagCallbackStartupDetails,
 		*genmodels.DeadlineCallbackStartupDetails:
