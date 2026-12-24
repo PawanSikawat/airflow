@@ -828,6 +828,51 @@ class TaskDef(
   /** The `T` of the task method's `Loop<T>` parameter, when wiring recorded one. */
   internal var loopValueClass: Class<*>? = null
 
+  /** The assets this task reads, as `inlets` lists them. */
+  internal val inlets = mutableListOf<AssetLike>()
+
+  /** The assets this task writes, as `outlets` lists them. */
+  internal val outlets = mutableListOf<AssetLike>()
+
+  /** Lists [assets] as inlets of this task, after the ones already listed. */
+  internal fun addInlets(assets: Array<out AssetLike>) {
+    inlets += checkedAssets("inlets", assets)
+  }
+
+  /** Lists [assets] as outlets of this task, after the ones already listed. */
+  internal fun addOutlets(assets: Array<out AssetLike>) {
+    outlets += checkedAssets("outlets", assets)
+  }
+
+  private fun checkedAssets(
+    method: String,
+    assets: Array<out AssetLike?>,
+  ): List<AssetLike> = assets.mapIndexed { index, asset -> requireNotNull(asset) { "Task '$id': $method argument ${index + 1} is null" } }
+
+  /**
+   * Lists [assets] as inlets of the task, as [TaskRef.inlets] does. A later call adds to the earlier ones.
+   *
+   * @param assets Assets, aliases and references; a condition is not an inlet.
+   * @return This task definition, for chaining.
+   * @throws IllegalArgumentException if an asset is `null`.
+   */
+  fun inlets(vararg assets: AssetLike): TaskDef {
+    addInlets(assets)
+    return this
+  }
+
+  /**
+   * Lists [assets] as outlets of the task, as [TaskRef.outlets] does. A later call adds to the earlier ones.
+   *
+   * @param assets Assets, aliases and references; a condition is not an outlet.
+   * @return This task definition, for chaining.
+   * @throws IllegalArgumentException if an asset is `null`.
+   */
+  fun outlets(vararg assets: AssetLike): TaskDef {
+    addOutlets(assets)
+    return this
+  }
+
   /** The Dag run this task starts, for a task declared from a [TriggerDagRun]; null otherwise. */
   internal var trigger: TriggerDagRun? = null
 

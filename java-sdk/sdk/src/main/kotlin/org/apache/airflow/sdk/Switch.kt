@@ -173,6 +173,18 @@ class SwitchRef private constructor(
     return this
   }
 
+  /** Lists [assets] as inlets of the deciding task, as [TaskRef.inlets] does. */
+  fun inlets(vararg assets: AssetLike): SwitchRef {
+    ref.inlets(*assets)
+    return this
+  }
+
+  /** Lists [assets] as outlets of the deciding task, as [TaskRef.outlets] does. */
+  fun outlets(vararg assets: AssetLike): SwitchRef {
+    ref.outlets(*assets)
+    return this
+  }
+
   override fun nodes(): List<TaskDef> = ref.nodes()
 
   override fun before(vararg next: Deps.Flow): SwitchRef {

@@ -44,4 +44,16 @@ class MappedTaskRef<E> internal constructor(
     super<Deps.Flow>.after(*previous)
     return this
   }
+
+  /** Lists [assets] as inlets of every instance, as [TaskRef.inlets] does. */
+  fun inlets(vararg assets: AssetLike): MappedTaskRef<E> {
+    def.addInlets(assets)
+    return this
+  }
+
+  /** Lists [assets] as outlets of every instance, as [TaskRef.outlets] does. */
+  fun outlets(vararg assets: AssetLike): MappedTaskRef<E> {
+    def.addOutlets(assets)
+    return this
+  }
 }

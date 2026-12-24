@@ -47,6 +47,7 @@ import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.internal.TEARDOWN_TRIGGER_RULE
 import org.apache.airflow.sdk.internal.layeredSensorSettings
 import org.apache.airflow.sdk.provider.BaseSensor
+import org.apache.airflow.sdk.taskAssetForm
 import org.msgpack.core.MessagePack
 import java.lang.reflect.InvocationTargetException
 import java.nio.file.InvalidPathException
@@ -215,6 +216,10 @@ private fun serializeTask(
       if (partialKwargs == null || key in MAPPED_TASK_OWN_FIELDS) data[key] = written else partialKwargs[key] = written
     }
   }
+  // A mapped task keeps them in partial_kwargs too, where Airflow's post-parse step reads them.
+  val assetTarget = partialKwargs ?: data
+  if (def.inlets.isNotEmpty()) assetTarget["inlets"] = def.inlets.map(::taskAssetForm)
+  if (def.outlets.isNotEmpty()) assetTarget["outlets"] = def.outlets.map(::taskAssetForm)
   if (mapped != null) writeMapping(data, taskId, def, mapped, partialKwargs!!)
   // The role comes from the verb that declared the task, never from configuration.
   if (def.isSetup) data["is_setup"] = true

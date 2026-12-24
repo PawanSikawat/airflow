@@ -32,6 +32,10 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper
 import org.apache.airflow.sdk.Arg
+import org.apache.airflow.sdk.Asset
+import org.apache.airflow.sdk.AssetAlias
+import org.apache.airflow.sdk.AssetLike
+import org.apache.airflow.sdk.AssetWatcher
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.ConditionRef
@@ -56,6 +60,7 @@ import org.apache.airflow.sdk.internal.Field
 import org.apache.airflow.sdk.internal.FieldType
 import org.apache.airflow.sdk.internal.SchemaFields
 import org.apache.airflow.sdk.provider.BaseSensor
+import org.apache.airflow.sdk.python.Python
 import java.io.File
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -206,6 +211,12 @@ fun main(args: Array<String>) {
 
 private fun buildDag(case: JsonNode): DagDef {
   val dag = DagDef(case.path("dag_id").asText())
+  val assets =
+    case
+      .path("assets")
+      .fields()
+      .asSequence()
+      .associate { (key, entry) -> key to buildAsset(entry) }
   case.path("spec").fields().forEach { (key, value) -> dag.config(key, toValue(SchemaFields.DAG, key, value)) }
 
   // A group ID is fully qualified, so its parent is whatever comes before the last dot.
@@ -290,7 +301,12 @@ private fun buildDag(case: JsonNode): DagDef {
     }
     // on_failure_fail_dagrun is a setting of a teardown alone, so the generated task table leaves it out.
     task.path("spec").fields().forEach { (key, value) ->
-      ref.config(key, if (key == "on_failure_fail_dagrun") strictBoolean(key, value) else toValue(SchemaFields.TASK, key, value))
+      when (key) {
+        "inlets" -> ref.inlets(*value.map { assets.getValue(it.asText()) }.toTypedArray())
+        "outlets" -> ref.outlets(*value.map { assets.getValue(it.asText()) }.toTypedArray())
+        "on_failure_fail_dagrun" -> ref.config(key, strictBoolean(key, value))
+        else -> ref.config(key, toValue(SchemaFields.TASK, key, value))
+      }
     }
     // A task's `upstream` handles and its `literals` are its call arguments, in that order, so the
     // Dag carries the binding spec a stub call would. Names are positional, as the Go SDK names
@@ -336,6 +352,37 @@ private fun buildDag(case: JsonNode): DagDef {
     node(edge[0].asText()).before(labeled)
   }
   return dag
+}
+
+/** Reads an entry of a Dag's `assets`: an alias, or an asset with the keywords of Python's `Asset` and its watchers. */
+private fun buildAsset(entry: JsonNode): AssetLike {
+  if (entry.has("alias")) return AssetAlias(entry.path("alias").asText(), entry.path("group").asText(""))
+  val name = entry.path("name").takeIf { !it.isMissingNode }?.asText()
+  val uri = entry.path("uri").takeIf { !it.isMissingNode }?.asText()
+  val group = entry.path("group").takeIf { !it.isMissingNode }?.asText()
+  val extra = entry.path("extra").takeIf { !it.isMissingNode }?.let { toJsonValue(it) as Map<String, Any?> }
+  val asset =
+    when {
+      name != null && uri != null ->
+        Asset(name, uri) { options ->
+          group?.let(options::group)
+          extra?.let(options::extra)
+        }
+      name != null -> Asset(name).also { require(group == null && extra == null) { "Asset(name) takes no group or extra here" } }
+      else -> Asset.fromUri(uri!!).also { require(group == null && extra == null) { "fromUri takes no group or extra here" } }
+    }
+  val watchers =
+    entry.path("watchers").map { watcher ->
+      val trigger = watcher.path("trigger")
+      val kwargs =
+        trigger
+          .path("kwargs")
+          .takeIf { !it.isMissingNode }
+          ?.let { toJsonValue(it) as Map<String, Any?> }
+          .orEmpty()
+      AssetWatcher(watcher.path("name").asText(), Python.triggerRef(trigger.path("classpath").asText(), kwargs))
+    }
+  return if (watchers.isEmpty()) asset else asset.withWatchers(*watchers.toTypedArray())
 }
 
 /** Reads a yaml boolean as it is, rather than as JsonNode.asBoolean, which also takes "true" or 1. */

@@ -44,6 +44,23 @@ class AssetJavaTest {
     assertEquals("or: argument 1 is null", message(() -> a.or((AssetExpression) null)));
   }
 
+  /** A task that does nothing, to hang assets on. */
+  public static class Noop implements Task {
+    @Override
+    public void execute(Context context, Client client) {}
+  }
+
+  @Test
+  @DisplayName("a null inlet or outlet is refused with its position")
+  void nullInletOrOutlet() {
+    Asset a = new Asset("a");
+    TaskRef<Object> task = new DagDef("d").task("t", Noop.class);
+
+    assertEquals("Task 't': inlets argument 2 is null", message(() -> task.inlets(a, null)));
+    assertEquals(
+        "Task 't': outlets argument 1 is null", message(() -> task.outlets((AssetLike) null)));
+  }
+
   @Test
   @DisplayName("a null argument is refused with what it was for, and a null extra is an empty one")
   void nullArguments() {
