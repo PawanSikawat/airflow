@@ -29,6 +29,7 @@ import org.apache.airflow.sdk.Task
 import org.apache.airflow.sdk.execution.comm.AssetProfile
 import org.apache.airflow.sdk.execution.comm.AssetResult
 import org.apache.airflow.sdk.execution.comm.StartupDetails
+import org.apache.airflow.sdk.execution.comm.SucceedTask
 import java.util.UUID
 
 /** A task that records that it ran, and what it was given. */
@@ -44,6 +45,28 @@ class AssetRecordingTask : Task {
     @JvmStatic var ran = 0
   }
 }
+
+/** A task that runs [body], which a test sets to what it wants the task to do with its assets. */
+class AssetBodyTask : Task {
+  override fun execute(
+    context: Context,
+    client: Client,
+  ) {
+    body(context, client)
+  }
+
+  companion object {
+    @JvmStatic var body: (Context, Client) -> Unit = { _, _ -> }
+  }
+}
+
+/** The `task_outlets` of a final message, whose schema types it `array or null`. */
+@Suppress("UNCHECKED_CAST")
+internal val SucceedTask.outlets: List<AssetProfile> get() = taskOutlets as List<AssetProfile>
+
+/** The `outlet_events` of a final message. */
+@Suppress("UNCHECKED_CAST")
+internal val SucceedTask.events: List<Map<String, Any?>> get() = outletEvents as List<Map<String, Any?>>
 
 /** One `AssetProfile` as the supervisor sends it, as a map, the way Jackson reads an `Object` field. */
 internal fun wireProfile(

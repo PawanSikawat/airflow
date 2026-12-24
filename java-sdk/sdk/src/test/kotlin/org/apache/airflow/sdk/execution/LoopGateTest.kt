@@ -20,6 +20,8 @@
 package org.apache.airflow.sdk.execution
 
 import org.apache.airflow.sdk.AirflowSkipException
+import org.apache.airflow.sdk.Asset
+import org.apache.airflow.sdk.AssetLike
 import org.apache.airflow.sdk.Bundle
 import org.apache.airflow.sdk.Client
 import org.apache.airflow.sdk.Context
@@ -77,6 +79,17 @@ class LoneSurrogateReason : UntilTask {
   ) = LoopDecision(true, "a\uD800b")
 }
 
+/** A gate that records an event for its outlet and never stops. */
+class OutletTouchingGate : UntilTask {
+  override fun check(
+    context: Context,
+    client: Client,
+  ): LoopDecision {
+    context.outletEvents(Asset("orders", "s3://lake/orders")).setExtra(mapOf("gate" to true))
+    return LoopDecision(false)
+  }
+}
+
 class EmptyReason : UntilTask {
   override fun check(
     context: Context,
@@ -104,11 +117,20 @@ class SkippingUntil : UntilTask {
 
 class LoopGateTest {
   /** A loop whose gate is [gate], or a counting one when [gate] is null, and the gate's task ID. */
-  private fun bundle(gate: Class<out UntilTask>?): Pair<Bundle, String> {
+  private fun bundle(
+    gate: Class<out UntilTask>?,
+    outlets: List<AssetLike>,
+  ): Pair<Bundle, String> {
     val dag = DagDef("loop_dag")
     val refine = dag.loop("refine", 3)
     refine.task<Void>("evaluate", NoopTask::class.java)
-    val gateId = gate?.let { refine.until("check", it).def.id } ?: "refine.__loop_gate"
+    val gateId =
+      gate?.let {
+        refine
+          .until("check", it)
+          .outlets(*outlets.toTypedArray())
+          .def.id
+      } ?: "refine.__loop_gate"
     return Bundle(listOf(dag)) to gateId
   }
 
@@ -116,8 +138,9 @@ class LoopGateTest {
     gate: Class<out UntilTask>?,
     index: Int?,
     shouldRetry: Boolean = false,
+    outlets: List<AssetLike> = emptyList(),
   ): Any {
-    val (bundle, gateId) = bundle(gate)
+    val (bundle, gateId) = bundle(gate, outlets)
     val details =
       StartupDetails().also {
         it.startDate = OffsetDateTime.parse("2026-12-01T00:00:00Z")
@@ -137,6 +160,9 @@ class LoopGateTest {
                 run.runId = "run1"
               }
             context.shouldRetry = shouldRetry
+            if (outlets.isNotEmpty()) {
+              context.taskAssets = taskAssetsWire(outlets = listOf(wireProfile("Asset", "orders", "s3://lake/orders")))
+            }
             context.loop =
               index?.let { i ->
                 LoopContext().also { loop ->
@@ -147,7 +173,8 @@ class LoopGateTest {
               }
           }
       }
-    return runTask(bundle, details, Client(details, LoopTransport()))
+    val transport = if (outlets.isEmpty()) LoopTransport() else AssetSupervisor(LoopTransport())
+    return runTask(bundle, details, Client(details, transport))
   }
 
   private fun decision(
@@ -172,6 +199,30 @@ class LoopGateTest {
     val result = run(StopWithReason::class.java, 1)
     Assertions.assertInstanceOf(SucceedTask::class.java, result)
     Assertions.assertEquals(decision(true, "error 1e-07"), (result as SucceedTask).loopDecision)
+  }
+
+  @Test
+  fun `a gate that succeeds reports its outlets and outlet events with its decision, and one that fails reports none`() {
+    val orders = Asset("orders", "s3://lake/orders")
+
+    for (index in 1..2) {
+      val result = run(OutletTouchingGate::class.java, index, outlets = listOf(orders)) as SucceedTask
+      Assertions.assertEquals(decision(false), result.loopDecision)
+      Assertions.assertEquals(listOf("orders"), result.outlets.map { it.name })
+      Assertions.assertEquals(
+        listOf(
+          mapOf(
+            "dest_asset_key" to mapOf("name" to "orders", "uri" to "s3://lake/orders"),
+            "extra" to mapOf("gate" to true),
+          ),
+        ),
+        result.events,
+      )
+    }
+
+    // A gate that continues at the last iteration fails, and a failed task reports nothing.
+    val failed = run(OutletTouchingGate::class.java, 3, outlets = listOf(orders))
+    Assertions.assertEquals(TaskState.State.FAILED, (failed as TaskState).state)
   }
 
   @Test

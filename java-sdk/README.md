@@ -188,7 +188,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `mapped-deciders` | MAY † | ✗ | – | – |  |
 | capability: `mapped-tasks` | MAY † | ✓ | 3.5.0 | 1.1.0 | @Airflow.Mapped; no mapped task on the interface surface (DagDef.task) |
 | capability: `task-loops` | MAY † | ✓ | 3.5.0 | 1.1.0 | @Airflow.Loop / DagDef.loop |
-| capability: `asset-inlets-outlets` | MAY † | ✗ | – | – | declared and sent to Airflow; the runtime reports no task outlets, so no event |
+| capability: `asset-inlets-outlets` | MAY † | ✓ | 3.5.0 | 1.1.0 | inlets and outlets of the task |
 | capability: `task-callbacks` | MAY † | ✗ | – | – | no SDK-defined task callbacks |
 | capability: `dag-result` | MAY † | ✗ | – | – | no @Airflow.Result annotation or result() method yet |
 | capability: `sensors` | MAY † | ✓ | 3.5.0 | 1.1.0 | a BaseSensor class with DagDef.task, or @Airflow.Task.Sensor |
@@ -197,7 +197,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `taskflow-binding` | MUST | ✓ | 3.4.0 | 1.0.0 |  |
 | capability: `mapped-tasks` | MAY | ✓ | 3.5.0 | 1.1.0 | XComSequence and Map.Entry parameters |
 | capability: `task-loops` | MAY | ✓ | 3.5.0 | 1.1.0 | Loop<T> or Context.loop() in a task handler; XComSequence for a loop task read from outside |
-| capability: `asset-inlets-outlets` | MAY | ✗ | – | – | runtime does not report task outlets yet |
+| capability: `asset-inlets-outlets` | MAY | ✗ | – | – | not run with a task handler |
 | capability: `task-callbacks` | MAY | ✗ | – | – | a Python-declared task callback does not run for a stub task |
 | capability: `dag-result` | MAY | ✗ | – | – | runtime does not set dag_result on XCom pushes yet |
 | capability: `sensors` | MAY | ✓ | 3.5.0 | 1.1.0 | @Airflow.TaskHandler.Sensor, or a BaseSensor class with Bundle.register |
@@ -211,7 +211,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | capability: `retry-policy` | MAY | ✗ | – | – | no task-facing retry-policy API yet |
 | capability: `task-state-store` | MAY | ✓ | 3.4.0 | 1.0.0 | Client.getTaskStateStore() get/set/delete/clear |
 | capability: `asset-state-store` | MAY | ✗ | – | – | no task-facing asset state-store API yet |
-| capability: `asset-event-emit` | MAY | ✗ | – | – | runtime does not emit asset events yet |
+| capability: `asset-event-emit` | MAY | ✓ | 3.5.0 | 1.1.0 | Context.outletEvents(asset) |
 | capability: `asset-event-read` | MAY | ✗ | – | – | no task-facing asset-event API yet |
 | capability: `object-store` | MAY | ✗ | – | – | no object-storage API yet |
 | capability: `listeners` | MAY | ✗ | – | – | no hook into the Python listener API, so a task emits no OpenLineage facets of its own |

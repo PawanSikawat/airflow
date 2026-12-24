@@ -698,7 +698,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✓ 1.1.0
    * - ``asset-inlets-outlets`` (MAY †)
      - ✗
-     - ✗
+     - ✓ 1.1.0
      - ✗
    * - ``task-callbacks`` (MAY †)
      - ✗
@@ -804,7 +804,7 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
    * - ``asset-event-emit`` (MAY)
      - ✗
-     - ✗
+     - ✓ 1.1.0
      - ✗
    * - ``asset-event-read`` (MAY)
      - ✗

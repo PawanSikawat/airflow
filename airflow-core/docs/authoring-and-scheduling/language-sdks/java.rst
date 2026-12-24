@@ -378,9 +378,46 @@ constructor arguments as a ``Map``.
      refuses both when it parses a Dag declared in a Lang SDK. A Python Dag may hold them.
    * An asset has no ``description`` and no subclass such as Python's ``Dataset``. A trigger has to be a Python
      class, since a trigger written in Java is not supported.
-   * Task outlets are declared and sent to Airflow, which shows an asset or an alias as the Dag's dependencies and a
-     reference not at all, but the runtime does not report them when a task succeeds, so a task emits no asset
-     event.
+   * Airflow shows an asset or an alias among a task's outlets as the Dag's dependencies, and a reference not at all.
+
+.. _java-sdk/asset-events:
+
+Asset events in a task
+~~~~~~~~~~~~~~~~~~~~~~
+
+When a task succeeds, the runtime reports its ``outlets`` and Airflow records an event for each asset among them, as
+for a Python task. ``Context.outletEvents(asset)`` sets what the event carries: its ``extra``, its partition keys,
+and, on the accessor of an ``AssetAlias``, the assets that the task made events for:
+
+.. code-block:: java
+
+    context.outletEvents(orders).setExtra(Map.of("rows", 3));
+    context.outletEvents(orders).addPartitions("2026-11-22", "2026-11-23");
+    var export = new Asset("export_2026_11_22", "s3://lake/exports/2026-11-22");
+    context.outletEvents(exports).add(export, Map.of("rows", 10));
+
+Getting the accessor of an outlet is enough to record its event, with empty ``extra``, as in Python. A task that fails,
+retries or is skipped reports no event. The accessor takes an ``Asset``, an ``AssetAlias`` or an ``AssetRef``, which
+Airflow looks up the first time and the SDK remembers for the task instance. An ``Asset`` matches an outlet by its
+name and its URI as Airflow stores it, so the object need not be the one that declared it, and one with the same name
+and another URI is another asset. The SDK asks the supervisor to normalize a URI it does not already have, once for
+each URI.
+
+.. note::
+
+   * Python sends the event of an asset that is not an outlet of the task, and Airflow drops it. The SDK logs an
+     error when the task gets such an accessor, and drops what it records. ``add`` on the accessor of an asset does
+     the same, where Python returns without a word.
+   * ``addPartitions`` takes keys that are not empty, not only white space, and at most 250 characters. A key given
+     twice is one event, and the events are sent in code point order of the keys. An alias has no partition, so
+     ``addPartitions`` on its accessor throws ``IllegalStateException``.
+   * A partition key, or a string in an ``extra``, that holds an unpaired surrogate throws
+     ``IllegalArgumentException``: it has no UTF-8 encoding, and Python fails to encode it.
+   * ``setExtra`` on the accessor of an alias has no effect, as in Python: the alias has no event of its own.
+   * The gate of a task loop reports its outlets and events each time it succeeds, as Python does, and not when it
+     fails at the last iteration.
+   * A task of a Dag that Airflow runs with no ``task_assets`` in the run context, which is an API server older than
+     the worker, asks the supervisor to normalize the URIs of the assets its Dag declares.
 
 Order-only dependencies
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -2074,9 +2111,8 @@ Limitations
 
 * **A Dag declared in Java cannot express everything.** Dag params have no Java form. Declare such a Dag
   in Python, and implement its tasks in Java with :func:`@task.stub <airflow.sdk.task.stub>`.
-* **A task cannot use its assets at run time.** It cannot emit outlet events, read inlet events or the events that
-  triggered the run, or use the asset state store. A Dag cannot define an asset-producing task or a trigger written in
-  Java.
+* **A task cannot use all of its assets at run time.** It cannot read inlet events or the events that triggered the
+  run, or use the asset state store. A Dag cannot define an asset-producing task or a trigger written in Java.
 * **Not every task can be mapped.** Mapped task groups, mapped ``TriggerDagRun`` tasks, mapped conditions, switches
   and loop gates, and a mapped task on the interface surface (``DagDef.task``) have no Java form, and neither does
   ``expand_kwargs``: declare a record or class parameter and expand over objects instead.

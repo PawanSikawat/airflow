@@ -126,6 +126,7 @@ private fun runLoopGate(
   gate: UntilTask,
   context: Context,
   client: Client,
+  assets: RunAssets,
 ): Any {
   val loop = readLoopContext(request)
   if (loop == null) {
@@ -172,7 +173,11 @@ private fun runLoopGate(
     "Loop iteration ${loop.index}: ${if (decision.stop) "stop" else "continue"}$suffix",
     mapOf("index" to loop.index, "max_iterations" to loop.maxIterations),
   )
-  return TaskResult.success().also { it.loopDecision = payload }
+  // As Python's `_handle_current_task_success`, the gate reports its outlets and events with its decision.
+  return TaskResult.success().also {
+    it.loopDecision = payload
+    assets.attachTo(it)
+  }
 }
 
 /**
@@ -232,8 +237,9 @@ internal object TaskRunner {
         ?: return TaskResult.of(TaskState.State.REMOVED)
     taskDef.trigger?.let { trigger ->
       return try {
-        prepareAssets(RunAssets.of(request, declaredAssets(bundle, request, taskDef), client.impl), request)
-        TriggerRunner.run(trigger, request, client)
+        val assets = RunAssets.of(request, declaredAssets(bundle, request, taskDef), client.impl)
+        prepareAssets(assets, request)
+        TriggerRunner.run(trigger, request, client).also { (it as? SucceedTask)?.let(assets::attachTo) }
       } catch (e: Throwable) {
         logger.error(
           "Error triggering Dag run",
@@ -309,6 +315,8 @@ internal object TaskRunner {
       }
     step(request, Steps.CONSTRUCT)
     val context = Context.from(request, taskDef, cancellation)
+    val assets = RunAssets.of(request, declared, client.impl)
+    context.runAssets = assets
     // Held before anything else runs, so that a stop during construct or render calls onKill too.
     operator.stopHook(client)?.let { cancellation?.hold(it, context) }
     context.sensorRun =
@@ -321,13 +329,13 @@ internal object TaskRunner {
     context.loopReader = readLoop(request, client, gate = taskDef.loopGate != null)
     operator.construct(request, taskDef, context, client)
     renderTemplateFields(request, operator, client)
-    prepareAssets(RunAssets.of(request, declared, client.impl), request)
+    prepareAssets(assets, request)
     if (operator.hasPreExecute) {
       step(request, Steps.PRE_EXECUTE)
       operator.preExecute(context, client)
     }
     step(request, Steps.EXECUTE)
-    if (taskDef.loopGate != null) return runLoopGate(request, instance as UntilTask, context, client)
+    if (taskDef.loopGate != null) return runLoopGate(request, instance as UntilTask, context, client, assets)
     val decider = taskDef.decider
     val result: Any?
     val pushes: Boolean
@@ -351,7 +359,7 @@ internal object TaskRunner {
       step(request, Steps.PUSH)
       client.setXCom(value = result)
     }
-    return TaskResult.success()
+    return TaskResult.success().also(assets::attachTo)
   }
 
   /**

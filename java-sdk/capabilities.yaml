@@ -104,8 +104,10 @@ capabilities:
     supported: false
     note: "no task-facing asset state-store API yet"
   asset-event-emit:
-    supported: false
-    note: "runtime does not emit asset events yet"
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.1.0"
+    note: "Context.outletEvents(asset)"
   asset-event-read:
     supported: false
     note: "no task-facing asset-event API yet"
@@ -243,11 +245,13 @@ capabilities:
       note: "XComSequence and Map.Entry parameters"
   asset-inlets-outlets:
     dag-definition:
-      supported: false
-      note: "declared and sent to Airflow; the runtime reports no task outlets, so no event"
+      supported: true
+      since: "3.5.0"
+      sdk_version: "1.1.0"
+      note: "inlets and outlets of the task"
     stub-task-handler:
       supported: false
-      note: "runtime does not report task outlets yet"
+      note: "not run with a task handler"
   task-callbacks:
     dag-definition:
       supported: false

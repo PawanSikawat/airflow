@@ -21,6 +21,7 @@ package org.apache.airflow.sdk
 
 import org.apache.airflow.sdk.execution.Cancellation
 import org.apache.airflow.sdk.execution.Logger
+import org.apache.airflow.sdk.execution.RunAssets
 import org.apache.airflow.sdk.execution.SensorRun
 import org.apache.airflow.sdk.execution.comm.StartupDetails
 import org.apache.airflow.sdk.internal.bindConf
@@ -290,6 +291,32 @@ data class Context(
 
   // Set by the runtime for every run, and read by a sensor for its reschedule count and first reschedule date.
   internal var sensorRun: SensorRun? = null
+
+  // Set by the runtime for every run, and read by the accessors of the task's assets. A context built in any other way
+  // has none.
+  internal var runAssets: RunAssets? = null
+
+  /**
+   * The accessor for the events this task records about [asset], an outlet of the task: the extra information of the
+   * event Airflow records when the task succeeds, its partition keys, and for an alias the assets it made events for.
+   * Airflow records an event for each outlet of a task that succeeds, whether or not the task calls this; getting the
+   * accessor of an asset records one with empty extra information, as in Python.
+   *
+   * An asset or an alias that is not an outlet of the task gets an accessor too, as in Python, and its events are
+   * dropped after one error in the task log. A reference is looked up when the task first uses it, and the SDK keeps
+   * the result for the task instance.
+   *
+   * @param asset An asset, an alias or a reference. Assets are matched by name and URI, so the object need not be
+   *    the one that declares the outlet.
+   * @return The accessor, which is the same for the same outlet.
+   * @throws IllegalStateException if [asset] is a reference that points at no asset, or this context was not made by
+   *    the runtime of a task.
+   * @throws IllegalArgumentException if [asset] is `null`.
+   */
+  fun outletEvents(asset: AssetLike?): OutletEventAccessor {
+    val assets = runAssets ?: throw IllegalStateException("Context.outletEvents: this context has no task assets; the runtime sets them")
+    return assets.outletEvents(notNull("Context.outletEvents", "asset", asset))
+  }
 
   // Set by the runtime for a task that runs in a task loop. A failed read is not kept, so a second call asks again.
   internal var loopReader: Lazy<Loop<Any?>>? = null

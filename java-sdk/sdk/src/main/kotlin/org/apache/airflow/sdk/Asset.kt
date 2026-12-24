@@ -382,7 +382,8 @@ class AssetRef private constructor(
 
 /**
  * An alias for the assets a task decides at run time, as Python's `AssetAlias`. A task lists it as an outlet, and a Dag
- * may schedule on it. A task cannot add the assets it produced to it, because the runtime reports no outlet events.
+ * may schedule on it. A task adds the assets it produced to it with [OutletEventAccessor.add], on the accessor that
+ * [Context.outletEvents] returns for the alias.
  *
  * @param name The alias name.
  * @param group The alias group, sent as it is, so an empty group stays empty.

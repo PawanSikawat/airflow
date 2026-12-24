@@ -113,9 +113,10 @@ open class TaskRef<T> internal constructor(
   }
 
   /**
-   * Lists [assets] as outlets of the task, as Python's `outlets` does: what the task writes. Airflow shows an asset or an alias
-   * as the Dag's dependencies, and a reference not at all. The runtime reports no outlets when the task succeeds, so Airflow records no event for them. A
-   * later call adds to the earlier ones.
+   * Lists [assets] as outlets of the task, as Python's `outlets` does: what the task writes. Airflow shows an asset or
+   * an alias as the Dag's dependencies, and a reference not at all. When the task succeeds, the runtime reports its
+   * outlets and Airflow records an event for each asset among them; [Context.outletEvents] sets what the event
+   * carries, and what an alias stands for. A later call adds to the earlier ones.
    *
    * @param assets Assets, aliases and references; a condition is not an outlet.
    * @return This handle, for chaining.
