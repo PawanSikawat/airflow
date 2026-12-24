@@ -75,6 +75,15 @@
 #   is left out, and a URI is written as typed, for Airflow to normalize. A task's `inlets` and `outlets`
 #   list assets and aliases by key. A Dag's `schedule` of `{assets: <condition>}` schedules on a condition:
 #   a key, `{all: [<condition>, ...]}` or `{any: [<condition>, ...]}`.
+# - timetables: a Dag's `schedule` with a `type` is a timetable built with the constructor of the class that
+#   `airflow.sdk` exports under that name: `type: CronTriggerTimetable, args: [...], kwargs: {...}`, written
+#   with the keywords of the Python constructor. A value inside `args` or `kwargs` may be another `type`,
+#   which a partition mapper or a nested timetable is, `{assets: <condition>}`, `{asset: <key>}` for one
+#   asset of the Dag, or `{asset_map: [[<key>, <mapper>], ...]}`, a dict from assets to partition mappers. A
+#   `direction` is a window's. A Dag with `rejected: <text>` is one that Airflow's own steps refuse as an
+#   import error: it holds the text of the error. The SDK has to write it, since an SDK leaves that check to
+#   Airflow, and no Python Dag is built for it. A Dag that has a timetable with assets also requires
+#   `assets`.
 # - asset_watchers: an asset's `watchers` lists `{name, trigger: {classpath, kwargs}}`. `classpath` names
 #   the Python class of a trigger, and `kwargs` are the arguments of its constructor. A Dag that uses
 #   watchers also requires `assets`.
@@ -768,3 +777,277 @@ dags:
         upstream: [prepare]
       - task_id: after
         upstream: [poke_mode, reschedule_mode, with_task_options, waiting.grouped]
+
+  # The timetables that run on a cron expression. A cron trigger with every option, one that runs immediately
+  # within a time, the cron data interval, several crons at once, and the cron partition timetable with its
+  # offset and key format. A timezone is sent as the author typed it.
+  - dag_id: conformance_timetable_cron_trigger
+    requires: [timetables]
+    spec:
+      schedule:
+        type: CronTriggerTimetable
+        args: ["0 3 * * MON-FRI"]
+        kwargs: {timezone: Europe/Amsterdam, interval: !timedelta 3600, run_immediately: true}
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_cron_trigger_within
+    requires: [timetables]
+    spec:
+      schedule:
+        type: CronTriggerTimetable
+        args: ["@hourly"]
+        kwargs: {timezone: UTC, run_immediately: !timedelta 600}
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_cron_data_interval
+    requires: [timetables]
+    spec:
+      schedule:
+        type: CronDataIntervalTimetable
+        args: ["30 6 1 * *"]
+        kwargs: {timezone: America/New_York}
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_multiple_cron
+    requires: [timetables]
+    spec:
+      schedule:
+        type: MultipleCronTriggerTimetable
+        args: ["0 1 * * *", "0 13 * * *"]
+        kwargs: {timezone: Asia/Tokyo, interval: !timedelta 60, run_immediately: false}
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_cron_partition
+    requires: [timetables]
+    spec:
+      schedule:
+        type: CronPartitionTimetable
+        args: ["0 0 * * *"]
+        kwargs: {timezone: UTC, run_offset: -1, run_immediately: true, key_format: "%Y-%m-%d"}
+    tasks:
+      - task_id: run
+
+  # The timetables that run at an interval, and the ones that run at listed times. The events keep an
+  # offset, and a list that is not in order is sorted by Python and by the SDK.
+  - dag_id: conformance_timetable_delta_trigger
+    requires: [timetables]
+    spec:
+      schedule:
+        type: DeltaTriggerTimetable
+        args: [!timedelta 5400]
+        kwargs: {interval: !timedelta 30}
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_delta_data_interval
+    requires: [timetables]
+    spec:
+      schedule:
+        type: DeltaDataIntervalTimetable
+        args: [!timedelta 86400]
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_events
+    requires: [timetables]
+    spec:
+      schedule:
+        type: EventsTimetable
+        args:
+          - - !datetime "2030-03-01T09:30:00+00:00"
+            - !datetime "2030-01-15T00:00:00+00:00"
+            - !datetime "2030-02-01T12:00:00+05:30"
+        kwargs: {restrict_to_events: true, description: Match days}
+    tasks:
+      - task_id: run
+
+  # A Dag with no schedule, and the timetables that take no argument.
+  - dag_id: conformance_timetable_none
+    requires: [timetables]
+    spec:
+      schedule: null
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_partitioned_at_runtime
+    requires: [timetables]
+    spec:
+      schedule: {type: PartitionedAtRuntime}
+    tasks:
+      - task_id: run
+
+  # The asset timetables. A condition with a batching option, the two that join time and assets, and a
+  # partitioned schedule: the default mapper of a Dag and the mapper of one asset.
+  - dag_id: conformance_timetable_asset_triggered
+    requires: [assets, timetables]
+    assets:
+      orders: {name: orders, uri: "file:///tmp/orders"}
+      customers: {name: customers}
+    spec:
+      schedule:
+        type: AssetTriggeredTimetable
+        kwargs: {assets: {assets: {all: [orders, customers]}}, batch_asset_events: true}
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_asset_or_time
+    requires: [assets, timetables]
+    assets:
+      orders: {name: orders, uri: "file:///tmp/orders"}
+    spec:
+      schedule:
+        type: AssetOrTimeSchedule
+        kwargs:
+          assets: {assets: orders}
+          timetable: {type: CronTriggerTimetable, args: ["0 0 * * *"], kwargs: {timezone: UTC}}
+          batch_asset_events: true
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_asset_and_time
+    requires: [assets, timetables]
+    assets:
+      orders: {name: orders, uri: "file:///tmp/orders"}
+      customers: {name: customers}
+    spec:
+      schedule:
+        type: AssetAndTimeSchedule
+        kwargs:
+          assets: {assets: {any: [orders, customers]}}
+          timetable: {type: DeltaTriggerTimetable, args: [!timedelta 3600]}
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_timetable_partitioned_asset
+    requires: [assets, timetables]
+    assets:
+      hourly: {name: hourly}
+      daily: {name: daily}
+    spec:
+      schedule:
+        type: PartitionedAssetTimetable
+        kwargs:
+          assets: {assets: {any: [hourly, daily]}}
+          default_partition_mapper: {type: StartOfDayMapper, kwargs: {timezone: UTC}}
+          partition_mapper_config:
+            asset_map:
+              - [hourly, {type: StartOfHourMapper, kwargs: {timezone: Europe/Paris, max_downstream_keys: 3}}]
+    tasks:
+      - task_id: run
+
+  # The partition mappers. The temporal ones with each option, a fixed and an allowed key, the two that join
+  # mappers, and a rollup over each kind of window with a wait policy, a fan out, and a window that lists
+  # segments.
+  - dag_id: conformance_partition_mappers
+    requires: [assets, timetables]
+    assets:
+      a: {name: a}
+      b: {name: b}
+      c: {name: c}
+      d: {name: d}
+      e: {name: e}
+      f: {name: f}
+      g: {name: g}
+      h: {name: h}
+    spec:
+      schedule:
+        type: PartitionedAssetTimetable
+        kwargs:
+          assets: {assets: {any: [a, b, c, d, e, f, g, h]}}
+          partition_mapper_config:
+            asset_map:
+              - - a
+                - type: StartOfWeekMapper
+                  kwargs: {timezone: America/Chicago, input_format: "%Y%m%d", output_format: "%Y-W%W"}
+              - [b, {type: StartOfMonthMapper, kwargs: {timezone: UTC}}]
+              - [c, {type: StartOfQuarterMapper, kwargs: {timezone: UTC}}]
+              - [d, {type: StartOfYearMapper, kwargs: {timezone: UTC, max_downstream_keys: 1}}]
+              - - e
+                - type: ChainMapper
+                  args:
+                    - {type: StartOfHourMapper, kwargs: {timezone: UTC}}
+                    - {type: FixedKeyMapper, args: [all]}
+                    - {type: IdentityMapper}
+              - - f
+                - type: ProductMapper
+                  args:
+                    - {type: AllowedKeyMapper, kwargs: {allowed_keys: [eu, us]}}
+                    - {type: StartOfDayMapper, kwargs: {timezone: UTC}}
+                  kwargs: {delimiter: "/"}
+              - - g
+                - type: RollupMapper
+                  kwargs:
+                    upstream_mapper: {type: StartOfHourMapper, kwargs: {timezone: UTC}}
+                    window: {type: DayWindow, kwargs: {direction: backward}}
+                    wait_policy: {type: MinimumCount, args: [20]}
+              - - h
+                - type: FanOutMapper
+                  kwargs:
+                    upstream_mapper: {type: StartOfMonthMapper, kwargs: {timezone: UTC}}
+                    window: {type: SegmentWindow, args: [[north, south]]}
+                    downstream_mapper: {type: AllowedKeyMapper, kwargs: {allowed_keys: [north, south]}}
+    tasks:
+      - task_id: run
+
+  - dag_id: conformance_partition_mappers_windows
+    requires: [assets, timetables]
+    assets:
+      a: {name: a}
+      b: {name: b}
+      c: {name: c}
+      d: {name: d}
+      e: {name: e}
+    spec:
+      schedule:
+        type: PartitionedAssetTimetable
+        kwargs:
+          assets: {assets: {any: [a, b, c, d, e]}}
+          partition_mapper_config:
+            asset_map:
+              - - a
+                - type: RollupMapper
+                  kwargs:
+                    upstream_mapper: {type: StartOfHourMapper, kwargs: {timezone: UTC}}
+                    window: {type: HourWindow}
+              - - b
+                - type: RollupMapper
+                  kwargs:
+                    upstream_mapper: {type: StartOfDayMapper, kwargs: {timezone: UTC}}
+                    window: {type: WeekWindow}
+                    wait_policy: {type: WaitForAll}
+              - - c
+                - type: RollupMapper
+                  kwargs:
+                    upstream_mapper: {type: StartOfMonthMapper, kwargs: {timezone: UTC}}
+                    window: {type: MonthWindow}
+              - - d
+                - type: FanOutMapper
+                  kwargs:
+                    upstream_mapper: {type: StartOfQuarterMapper, kwargs: {timezone: UTC}}
+                    window: {type: QuarterWindow}
+              - - e
+                - type: FanOutMapper
+                  kwargs:
+                    upstream_mapper: {type: StartOfYearMapper, kwargs: {timezone: UTC}}
+                    window: {type: YearWindow}
+                    max_downstream_keys: 12
+    tasks:
+      - task_id: run
+
+  # A timezone that names no zone. The SDK does not know the zones Airflow knows, so it sends the name as
+  # typed and Airflow refuses the Dag as an import error: the Dag has to reach Airflow, and Airflow has to
+  # refuse it.
+  - dag_id: conformance_timetable_bad_timezone
+    requires: [timetables]
+    rejected: must be a timezone name
+    spec:
+      schedule:
+        type: CronTriggerTimetable
+        args: ["0 0 * * *"]
+        kwargs: {timezone: Mars/Olympus}
+    tasks:
+      - task_id: run
