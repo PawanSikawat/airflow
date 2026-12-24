@@ -169,6 +169,83 @@ def test_reports_each_difference(change, expected):
     assert compare(PYTHON, sdk, DEFAULTS) == expected
 
 
+PROVIDER_TASK = {
+    "task_id": "put",
+    "task_type": "PutObject",
+    "_task_module": "example.provider.operators",
+    "is_stub": True,
+    "template_fields": ["key"],
+    "key": "out/{{ ds }}",
+    "_operator_kwargs": [{"name": "key", "kind": "literal", "value": "out/{{ ds }}"}],
+    "retry_delay": 300.0,
+    "has_retry_policy": False,
+}
+
+
+def provider_dags() -> tuple[dict, dict]:
+    python = build_serialized("/dags/d.py", [PROVIDER_TASK])
+    sdk = copy.deepcopy(python)
+    sdk_task = get_task(sdk)
+    for key in ("key", "retry_delay", "has_retry_policy"):
+        del sdk_task[key]
+    return python, sdk
+
+
+def test_accepts_a_provider_task_without_the_template_field_values_python_writes():
+    python, sdk = provider_dags()
+
+    assert compare(python, sdk, DEFAULTS) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        pytest.param(
+            lambda task: task.update(task_type="Other"),
+            ["d: task put: task_type is 'Other', Python writes 'PutObject'"],
+            id="class-name",
+        ),
+        pytest.param(
+            lambda task: task.update(_task_module="other.module"),
+            ["d: task put: _task_module is 'other.module', Python writes 'example.provider.operators'"],
+            id="module",
+        ),
+        pytest.param(
+            lambda task: task.pop("is_stub"),
+            ["d: task put: is_stub is missing, Python writes True"],
+            id="stub-flag",
+        ),
+        pytest.param(
+            lambda task: task.update(_arg_bindings=[]),
+            ["d: task put: _arg_bindings is [], which Python does not write"],
+            id="arg-bindings",
+        ),
+        pytest.param(
+            lambda task: task.update(_operator_kwargs=[]),
+            [
+                "d: task put: _operator_kwargs is [], Python writes "
+                "[{'name': 'key', 'kind': 'literal', 'value': 'out/{{ ds }}'}]"
+            ],
+            id="kwargs",
+        ),
+    ],
+)
+def test_compares_what_a_provider_task_writes_that_another_task_may_leave_out(change, expected):
+    python, sdk = provider_dags()
+    change(get_task(sdk))
+
+    assert compare(python, sdk, DEFAULTS) == expected
+
+
+def test_does_not_compare_the_class_of_a_task_without_operator_kwargs():
+    python = build_serialized("/dags/d.py", [PROVIDER_TASK])
+    del get_task(python)["_operator_kwargs"]
+    sdk = copy.deepcopy(python)
+    get_task(sdk).update(task_type="Task", _task_module="go", is_stub=False)
+
+    assert compare(python, sdk, DEFAULTS) == []
+
+
 def test_compares_the_task_type_of_a_loop_gate():
     python = copy.deepcopy(PYTHON)
     get_task(python)["task_type"] = "LoopGateOperator"
@@ -420,7 +497,7 @@ def test_main_fails_when_the_sdk_writes_other_dags_than_it_supports(
     assert (
         "The go SDK wrote the Dags ['d'], but it supports "
         "['asset_watchers', 'assets', 'branch', 'derived_gate_names', 'edge_labels', 'group_options', "
-        "'literal_inputs', 'loops', 'map_index_template', 'params', 'retry_policy', 'sensors', 'setup_teardown', "
+        "'literal_inputs', 'loops', 'map_index_template', 'params', 'provider_operators', 'retry_policy', 'sensors', 'setup_teardown', "
         "'switch', 'timetables', 'trigger_dag_run'] "
         "and so should write ['branchy', 'd', 'labelled_switch']"
     ) in capsys.readouterr().err
@@ -506,6 +583,8 @@ KEY_FEATURES = {
     "literals": {"literal_inputs"},
     "retry_policy": {"retry_policy"},
     "sensor": {"sensors"},
+    "provider_operator": {"provider_operators"},
+    "use_operator": {"provider_operators"},
 }
 
 
@@ -555,6 +634,20 @@ def test_test_dags_without_the_sensors_feature_leave_out_every_dag_that_has_a_se
         assert not any("sensor" in task for task in cases[dag_id]["tasks"]), dag_id
     assert len(dag_ids) < len(cases)
     assert any("sensor" in task for task in cases["conformance_sensors"]["tasks"])
+
+
+def test_test_dags_without_the_provider_operators_feature_leave_out_every_dag_that_has_a_provider_operator():
+    cases = {case["dag_id"]: case for case in load_test_dags()}
+    _, dag_ids = filter_cases(TEST_DAGS.read_text(), FEATURES - {"provider_operators"})
+
+    for dag_id in dag_ids:
+        for task in cases[dag_id]["tasks"]:
+            assert "provider_operator" not in task, dag_id
+            assert "use_operator" not in task, dag_id
+    assert len(dag_ids) < len(cases)
+    tasks = cases["conformance_provider_operators"]["tasks"]
+    assert any("provider_operator" in task for task in tasks)
+    assert any("use_operator" in task for task in tasks)
 
 
 def test_test_dags_without_the_timetables_feature_leave_out_every_dag_that_has_a_timetable():

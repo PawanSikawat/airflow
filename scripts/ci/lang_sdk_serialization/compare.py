@@ -82,6 +82,7 @@ FEATURES = frozenset(
         "map_index_template",
         "retry_policy",
         "sensors",
+        "provider_operators",
         "assets",
         "asset_watchers",
         "timetables",
@@ -117,6 +118,24 @@ TASK_KEYS_NOT_COMPARED = frozenset(
         "_arg_bindings",
     }
 )
+
+
+# What a task of a Python provider's operator writes that compare_dag checks, though it does not check them on
+# another task: the class path the worker imports, the stub contract, and that no _arg_bindings is written, since
+# the worker reads the arguments from _operator_kwargs.
+PROVIDER_TASK_KEYS_COMPARED = frozenset({"task_type", "_task_module", "is_stub", "_arg_bindings"})
+
+
+def without_template_field_values(task: dict[str, Any]) -> dict[str, Any]:
+    """
+    Drop the template field values that Python writes next to ``_operator_kwargs``.
+
+    Python writes each template field of an operator as a key of the task, which holds the value of the
+    argument again. The worker builds the operator from ``_operator_kwargs`` and never reads them, so an SDK
+    does not write them.
+    """
+    fields = set(task.get("template_fields", []))
+    return {key: value for key, value in task.items() if key not in fields}
 
 
 def parse_features(value: str) -> frozenset[str]:
@@ -289,11 +308,15 @@ def compare_dag(python: dict[str, Any], sdk: dict[str, Any], defaults: dict[str,
         if sdk_task["__type"] != python_task["__type"]:
             problems.append(f"task {task_id} is a {sdk_task['__type']!r}, not a {python_task['__type']!r}")
         not_compared = TASK_KEYS_NOT_COMPARED
-        if LOOP_GATE_TASK_TYPE in (python_task["__var"].get("task_type"), sdk_task["__var"].get("task_type")):
+        python_fields = python_task["__var"]
+        if LOOP_GATE_TASK_TYPE in (python_fields.get("task_type"), sdk_task["__var"].get("task_type")):
             not_compared -= {"task_type"}
+        if "_operator_kwargs" in python_fields:
+            not_compared -= PROVIDER_TASK_KEYS_COMPARED
+            python_fields = without_template_field_values(python_fields)
         problems.extend(
             f"task {task_id}: {problem}"
-            for problem in compare_fields(python_task["__var"], sdk_task["__var"], not_compared, defaults)
+            for problem in compare_fields(python_fields, sdk_task["__var"], not_compared, defaults)
         )
     return problems
 

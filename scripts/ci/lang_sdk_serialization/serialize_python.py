@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import importlib
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -58,6 +59,7 @@ from airflow.sdk import (
     AssetWatcher,
     BaseOperator,
     Label,
+    LangSdkProviderOperator,
     Param,
     TaskGroup,
     Window,
@@ -93,6 +95,91 @@ class NoopSensor(BaseSensorOperator):
 
     def poke(self, context):
         return True
+
+
+def build_provider_operator_class(
+    classpath: str, params: list[str], template_fields: list[str], optional: list[str]
+) -> type[LangSdkProviderOperator]:
+    """
+    Make the ``LangSdkProviderOperator`` subclass that Airflow's generated wrapper of ``classpath`` is.
+
+    It takes ``params`` as keyword-only arguments in that order, each required unless it is in ``optional``,
+    where it defaults to None, and keeps each as an attribute of the same name.
+    """
+    module, _, name = classpath.rpartition(".")
+    parameters = [
+        inspect.Parameter(
+            param,
+            inspect.Parameter.KEYWORD_ONLY,
+            default=None if param in optional else inspect.Parameter.empty,
+        )
+        for param in params
+    ]
+
+    def __init__(self, **kwargs):
+        for param in params:
+            if param in kwargs:
+                setattr(self, param, kwargs.pop(param))
+            elif param in optional:
+                setattr(self, param, None)
+        LangSdkProviderOperator.__init__(self, **kwargs)
+
+    __init__.__signature__ = inspect.Signature(
+        [inspect.Parameter("self", inspect.Parameter.POSITIONAL_ONLY), *parameters]
+    )
+    return type(
+        name,
+        (LangSdkProviderOperator,),
+        {
+            "__module__": module,
+            "operator_params": tuple(params),
+            "template_fields": tuple(template_fields),
+            "__init__": __init__,
+        },
+    )
+
+
+def build_provider_task(
+    dag: DAG,
+    task: dict[str, Any],
+    group: TaskGroup | None,
+    tasks: dict[str, BaseOperator],
+    spec: dict[str, Any],
+) -> BaseOperator:
+    """
+    Build a task of ``provider_operator``, a binding of a Python operator, or of ``use_operator``, an operator
+    that an SDK adds by its class path and arguments, as a ``LangSdkProviderOperator``.
+
+    A binding names its ``params``, ``template_fields`` and ``optional`` arguments. ``use_operator`` has
+    none of them, and its arguments are in name order, as an SDK writes them. An argument of ``{result_of:
+    <task>}`` is the whole result of that task.
+    """
+    task_id = task["task_id"]
+    if "provider_operator" in task and "use_operator" in task:
+        raise ValueError(f"task {task_id!r}: provider_operator and use_operator cannot both be set")
+    if "branch" in task or "sensor" in task or "trigger_dag_run" in task:
+        raise ValueError(
+            f"task {task_id!r}: a provider operator cannot be combined with branch, sensor or trigger_dag_run"
+        )
+    if "upstream" in task or "literals" in task:
+        raise ValueError(
+            f"task {task_id!r}: a provider operator takes its edges from result_of and order_edges, not upstream"
+        )
+    entry = task.get("provider_operator") or task["use_operator"]
+    arguments = {
+        name: tasks[value["result_of"]].output if isinstance(value, dict) and "result_of" in value else value
+        for name, value in entry["arguments"].items()
+    }
+    if "use_operator" in task:
+        names = list(arguments)
+        if names != sorted(names):
+            raise ValueError(f"task {task_id!r}: the arguments of use_operator are in name order")
+        operator = build_provider_operator_class(entry["class"], names, [], [])
+    else:
+        operator = build_provider_operator_class(
+            entry["class"], entry["params"], entry.get("template_fields", []), entry.get("optional", [])
+        )
+    return operator(task_id=task_id, dag=dag, task_group=group, **arguments, **spec)
 
 
 def construct_datetime(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> datetime.datetime:
@@ -210,7 +297,9 @@ def resolve_assets(spec: dict[str, Any], assets: dict[str, BaseAsset]) -> dict[s
     return resolved
 
 
-def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseOperator:
+def build_task(
+    dag: DAG, task: dict[str, Any], group: TaskGroup | None, tasks: dict[str, BaseOperator]
+) -> BaseOperator:
     """Build one task of a case with the operator that stands for it."""
     task_id = task["task_id"]
     spec = build_params(task.get("spec", {}))
@@ -230,6 +319,8 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
         built = TriggerDagRunOperator(
             task_id=task_id, dag=dag, task_group=group, **task["trigger_dag_run"], **spec
         )
+    elif "provider_operator" in task or "use_operator" in task:
+        built = build_provider_task(dag, task, group, tasks, spec)
     elif "sensor" in task:
         if "branch" in task:
             raise ValueError(f"task {task_id!r}: a sensor cannot be combined with branch")
@@ -277,7 +368,7 @@ def build_dag(case: dict[str, Any]) -> DAG:
         group_id = task.get("group")
         qualified_id = f"{group_id}.{task['task_id']}" if group_id else task["task_id"]
         resolved = {**task, "spec": resolve_assets(task.get("spec", {}), assets)}
-        tasks[qualified_id] = build_task(dag, resolved, groups.get(group_id))
+        tasks[qualified_id] = build_task(dag, resolved, groups.get(group_id), tasks)
     for qualified_id, task in zip(tasks, case["tasks"]):
         for upstream in task.get("upstream", []):
             tasks[upstream] >> tasks[qualified_id]

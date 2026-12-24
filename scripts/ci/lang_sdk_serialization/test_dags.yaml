@@ -70,6 +70,16 @@
 #   `soft_fail`, `never_fail` and `silent_fail`, each optional. `sensor: {}` is a sensor with every
 #   default. Python writes only `_is_sensor`, `reschedule` and `ui_color` for a sensor, so the Dag
 #   shows that a setting is never written as a key of the task. A sensor takes no `branch`.
+# - provider_operators: a task's `provider_operator` is a binding of a Python operator, and its `use_operator`
+#   an operator that the SDK adds by its class path and arguments. Python builds either as a subclass of
+#   LangSdkProviderOperator, which writes `_operator_kwargs` and `is_stub`. `class` is the class path. A
+#   binding lists its `params` in constructor order, its `template_fields`, and the `optional` params, which
+#   default to None and are not written when left out. `arguments` maps a param to its value, a literal or
+#   `{result_of: <task>}`, the whole result of an earlier task, which adds the edge, so the task has no
+#   `upstream`. A `use_operator` has no `params`, `template_fields` or `optional`, and its `arguments` are in
+#   name order, as the SDK writes them. Python does not write a value equal to the constructor default and an
+#   SDK does, so a Dag sets none. A `!datetime` argument is left out: Python writes it with `+00:00`, and an
+#   SDK may write the same instant with `Z`.
 # - assets: an entry of a Dag's `assets` maps a key to an asset, written with the keywords of Python's
 #   `Asset`, or to an alias, as `{alias: <name>, group: <group>}`. A name or URI the author may leave out
 #   is left out, and a URI is written as typed, for Airflow to normalize. A task's `inlets` and `outlets`
@@ -738,6 +748,68 @@ dags:
       - task_id: consume
         spec:
           inlets: [incoming]
+
+  # A binding with every kind of argument, one with only its required arguments, a task in a group that takes
+  # the result of a task, and an operator added by its class path. Python writes task_type, _task_module,
+  # template_fields, _operator_kwargs and is_stub, and no _arg_bindings; the edge of a result is the
+  # downstream_task_ids of its producer. A setting of the task (a retry, the queue, a timeout) is written as
+  # for any task.
+  - dag_id: conformance_provider_operators
+    requires: [provider_operators]
+    groups: [stage]
+    tasks:
+      - task_id: extract
+      - task_id: put_full
+        provider_operator:
+          class: example.provider.operators.PutObject
+          params: [bucket, key, body, size, ratio, replace, timeout, tags, parts]
+          template_fields: [key, body]
+          optional: [size, ratio, replace, timeout, tags, parts]
+          arguments:
+            bucket: reports
+            key: "out/{{ ds }}.csv"
+            body: {result_of: extract}
+            size: 12345678901
+            ratio: 0.5
+            replace: false
+            timeout: !timedelta 90.5
+            tags: {team: data, env: prod}
+            parts: [1, 2, 3]
+        spec:
+          retries: 2
+          retry_delay: !timedelta 30
+          execution_timeout: !timedelta 600
+          queue: python
+      - task_id: put_required
+        provider_operator:
+          class: example.provider.operators.PutObject
+          params: [bucket, key, body, size]
+          template_fields: [key, body]
+          optional: [size]
+          arguments:
+            bucket: reports
+            key: plain
+            body: ""
+      - task_id: put_grouped
+        group: stage
+        provider_operator:
+          class: example.provider.operators.PutObject
+          params: [bucket, key, body]
+          template_fields: [key, body]
+          arguments:
+            bucket: reports
+            key: from_group
+            body: {result_of: put_required}
+      - task_id: shell
+        use_operator:
+          class: airflow.providers.standard.operators.bash.BashOperator
+          arguments:
+            append_env: true
+            bash_command: "echo {{ ds }}"
+            cwd: null
+            env: {A: b}
+      - task_id: after
+        upstream: [put_full, shell, stage.put_grouped]
 
   # A sensor with every default, one in reschedule mode with every setting set, one that sets the task
   # options of any task, and one in a group behind an upstream. Python writes _is_sensor, reschedule and
