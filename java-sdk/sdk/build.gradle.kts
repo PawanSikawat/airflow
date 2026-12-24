@@ -910,6 +910,135 @@ abstract class GenerateDagDslTask : DefaultTask() {
             |  )
             |
             |  /**
+            |   * Marks a method as a callback of a Dag run that succeeds, or of a task that succeeds, as Python's
+            |   * `on_success_callback` does.
+            |   *
+            |   * ```java
+            |   * @Airflow.OnSuccessCallback
+            |   * public void page(CallbackContext context, Client client) { ... }
+            |   * ```
+            |   *
+            |   * The method takes a [CallbackContext] and a [Client], as [Callback.call] does, and cannot be private or
+            |   * abstract. It may be static, or an instance method of the class, which is built with its no-argument
+            |   * constructor. It may return anything, and the value is dropped, and it may throw anything, as
+            |   * [Callback.call] may. Methods with the same annotation are in the order they are declared in the class.
+            |   *
+            |   * The annotation is repeatable, so one method can serve several tasks.
+            |   *
+            |   * @param task ID of the task, or empty for a callback of the Dag. The Dag callback is in the [Dag] class,
+            |   *    and a task callback in the class that declares the task. In a [TaskGroup] class, leave out the group's
+            |   *    prefix.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @Repeatable
+            |  @MustBeDocumented
+            |  annotation class OnSuccessCallback(
+            |    val task: String = "",
+            |  )
+            |
+            |  /**
+            |   * Marks a method as a callback of a Dag run that fails, or of a task that fails, as Python's
+            |   * `on_failure_callback` does.
+            |   *
+            |   * ```java
+            |   * @Airflow.OnFailureCallback
+            |   * public void page(CallbackContext context, Client client) { ... }
+            |   * ```
+            |   *
+            |   * The method takes a [CallbackContext] and a [Client], as [Callback.call] does, and cannot be private or
+            |   * abstract. It may be static, or an instance method of the class, which is built with its no-argument
+            |   * constructor. It may return anything, and the value is dropped, and it may throw anything, as
+            |   * [Callback.call] may. Methods with the same annotation are in the order they are declared in the class.
+            |   *
+            |   * The annotation is repeatable, so one method can serve several tasks.
+            |   *
+            |   * @param task ID of the task, or empty for a callback of the Dag. The Dag callback is in the [Dag] class,
+            |   *    and a task callback in the class that declares the task. In a [TaskGroup] class, leave out the group's
+            |   *    prefix.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @Repeatable
+            |  @MustBeDocumented
+            |  annotation class OnFailureCallback(
+            |    val task: String = "",
+            |  )
+            |
+            |  /**
+            |   * Marks a method as a callback of a task that starts, as Python's `on_execute_callback` does.
+            |   *
+            |   * ```java
+            |   * @Airflow.OnExecuteCallback(task = "load")
+            |   * public void page(CallbackContext context, Client client) { ... }
+            |   * ```
+            |   *
+            |   * The method takes a [CallbackContext] and a [Client], as [Callback.call] does, and cannot be private or
+            |   * abstract. It may be static, or an instance method of the class, which is built with its no-argument
+            |   * constructor. It may return anything, and the value is dropped, and it may throw anything, as
+            |   * [Callback.call] may. Methods with the same annotation are in the order they are declared in the class.
+            |   *
+            |   * The annotation is repeatable, so one method can serve several tasks.
+            |   *
+            |   * @param task ID of the task. The class that declares this method must also declare the task. In a
+            |   *    [TaskGroup] class, leave out the group's prefix.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @Repeatable
+            |  @MustBeDocumented
+            |  annotation class OnExecuteCallback(
+            |    val task: String,
+            |  )
+            |
+            |  /**
+            |   * Marks a method as a callback of a task that is retried, as Python's `on_retry_callback` does.
+            |   *
+            |   * ```java
+            |   * @Airflow.OnRetryCallback(task = "load")
+            |   * public void page(CallbackContext context, Client client) { ... }
+            |   * ```
+            |   *
+            |   * The method takes a [CallbackContext] and a [Client], as [Callback.call] does, and cannot be private or
+            |   * abstract. It may be static, or an instance method of the class, which is built with its no-argument
+            |   * constructor. It may return anything, and the value is dropped, and it may throw anything, as
+            |   * [Callback.call] may. Methods with the same annotation are in the order they are declared in the class.
+            |   *
+            |   * The annotation is repeatable, so one method can serve several tasks.
+            |   *
+            |   * @param task ID of the task. The class that declares this method must also declare the task. In a
+            |   *    [TaskGroup] class, leave out the group's prefix.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @Repeatable
+            |  @MustBeDocumented
+            |  annotation class OnRetryCallback(
+            |    val task: String,
+            |  )
+            |
+            |  /**
+            |   * Marks a method as a callback of a task that is skipped, as Python's `on_skipped_callback` does.
+            |   *
+            |   * ```java
+            |   * @Airflow.OnSkippedCallback(task = "load")
+            |   * public void page(CallbackContext context, Client client) { ... }
+            |   * ```
+            |   *
+            |   * The method takes a [CallbackContext] and a [Client], as [Callback.call] does, and cannot be private or
+            |   * abstract. It may be static, or an instance method of the class, which is built with its no-argument
+            |   * constructor. It may return anything, and the value is dropped, and it may throw anything, as
+            |   * [Callback.call] may. Methods with the same annotation are in the order they are declared in the class.
+            |   *
+            |   * The annotation is repeatable, so one method can serve several tasks.
+            |   *
+            |   * @param task ID of the task. The class that declares this method must also declare the task. In a
+            |   *    [TaskGroup] class, leave out the group's prefix.
+            |   */
+            |  @Target(AnnotationTarget.FUNCTION)
+            |  @Repeatable
+            |  @MustBeDocumented
+            |  annotation class OnSkippedCallback(
+            |    val task: String,
+            |  )
+            |
+            |  /**
             |   * Marks the static method of a [Dag] class that returns the Dag's [Timetable]. An annotation
             |   * attribute takes only a constant, so a timetable, which has arguments, is built in a method:
             |   *

@@ -102,6 +102,9 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
  *   feeds the upstream's return-value XCom into the downstream's parameter,
  *   type-checked by javac through the [Arg] / [TaskRef] generics.
  *
+ * Each method that carries an `@Airflow.On...Callback` annotation is handed, as a lambda that calls it, to the
+ * [DagDef] or the [TaskDef] that the annotation names, in the order the methods are declared in the class.
+ *
  * In the generated `execute` bodies, a task's data parameters resolve against
  * the arg bindings the supervisor delivered for the run: flat parameters
  * through [TaskArgs], by their position among the data parameters, and
@@ -128,6 +131,16 @@ import org.apache.airflow.sdk.internal.builderName as generatedBuilderName
   "org.apache.airflow.sdk.Airflow.TaskHandler.Sensor",
   "org.apache.airflow.sdk.Airflow.Deps",
   "org.apache.airflow.sdk.Airflow.OnKill",
+  "org.apache.airflow.sdk.Airflow.OnSuccessCallback",
+  "org.apache.airflow.sdk.Airflow.OnSuccessCallback.Container",
+  "org.apache.airflow.sdk.Airflow.OnFailureCallback",
+  "org.apache.airflow.sdk.Airflow.OnFailureCallback.Container",
+  "org.apache.airflow.sdk.Airflow.OnExecuteCallback",
+  "org.apache.airflow.sdk.Airflow.OnExecuteCallback.Container",
+  "org.apache.airflow.sdk.Airflow.OnRetryCallback",
+  "org.apache.airflow.sdk.Airflow.OnRetryCallback.Container",
+  "org.apache.airflow.sdk.Airflow.OnSkippedCallback",
+  "org.apache.airflow.sdk.Airflow.OnSkippedCallback.Container",
   "org.apache.airflow.sdk.Airflow.Param",
   "org.apache.airflow.sdk.provider.ProviderOperator",
 )
@@ -214,6 +227,11 @@ class AirflowProcessor : AbstractProcessor() {
     }
     roundEnv.getElementsAnnotatedWith(Airflow.OnKill::class.java).filterIsInstance<ExecutableElement>().forEach { el ->
       runCatching { checkKillHook(el) }.onFailure { e ->
+        processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
+      }
+    }
+    callbackMethods(annotations, roundEnv).forEach { el ->
+      runCatching { checkCallbackMethod(el) }.onFailure { e ->
         processingEnv.messager.printMessage(Diagnostic.Kind.ERROR, e.message ?: "Unknown error", el)
       }
     }
@@ -755,6 +773,7 @@ class AirflowProcessor : AbstractProcessor() {
     scheduleMethod(el, explicit.any { it.first == "schedule" })?.let { method ->
       buildMethod.addStatement($$"dag.schedule($T.$L())", ClassName.get(el), method.simpleName.toString())
     }
+    callbackCalls(el, "", emptySet()).forEach { (kind, lambda) -> buildMethod.addStatement($$"dag.$L($L)", kind.method, lambda) }
     val taskIds = CodeBlock.join(declarations.map { CodeBlock.of($$"$S", it.id) }, ", ")
     val groupIds = CodeBlock.join(scope.allGroups().map { CodeBlock.of($$"$S", it.fullId) }, ", ")
     val loops = scope.allGroups().filter { it.maxIterations != null }
@@ -1046,6 +1065,9 @@ class AirflowProcessor : AbstractProcessor() {
     explicitConfig(decl.method, declared.annotation, structural, table).forEach { (key, value) ->
       taskDef.add($$".config($S, $L)", key, value)
     }
+    callbackCalls(decl.owner, decl.localId, decl.dataParams.mapTo(mutableSetOf()) { it.name }).forEach { (kind, lambda) ->
+      taskDef.add($$".$L($L)", kind.method, lambda)
+    }
     var code = taskDef.build()
     val sequences = decl.dataParams.filter { with(processingEnv) { isSequence(it.type) } }
     if (sequences.isNotEmpty()) {
@@ -1279,6 +1301,7 @@ class AirflowProcessor : AbstractProcessor() {
           role,
           inLoop,
           mapped,
+          localId,
         )
     }
 
@@ -1613,6 +1636,122 @@ class AirflowProcessor : AbstractProcessor() {
     return bound != null &&
       with(processingEnv) { typeUtils.isAssignable(bound, elementUtils.getTypeElement(TASK_TYPE.canonicalName()).asType()) }
   }
+
+  /** Every method of the round that carries a callback annotation, once whether the annotation is repeated or not. */
+  private fun callbackMethods(
+    annotations: Set<TypeElement>,
+    roundEnv: RoundEnvironment,
+  ): List<ExecutableElement> =
+    annotations
+      .filter { it.qualifiedName.toString() in CALLBACK_ANNOTATION_NAMES }
+      .flatMap { roundEnv.getElementsAnnotatedWith(it) }
+      .filterIsInstance<ExecutableElement>()
+      .distinct()
+
+  /**
+   * Rejects a callback method that is private or abstract, that takes other parameters than a [CallbackContext] and a
+   * [Client], or whose annotation names no task the class declares, or names a task that takes no callbacks, or sits
+   * outside the Dag class without naming a task.
+   */
+  private fun checkCallbackMethod(method: ExecutableElement) {
+    val owner = method.enclosingElement as TypeElement
+    val declared = callbacksOf(method)
+    val name = method.simpleName
+    val spelling = declared.first().kind.spelling
+    require(method.modifiers.none { it == Modifier.PRIVATE || it == Modifier.ABSTRACT }) {
+      "$spelling method '$name' must not be private or abstract"
+    }
+    require(
+      method.parameters.size == 2 &&
+        with(processingEnv) {
+          isType(method.parameters[0].asType(), CALLBACK_CONTEXT_TYPE) &&
+            isType(method.parameters[1].asType(), CLIENT_TYPE)
+        },
+    ) {
+      "$spelling method '$name' must take a CallbackContext and a Client, as Callback.call does"
+    }
+    declared.forEach { callback ->
+      val callbackSpelling = callback.kind.spelling
+      if (callback.task.isEmpty()) {
+        require(
+          callback.kind.takesDag,
+        ) { "$callbackSpelling method '$name' must name a task, since a Dag has no ${callback.kind.pythonName}" }
+        require(owner.getAnnotation(Airflow.Dag::class.java) != null) {
+          "$callbackSpelling method '$name' has no task, so it is a Dag callback, and a Dag callback must be in the @Airflow.Dag class"
+        }
+        return@forEach
+      }
+      val task =
+        owner.enclosedElements.filterIsInstance<ExecutableElement>().firstOrNull { findLocalTaskId(it) == callback.task }
+          ?: throw IllegalArgumentException(
+            "$callbackSpelling method '$name' names task '${callback.task}', but class ${owner.simpleName} declares no such " +
+              "task; the method must be in the class that declares the task",
+          )
+      require(
+        task.getAnnotation(Airflow.TaskHandler::class.java) == null && task.getAnnotation(Airflow.TaskHandler.Sensor::class.java) == null,
+      ) {
+        "$callbackSpelling method '$name' names task '${callback.task}', which is an @Airflow.TaskHandler; a task of a Python Dag gets " +
+          "no task callbacks"
+      }
+      require(task.getAnnotation(Airflow.Until::class.java) == null) {
+        "$callbackSpelling method '$name' names task '${callback.task}', which is the gate of an @Airflow.Loop class; a loop gate takes " +
+          "no callbacks"
+      }
+    }
+  }
+
+  /** The callbacks that [method] is annotated with, in the order of [CallbackKind] and then of the annotations. */
+  private fun callbacksOf(method: ExecutableElement): List<DeclaredCallback> =
+    CallbackKind.entries.flatMap { kind -> kind.tasksOf(method).map { DeclaredCallback(kind, it) } }
+
+  /**
+   * The calls that hand the callbacks of [owner] for the task [taskId] to a [DagDef] or a [TaskDef], in the order the
+   * methods are declared. An empty [taskId] is the Dag's own. [taken] holds the names the generated code already
+   * declares where the calls go, which are the task's data parameters on its wiring view.
+   */
+  private fun callbackCalls(
+    owner: TypeElement,
+    taskId: String,
+    taken: Set<String>,
+  ): List<Pair<CallbackKind, CodeBlock>> {
+    val contextLocal = generateSequence(CALLBACK_CONTEXT_LOCAL) { "${it}_" }.first { it !in taken }
+    val clientLocal = generateSequence(CALLBACK_CLIENT_LOCAL) { "${it}_" }.first { it !in taken && it != contextLocal }
+    return owner.enclosedElements.filterIsInstance<ExecutableElement>().flatMap { method ->
+      callbacksOf(method).filter { it.task == taskId }.map { it.kind to callbackLambda(owner, method, contextLocal, clientLocal) }
+    }
+  }
+
+  /**
+   * A lambda for a [Callback] that calls [method], whose parameters are [contextLocal] and [clientLocal]. A method that
+   * is not static is called on an instance made with the class's no-argument constructor, as the methods of a task are.
+   */
+  private fun callbackLambda(
+    owner: TypeElement,
+    method: ExecutableElement,
+    contextLocal: String,
+    clientLocal: String,
+  ): CodeBlock =
+    if (Modifier.STATIC in method.modifiers) {
+      CodeBlock.of(
+        $$"($L, $L) -> $T.$L($L, $L)",
+        contextLocal,
+        clientLocal,
+        ClassName.get(owner),
+        method.simpleName,
+        contextLocal,
+        clientLocal,
+      )
+    } else {
+      CodeBlock.of(
+        $$"($L, $L) -> new $T().$L($L, $L)",
+        contextLocal,
+        clientLocal,
+        ClassName.get(owner),
+        method.simpleName,
+        contextLocal,
+        clientLocal,
+      )
+    }
 
   /** Returns [owner]'s [Airflow.OnKill] method for the task that [owner] declares as [taskId], if [owner] has such a method. */
   private fun findKillHook(
@@ -2214,6 +2353,10 @@ private class TaskDeclaration(
   val inLoop: Boolean = false,
   /** Whether the task is `@Airflow.Mapped`, so its wiring-view method takes `MapInput`s and hands back a [MappedTaskRef]. */
   val mapped: Boolean = false,
+  /**
+   * The id the class declares the task under, without the group prefix, which an `@Airflow.On...Callback` names it by.
+   */
+  val localId: String = "",
 ) {
   val className: String =
     (classPath + method.simpleName.toString().replaceFirstChar(Char::uppercase)).joinToString("_")
@@ -2277,6 +2420,72 @@ private val LOOP_DECISION_TYPE = ClassName.get(LoopDecision::class.java)
 private val LOOP_TASK_REF_TYPE = ClassName.get(LoopTaskRef::class.java)
 private val UNTIL_TASK_TYPE = ClassName.get(UntilTask::class.java)
 private val XCOM_SEQUENCE_TYPE = ClassName.get(XComSequence::class.java)
+
+private val CALLBACK_CONTEXT_TYPE = ClassName.get(CallbackContext::class.java)
+
+/** The names of the parameters of the lambda that hands a callback method to the SDK, unless a data parameter has one. */
+private const val CALLBACK_CONTEXT_LOCAL = "airflowContext"
+private const val CALLBACK_CLIENT_LOCAL = "airflowClient"
+
+private val CALLBACK_ANNOTATION_NAMES =
+  setOf("OnSuccessCallback", "OnFailureCallback", "OnExecuteCallback", "OnRetryCallback", "OnSkippedCallback")
+    .flatMap {
+      listOf("org.apache.airflow.sdk.Airflow.$it", "org.apache.airflow.sdk.Airflow.$it.Container")
+    }.toSet()
+
+/** The callback annotations, with the method of a [DagDef] or a [TaskDef] that takes what they annotate. */
+private enum class CallbackKind(
+  val spelling: String,
+  /** The method of [DagDef] and [TaskDef] that adds a callback of this kind. */
+  val method: String,
+  /** What Python calls the callback, which an error names when a Dag has none of the kind. */
+  val pythonName: String,
+  /** Whether a Dag has a callback of this kind, or only a task does. */
+  val takesDag: Boolean,
+  val tasksOf: (ExecutableElement) -> List<String>,
+) {
+  ON_EXECUTE(
+    "@Airflow.OnExecuteCallback",
+    "onExecuteCallback",
+    "on_execute_callback",
+    false,
+    { m -> m.getAnnotationsByType(Airflow.OnExecuteCallback::class.java).map { it.task } },
+  ),
+  ON_SUCCESS(
+    "@Airflow.OnSuccessCallback",
+    "onSuccessCallback",
+    "on_success_callback",
+    true,
+    { m -> m.getAnnotationsByType(Airflow.OnSuccessCallback::class.java).map { it.task } },
+  ),
+  ON_FAILURE(
+    "@Airflow.OnFailureCallback",
+    "onFailureCallback",
+    "on_failure_callback",
+    true,
+    { m -> m.getAnnotationsByType(Airflow.OnFailureCallback::class.java).map { it.task } },
+  ),
+  ON_RETRY(
+    "@Airflow.OnRetryCallback",
+    "onRetryCallback",
+    "on_retry_callback",
+    false,
+    { m -> m.getAnnotationsByType(Airflow.OnRetryCallback::class.java).map { it.task } },
+  ),
+  ON_SKIPPED(
+    "@Airflow.OnSkippedCallback",
+    "onSkippedCallback",
+    "on_skipped_callback",
+    false,
+    { m -> m.getAnnotationsByType(Airflow.OnSkippedCallback::class.java).map { it.task } },
+  ),
+}
+
+/** One callback annotation on a method, with the task it names, which is empty for the Dag's own. */
+private class DeclaredCallback(
+  val kind: CallbackKind,
+  val task: String,
+)
 
 /** The local the generated body reads a task method's injected `Loop<T>` into. */
 private const val LOOP_LOCAL = "airflowLoop"
