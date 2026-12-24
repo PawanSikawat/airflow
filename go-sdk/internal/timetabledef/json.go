@@ -96,6 +96,48 @@ func BadAssetType(form map[string]any) string {
 	return "a form without a __type string; __type has to be one of " + kinds
 }
 
+// FormShapeProblem describes a form that Python's AssetRef or AssetAlias cannot build, which only a
+// form from another package can be, because the types of this SDK refuse them themselves. It looks
+// at the items of a condition too, and says where the first one is: "" for the form itself, and
+// otherwise a path such as objects[1].objects[0]. It returns "" for a form that is fine, and for one
+// whose type it does not know, which the caller reports as it sees fit. Python's AssetRef takes
+// exactly one of name and uri, and its AssetAlias has a name and a group but no uri.
+func FormShapeProblem(form map[string]any) (where, problem string) {
+	kind, _ := form["__type"].(string)
+	switch kind {
+	case "asset_ref", "asset_alias":
+		return "", LeafShapeProblem(kind, form)
+	case "asset_all", "asset_any":
+		objects, _ := form["objects"].([]any)
+		for i, object := range objects {
+			child, _ := object.(map[string]any)
+			if inner, problem := FormShapeProblem(child); problem != "" {
+				path := fmt.Sprintf("objects[%d]", i)
+				if inner != "" {
+					path += "." + inner
+				}
+				return path, problem
+			}
+		}
+	}
+	return "", ""
+}
+
+// LeafShapeProblem describes why the form of a reference or an alias, with the given "__type", is one
+// that Python cannot build, or returns "".
+func LeafShapeProblem(kind string, form map[string]any) string {
+	name, _ := form["name"].(string)
+	uri, _ := form["uri"].(string)
+	_, hasURI := form["uri"]
+	switch {
+	case kind == "asset_ref" && name != "" && uri != "":
+		return "an asset_ref form with both a name and a uri; Python's AssetRef takes exactly one"
+	case kind == "asset_alias" && hasURI:
+		return "an asset_alias form with a uri; Python's AssetAlias has a name and a group only"
+	}
+	return ""
+}
+
 // SortedKeys returns the keys of m in code point order, which is the order of their UTF-8 bytes.
 func SortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
@@ -143,6 +185,22 @@ func FirstError(v any) string {
 // label names the value in an error, such as Extra.
 func CopyJSON(label string, value any) (any, error) {
 	return copyJSON(label, reflect.ValueOf(value), map[cycleKey]bool{})
+}
+
+type mapEntry struct {
+	name  string
+	value reflect.Value
+}
+
+// sortedEntries returns the entries of a map with string keys in key order, so that a map with more
+// than one bad value always reports the same one.
+func sortedEntries(m reflect.Value) []mapEntry {
+	entries := make([]mapEntry, 0, m.Len())
+	for iter := m.MapRange(); iter.Next(); {
+		entries = append(entries, mapEntry{iter.Key().String(), iter.Value()})
+	}
+	slices.SortFunc(entries, func(a, b mapEntry) int { return strings.Compare(a.name, b.name) })
+	return entries
 }
 
 type cycleKey struct {
@@ -232,16 +290,19 @@ func copyJSON(label string, v reflect.Value, open map[cycleKey]bool) (any, error
 		open[key] = true
 		defer delete(open, key)
 		out := make(map[string]any, v.Len())
-		for iter := v.MapRange(); iter.Next(); {
-			name := iter.Key().String()
-			if !utf8.ValidString(name) {
-				return nil, fmt.Errorf("%s has a key that is not valid UTF-8: %q", label, name)
+		for _, entry := range sortedEntries(v) {
+			if !utf8.ValidString(entry.name) {
+				return nil, fmt.Errorf(
+					"%s has a key that is not valid UTF-8: %q",
+					label,
+					entry.name,
+				)
 			}
-			item, err := copyJSON(fmt.Sprintf("%s[%q]", label, name), iter.Value(), open)
+			item, err := copyJSON(fmt.Sprintf("%s[%q]", label, entry.name), entry.value, open)
 			if err != nil {
 				return nil, err
 			}
-			out[name] = item
+			out[entry.name] = item
 		}
 		return out, nil
 	case reflect.Slice, reflect.Array:

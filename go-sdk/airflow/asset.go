@@ -335,6 +335,9 @@ func (w AssetWatcher) form() (map[string]any, error) {
 // triggerForm returns a copy of the form of trigger, or the reason it is not one Airflow reads.
 func triggerForm(trigger Trigger) (map[string]any, error) {
 	raw := trigger.TriggerJSON()
+	if message := timetabledef.FirstError(raw); message != "" {
+		return nil, errors.New(message)
+	}
 	copied, err := timetabledef.CopyJSON("trigger", raw)
 	if err != nil {
 		return nil, fmt.Errorf("%T: %w", trigger, err)
