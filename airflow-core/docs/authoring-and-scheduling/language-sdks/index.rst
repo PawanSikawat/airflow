@@ -44,7 +44,7 @@ messages between it and Airflow. See :ref:`language-sdks/coordinator-config`.
      - Guide
    * - JVM languages (e.g. Java)
      - :class:`task-sdk:airflow.sdk.coordinators.java.JavaCoordinator`
-     - JRE 17
+     - JRE 11
      - Yes
      - :doc:`java`
    * - Go
